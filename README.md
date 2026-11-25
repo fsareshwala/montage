@@ -1,5 +1,7 @@
 # Montage
 
+[![iOS](https://img.shields.io/badge/iOS-15.0+-blue.svg)](https://developer.apple.com/ios/)
+
 **Combine multiple video clips into a single seamless video, directly from the iOS Photos Share
 Sheet.**
 
