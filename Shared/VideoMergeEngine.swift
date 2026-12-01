@@ -139,6 +139,16 @@ public actor VideoMergeEngine {
     return loadedClips
   }
 
+  /// Removes the temporary input video file for a single removed clip without touching
+  /// sibling files in the session directory.
+  public nonisolated func cleanupTemporaryFile(for clip: ClipItem) {
+    guard clip.fileURL.deletingLastPathComponent().path.contains("MontageInput") else {
+      return
+    }
+
+    try? FileManager.default.removeItem(at: clip.fileURL)
+  }
+
   /// Removes temporary input video files copied for a Share Extension session.
   public nonisolated func cleanupTemporaryFiles(for clips: [ClipItem]) {
     var parentDirs: Set<URL> = []

@@ -122,6 +122,24 @@ public nonisolated final class ToolbarPlacementCompatibility: Sendable {
   }
 }
 
+/// Single-API list cell background helper hiding the iOS 18 `defaultBackgroundConfiguration()`
+/// transition from `UIBackgroundConfiguration.listGroupedCell()`.
+@MainActor
+public final class ListCellBackgroundCompatibility {
+  public static let shared = ListCellBackgroundCompatibility()
+
+  public init() {}
+
+  public func groupedCellBackground(for cell: UICollectionViewListCell) -> UIBackgroundConfiguration
+  {
+    if #available(iOS 18, *) {
+      return cell.defaultBackgroundConfiguration()
+    } else {
+      return UIBackgroundConfiguration.listGroupedCell()
+    }
+  }
+}
+
 // MARK: - Navigation Container Compatibility
 
 /// Uses `NavigationStack` on iOS 16+ and falls back to stack-styled `NavigationView` on iOS 15.

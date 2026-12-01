@@ -619,4 +619,44 @@ struct VideoMergeEngineTests {
     #expect(reorderedAudit.isMismatched(loaded[0]) == true)
     #expect(reorderedAudit.isMismatched(loaded[2]) == true)
   }
+
+  @Test("cleanupTemporaryFile removes only the target clip inside MontageInput")
+  func cleanupTemporaryFilePreservesSiblingClips() throws {
+    let sessionDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("MontageInput", isDirectory: true)
+      .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: sessionDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: sessionDir) }
+
+    let removedURL = sessionDir.appendingPathComponent("clip_0.mov")
+    let remainingURL = sessionDir.appendingPathComponent("clip_1.mov")
+    try Data("a".utf8).write(to: removedURL)
+    try Data("b".utf8).write(to: remainingURL)
+
+    let outsideDir = try makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: outsideDir) }
+
+    let outsideURL = outsideDir.appendingPathComponent("keep.mov")
+    try Data("c".utf8).write(to: outsideURL)
+
+    let removedClip = makeClipItem(from: removedURL, duration: 2.0)
+    let remainingClip = makeClipItem(from: remainingURL, duration: 2.0)
+    let outsideClip = makeClipItem(from: outsideURL, duration: 2.0)
+
+    let engine = VideoMergeEngine()
+    engine.cleanupTemporaryFile(for: removedClip)
+
+    #expect(!FileManager.default.fileExists(atPath: removedURL.path))
+    #expect(FileManager.default.fileExists(atPath: remainingURL.path))
+    #expect(FileManager.default.fileExists(atPath: sessionDir.path))
+
+    // Files outside MontageInput are untouched by single-clip cleanup.
+    engine.cleanupTemporaryFile(for: outsideClip)
+    #expect(FileManager.default.fileExists(atPath: outsideURL.path))
+
+    // Full session cleanup removes remaining files and the MontageInput session directory.
+    engine.cleanupTemporaryFiles(for: [removedClip, remainingClip])
+    #expect(!FileManager.default.fileExists(atPath: remainingURL.path))
+    #expect(!FileManager.default.fileExists(atPath: sessionDir.path))
+  }
 }
