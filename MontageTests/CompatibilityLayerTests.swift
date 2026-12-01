@@ -165,4 +165,13 @@ struct CompatibilityLayerTests {
     #expect(fittedSize.width > 0)
     #expect(fittedSize.height > 0)
   }
+
+  @Test("ListCellBackgroundCompatibility returns a valid grouped cell background on MainActor")
+  @MainActor
+  func listCellBackgroundCompatibilityProducesBackground() {
+    let cell = UICollectionViewListCell()
+    let background = ListCellBackgroundCompatibility.shared.groupedCellBackground(for: cell)
+    cell.backgroundConfiguration = background
+    #expect(cell.backgroundConfiguration != nil)
+  }
 }

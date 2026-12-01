@@ -102,6 +102,116 @@ public nonisolated struct ClipOrientationAudit: Sendable, Equatable {
   }
 }
 
+/// Manages the ordered list of clips in the Share Extension, tracking originally loaded clips
+/// for temporary file cleanup and deriving live validation, orientation audit, and copy state.
+public nonisolated struct ShareClipListState: Sendable, Equatable {
+  public private(set) var clips: [ClipItem] = []
+  public private(set) var allLoadedClips: [ClipItem] = []
+
+  public init(clips: [ClipItem] = []) {
+    self.clips = clips
+    self.allLoadedClips = clips
+  }
+
+  public var canMerge: Bool {
+    if clips.count >= 2 {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  public var orientationAudit: ClipOrientationAudit? {
+    ClipOrientationAudit(clips: clips)
+  }
+
+  public var hasOrientationMismatches: Bool {
+    guard let orientationAudit else {
+      return false
+    }
+
+    return orientationAudit.hasMismatches
+  }
+
+  public var clipCountLabel: String {
+    if clips.count == 1 {
+      return "\(clips.count) clip"
+    } else {
+      return "\(clips.count) clips"
+    }
+  }
+
+  public var insufficientClipsMessage: String? {
+    if clips.count == 1 {
+      return "Select at least 2 videos to merge into a montage."
+    } else {
+      return nil
+    }
+  }
+
+  public var emptyStateTitle: String {
+    if allLoadedClips.isEmpty {
+      return "No Videos Found"
+    } else {
+      return "No Clips Remaining"
+    }
+  }
+
+  public var emptyStateDescription: String {
+    if allLoadedClips.isEmpty {
+      return "Select at least 2 videos from Photos to merge them into a single montage."
+    } else {
+      return "All clips were removed. Close and select at least 2 videos in Photos to merge."
+    }
+  }
+
+  public func isOrientationMismatched(_ clip: ClipItem) -> Bool {
+    guard let orientationAudit else {
+      return false
+    }
+
+    return orientationAudit.isMismatched(clip)
+  }
+
+  public mutating func load(_ loadedClips: [ClipItem]) {
+    clips = loadedClips
+    allLoadedClips = loadedClips
+  }
+
+  public mutating func reorder(to orderedIDs: [UUID]) {
+    var clipsByID: [UUID: ClipItem] = [:]
+    clipsByID.reserveCapacity(clips.count)
+    for clip in clips {
+      clipsByID[clip.id] = clip
+    }
+
+    var reordered: [ClipItem] = []
+    reordered.reserveCapacity(clips.count)
+    for id in orderedIDs {
+      if let clip = clipsByID.removeValue(forKey: id) {
+        reordered.append(clip)
+      }
+    }
+
+    if !clipsByID.isEmpty {
+      for clip in clips where clipsByID[clip.id] != nil {
+        reordered.append(clip)
+      }
+    }
+
+    clips = reordered
+  }
+
+  @discardableResult
+  public mutating func removeClip(withID id: UUID) -> ClipItem? {
+    guard let index = clips.firstIndex(where: { $0.id == id }) else {
+      return nil
+    }
+
+    return clips.remove(at: index)
+  }
+}
+
 /// Lightweight representation of a video clip selected for merging.
 public nonisolated struct ClipItem: Identifiable, Sendable {
   public let id: UUID

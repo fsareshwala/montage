@@ -381,6 +381,93 @@ struct MergeConfigurationAndClipTests {
     #expect(secondSameID.formattedCaptureTime == nil)
   }
 
+  // MARK: - ShareClipListState
+
+  @Test("ShareClipListState handles reordering, removal, validation, and orientation updates")
+  func shareClipListStateReorderingAndRemoval() throws {
+    let baseURL = URL(fileURLWithPath: "/tmp/sample.mov")
+
+    let portrait1 = ClipItem(
+      fileURL: baseURL,
+      duration: 5.0,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+    let landscape1 = ClipItem(
+      fileURL: baseURL,
+      duration: 6.0,
+      naturalSize: CGSize(width: 1920, height: 1080)
+    )
+    let portrait2 = ClipItem(
+      fileURL: baseURL,
+      duration: 4.0,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+
+    var state = ShareClipListState()
+    #expect(state.clips.isEmpty)
+    #expect(state.canMerge == false)
+    #expect(state.emptyStateTitle == "No Videos Found")
+    #expect(!state.emptyStateDescription.contains("&"))
+    #expect(!state.emptyStateDescription.localizedCaseInsensitiveContains("outing"))
+
+    state.load([portrait1, landscape1, portrait2])
+    #expect(state.clips.count == 3)
+    #expect(state.allLoadedClips.count == 3)
+    #expect(state.canMerge == true)
+    #expect(state.clipCountLabel == "3 clips")
+    #expect(state.insufficientClipsMessage == nil)
+    #expect(state.hasOrientationMismatches == true)
+    #expect(state.isOrientationMismatched(landscape1) == true)
+
+    // Reordering updates clip order and recalculates mismatches relative to the new first clip.
+    state.reorder(to: [landscape1.id, portrait1.id, portrait2.id])
+    #expect(state.clips.map(\.id) == [landscape1.id, portrait1.id, portrait2.id])
+    #expect(state.orientationAudit?.referenceOrientation == .landscape)
+    #expect(state.isOrientationMismatched(portrait1) == true)
+    #expect(state.isOrientationMismatched(portrait2) == true)
+
+    // Removing the landscape clip leaves two matching portrait clips and clears mismatches.
+    let removedLandscapeResult = state.removeClip(withID: landscape1.id)
+    let removedLandscape = try #require(removedLandscapeResult)
+    #expect(removedLandscape.id == landscape1.id)
+    #expect(state.clips.map(\.id) == [portrait1.id, portrait2.id])
+    #expect(state.allLoadedClips.count == 3)
+    #expect(state.canMerge == true)
+    #expect(state.clipCountLabel == "2 clips")
+    #expect(state.insufficientClipsMessage == nil)
+    #expect(state.hasOrientationMismatches == false)
+
+    // Removing an unknown ID is a safe no-op.
+    let unknownRemoval = state.removeClip(withID: UUID())
+    #expect(unknownRemoval == nil)
+    #expect(state.clips.count == 2)
+
+    // Removing down to 1 clip disables merging and shows the insufficient clips message.
+    let removedPortrait2Result = state.removeClip(withID: portrait2.id)
+    let removedPortrait2 = try #require(removedPortrait2Result)
+    #expect(removedPortrait2.id == portrait2.id)
+    #expect(state.clips.count == 1)
+    #expect(state.canMerge == false)
+    #expect(state.clipCountLabel == "1 clip")
+    let insufficientMessage = try #require(state.insufficientClipsMessage)
+    #expect(insufficientMessage == "Select at least 2 videos to merge into a montage.")
+    #expect(!insufficientMessage.contains("&"))
+    #expect(!insufficientMessage.localizedCaseInsensitiveContains("outing"))
+
+    // Removing the final clip transitions to the "No Clips Remaining" empty state while
+    // retaining allLoadedClips so session temp files can still be cleaned up.
+    let removedPortrait1Result = state.removeClip(withID: portrait1.id)
+    let removedPortrait1 = try #require(removedPortrait1Result)
+    #expect(removedPortrait1.id == portrait1.id)
+    #expect(state.clips.isEmpty)
+    #expect(state.allLoadedClips.count == 3)
+    #expect(state.canMerge == false)
+    #expect(state.insufficientClipsMessage == nil)
+    #expect(state.emptyStateTitle == "No Clips Remaining")
+    #expect(!state.emptyStateDescription.contains("&"))
+    #expect(!state.emptyStateDescription.localizedCaseInsensitiveContains("outing"))
+  }
+
   // MARK: - MergePhase and VideoMergeError
 
   @Test("MergePhase progress is monotonic and clamps export fractions to [0, 1]")
