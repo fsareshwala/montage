@@ -1,8 +1,8 @@
 import SwiftUI
 import UIKit
 
-/// Focused, distraction-free Share Sheet UI for reordering, removing, and merging video clips.
-/// Intentionally contains no settings controls — all preferences live in the host app.
+/// Focused, distraction-free Share Sheet UI for reordering, removing, merging, and trimming
+/// video clips. Intentionally contains no settings controls — all preferences live in the host app.
 struct ShareExtensionView: View {
   let extensionItems: [NSExtensionItem]
   let onCancel: () -> Void
@@ -47,7 +47,11 @@ struct ShareExtensionView: View {
   }
 
   private var displayedErrorMessage: String? {
-    errorMessage ?? clipState.insufficientClipsMessage
+    errorMessage ?? clipState.noticeMessage(for: configuration)
+  }
+
+  private var displayedWarningBanner: ShareSheetWarningBanner? {
+    clipState.warningBanner(for: configuration)
   }
 
   var body: some View {
@@ -125,7 +129,7 @@ struct ShareExtensionView: View {
         .monospacedDigit()
         .foregroundStyle(.primary)
 
-      Text("Preparing videos for quick reordering…")
+      Text(loadingProgressSubtitle)
         .font(.footnote)
         .foregroundStyle(.secondary)
     }
@@ -138,6 +142,14 @@ struct ShareExtensionView: View {
       "Loading Clip \(loadedCount) of \(totalToLoad)…"
     } else {
       "Loading Clips…"
+    }
+  }
+
+  private var loadingProgressSubtitle: String {
+    if totalToLoad == 1 {
+      "Preparing video…"
+    } else {
+      "Preparing videos for quick reordering…"
     }
   }
 
@@ -157,8 +169,11 @@ struct ShareExtensionView: View {
   private var clipListView: some View {
     ClipListCollectionView(
       clips: clipState.clips,
+      configuration: configuration,
       errorMessage: displayedErrorMessage,
+      warningBanner: displayedWarningBanner,
       orientationAudit: clipState.orientationAudit,
+      sectionHeaderTitle: clipState.sectionHeaderTitle,
       isInteractionDisabled: isMerging || isCompleted,
       isScrollDisabled: isMerging,
       onReorder: reorderClips,
@@ -194,18 +209,21 @@ struct ShareExtensionView: View {
     Button {
       startMerge()
     } label: {
-      Label("Merge and Save", systemImage: SystemSymbolCompatibility.shared.videoStackFill)
-        .font(.headline)
-        .frame(maxWidth: .infinity, minHeight: 50)
+      Label(
+        clipState.actionButtonTitle(for: configuration),
+        systemImage: clipState.actionButtonSymbol(for: configuration)
+      )
+      .font(.headline)
+      .frame(maxWidth: .infinity, minHeight: 50)
     }
     .compatibleButtonStyle(.prominent)
-    .disabled(!clipState.canMerge)
+    .disabled(!clipState.canSave(with: configuration))
   }
 
   private func mergingProgressContent(phase: MergePhase) -> some View {
     VStack(spacing: 10) {
       HStack {
-        Text(phase.statusText)
+        Text(phase.statusText(forClipCount: clipState.clips.count))
           .font(.subheadline.weight(.semibold))
           .foregroundStyle(.primary)
 
@@ -279,14 +297,18 @@ struct ShareExtensionView: View {
   }
 
   private func startMerge() {
-    guard clipState.canMerge, !isMerging, !isCompleted else {
+    guard !isMerging, !isCompleted else {
       return
     }
 
     settings.reload()
+    let config = settings.makeConfiguration()
+    guard clipState.canSave(with: config) else {
+      return
+    }
+
     let currentClips = clipState.clips
     let allLoadedClips = clipState.allLoadedClips
-    let config = settings.makeConfiguration()
     errorMessage = nil
     mergePhase = .preparing
 
@@ -301,7 +323,7 @@ struct ShareExtensionView: View {
           }
         }
 
-        // Only prompt to delete source clips AFTER the merged montage is safely saved.
+        // Only prompt to delete source clips AFTER the exported video is safely saved.
         if config.deleteSourceClipsAfterMerge, !result.sourceAssetIdentifiers.isEmpty {
           mergePhase = .cleaningUp
           _ = try? await engine.deleteSourceAssets(

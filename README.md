@@ -30,9 +30,9 @@ traditional editors like iMovie introduces unnecessary friction:
 
 Montage eliminates every extra step by living inside the iOS Photos Share Sheet:
 
-1. Select 2 to 30 videos in Apple Photos.
+1. Select 2 to 30 videos in Apple Photos (or 1 video when Auto-Trim to Fixed Intervals is enabled).
 2. Tap Share and choose Montage.
-3. Drag clips to confirm their order and tap Merge and Save.
+3. Drag clips to confirm their order and tap Merge and Save (or Trim and Save for a single clip).
 
 Everything else (i.e. orientation normalization, transitions, uniform length trimming, original date
 and GPS metadata preservation, and optional source clip cleanup) is taken care of automatically
@@ -46,15 +46,15 @@ based on your saved preferences.
 
 ## Features
 
-| Feature                             | Details                                                                                                                                                                                           |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Distraction-Free Share Sheet**    | Reorder clips immediately using native drag handles, swipe left to remove unwanted clips, preview thumbnails and clip durations, view the live estimated output duration, and export with a tap.  |
-| **Mixed Orientation Normalization** | Automatically reads each clip's `preferredTransform` and `naturalSize`, adopts the first clip's oriented canvas, and centers subsequent clips cleanly without distortion.                         |
-| **Configurable Transitions**        | Choose between instant cuts (`None`, default for fastest export) or polished `0.5s` transitions (`Cross Dissolve`, `Dip to Black`, `Slide`) with smooth audio crossfades.                         |
-| **Preserve Metadata**               | Copies the original capture date, time, and GPS location from the first clip onto the saved video so it stays right where it belongs in your Photos library.                                      |
-| **Post-Merge Source Cleanup**       | Triggers iOS's native deletion confirmation for the original clips _only after_ the combined video has been verified saved.                                                                       |
-| **Auto-Trim to Fixed Intervals**    | Trims excess tail footage to the nearest completed interval (`15 seconds`, `30 seconds`, or `1 minute`) with a smooth `0.3s` audio fade-out. Videos shorter than one interval are left untouched. |
-| **Native Apple Design**             | Built with SwiftUI, Dynamic Type, monospaced timers, haptic feedback, and iOS 26+ Liquid Glass styling with native fallbacks all the way back to iOS 15.                                          |
+| Feature                             | Details                                                                                                                                                                                                                                                                  |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Distraction-Free Share Sheet**    | Reorder clips immediately using native drag handles, swipe left to remove unwanted clips, preview thumbnails and clip durations, view the live estimated output duration, and export with a tap.                                                                         |
+| **Mixed Orientation Normalization** | Automatically reads each clip's `preferredTransform` and `naturalSize`, adopts the first clip's oriented canvas, and centers subsequent clips cleanly without distortion.                                                                                                |
+| **Configurable Transitions**        | Choose between instant cuts (`None`, default for fastest export) or polished `0.5s` transitions (`Cross Dissolve`, `Dip to Black`, `Slide`) with smooth audio crossfades.                                                                                                |
+| **Preserve Metadata**               | Copies the original capture date, time, and GPS location from the first clip onto the saved video so it stays right where it belongs in your Photos library.                                                                                                             |
+| **Post-Merge Source Cleanup**       | Triggers iOS's native deletion confirmation for the original clips _only after_ the combined video has been verified saved.                                                                                                                                              |
+| **Auto-Trim to Fixed Intervals**    | Trims excess tail footage to the nearest completed interval (`15 seconds`, `30 seconds`, or `1 minute`) with a smooth `0.3s` audio fade-out. Also lets you share a single clip to trim off extra footage with a clear warning banner before saving.                      |
+| **Native Apple Design**             | Built with SwiftUI, Dynamic Type, monospaced timers, haptic feedback, and iOS 26+ Liquid Glass styling with native fallbacks all the way back to iOS 15.                                                                                                                 |
 
 ## Montage Is Not a Video Editor
 
@@ -83,7 +83,8 @@ other editing clutter. There are no ads, watermarks, or subscriptions.
 3. (Optional) Customize your defaults:
    - Pick a transition style.
    - Select whether Montage should preserve metadata and perform post-merge source clip cleanup.
-   - Select whether Montage should automatically trim the merged video to fixed intervals.
+   - Select whether Montage should automatically trim exported videos (and single shared clips) to
+     fixed intervals.
 
 All preferences sync immediately to the share sheet extension in Apple Photos. These settings will
 now apply every time you join videos together.
@@ -91,10 +92,11 @@ now apply every time you join videos together.
 ### 2. Join Videos from Apple Photos
 
 1. Open Apple Photos and tap Select.
-2. Tap two or more video clips you want to combine.
+2. Tap two or more video clips you want to combine (or a single clip if Auto-Trim to Fixed Intervals
+   is enabled and you want to trim off extra footage past the interval).
 3. Tap the share button and select Montage (tap More if you don't see it in the top row yet).
 4. Drag clips up or down to adjust playback order, or swipe left on any clip to remove it.
-5. Tap Merge and Save.
+5. Tap Merge and Save (or Trim and Save for a single clip).
 6. If Post-Merge Source Cleanup is enabled, confirm the system prompt to move the original clips to
    Recently Deleted in Apple Photos.
 

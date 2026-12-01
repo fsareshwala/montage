@@ -3,8 +3,9 @@ import Photos
 import XCTest
 
 /// End-to-end UI tests exercising the real iOS Photos Share Sheet to ensure Montage's
-/// Share Extension remains visible for multi-video selections, loads clips cleanly,
-/// and supports removing clips by swiping left.
+/// Share Extension remains visible for multi-video and single-video selections, loads clips
+/// cleanly, supports swipe-left removal and drag reordering, and surfaces the single-clip
+/// auto-trim warning when enabled.
 ///
 /// Regression guard: iOS `sharingd` hides Share Extensions whose `NSExtensionActivationRule`
 /// includes `NSExtensionActivationSupportsAttachmentsWithMinCount` or unsupported `SUBQUERY`
@@ -65,6 +66,7 @@ final class PhotosShareSheetUITests: XCTestCase {
   }
 
   func testSwipingLeftRemovesClipsFromShareSheet() async throws {
+    configureHostAppAutoTrim(enabled: false, intervalTitle: nil)
     let photos = try await launchMontageShareSheetWithTwoVideos()
 
     let mergeTitle = photos.navigationBars["Montage"].firstMatch
@@ -112,7 +114,7 @@ final class PhotosShareSheetUITests: XCTestCase {
     XCTAssertTrue(mergeButton.waitForExistence(timeout: 3))
     XCTAssertFalse(
       mergeButton.isEnabled,
-      "'Merge and Save' should be disabled when only 1 clip remains."
+      "'Merge and Save' should be disabled when only 1 clip remains and Auto-Trim is off."
     )
 
     // Swipe left on the remaining clip to verify empty state and Close dismissal.
@@ -211,6 +213,60 @@ final class PhotosShareSheetUITests: XCTestCase {
     XCTAssertTrue(mergeTitle.waitForNonExistence(timeout: 8))
   }
 
+  func testSharingSingleClipWithAutoTrimShowsWarningAndTrimButton() async throws {
+    configureHostAppAutoTrim(enabled: true, intervalTitle: "15 seconds")
+    defer {
+      configureHostAppAutoTrim(enabled: false, intervalTitle: "30 seconds")
+    }
+
+    try await ensureNewestVideoInPhotosLibraryIsTrimmableAtFifteenSeconds()
+
+    let photos = try await launchMontageShareSheet(selectingCount: 1, launchHostAppFirst: false)
+    let mergeTitle = photos.navigationBars["Montage"].firstMatch
+
+    let selectedClipHeader = photos.staticTexts["Selected Clip"].firstMatch
+    XCTAssertTrue(
+      selectedClipHeader.waitForExistence(timeout: 12),
+      "Sharing 1 clip should display the 'Selected Clip' section header."
+    )
+
+    let oneClipSummary = photos.staticTexts.matching(
+      NSPredicate(format: "label CONTAINS '1 clip' AND label CONTAINS '0:15'")
+    ).firstMatch
+    XCTAssertTrue(
+      oneClipSummary.waitForExistence(timeout: 5),
+      "Summary pill should display '1 clip' and the trimmed 0:15 output duration."
+    )
+
+    let trimWarningElement = photos.otherElements.matching(
+      NSPredicate(
+        format: "label CONTAINS 'Single Clip Trim' AND label CONTAINS 'trim off the extra footage'"
+      )
+    ).firstMatch
+    let trimWarningText = photos.staticTexts.matching(
+      NSPredicate(format: "label CONTAINS 'Single Clip Trim'")
+    ).firstMatch
+    XCTAssertTrue(
+      trimWarningElement.waitForExistence(timeout: 5) || trimWarningText.exists,
+      "Share Extension should display the 'Single Clip Trim' warning explaining extra footage will be trimmed."
+    )
+
+    let trimButton = photos.buttons["Trim and Save"].firstMatch
+    XCTAssertTrue(
+      trimButton.waitForExistence(timeout: 5),
+      "'Trim and Save' button should appear for an eligible single clip."
+    )
+    XCTAssertTrue(
+      trimButton.isEnabled,
+      "'Trim and Save' should be enabled when 1 clip has extra footage past the trim interval."
+    )
+
+    let cancelButton = mergeTitle.buttons["Cancel"].firstMatch
+    XCTAssertTrue(cancelButton.waitForExistence(timeout: 3))
+    cancelButton.tap()
+    XCTAssertTrue(mergeTitle.waitForNonExistence(timeout: 8))
+  }
+
   // MARK: - Share Sheet Helpers
 
   private func swipeLeftToRemove(element: XCUIElement, in app: XCUIApplication) {
@@ -225,15 +281,24 @@ final class PhotosShareSheetUITests: XCTestCase {
   }
 
   private func launchMontageShareSheetWithTwoVideos() async throws -> XCUIApplication {
-    // 1. Launch Montage first so iOS installs and registers the host app and ShareExtension.
-    let hostApp = XCUIApplication()
-    hostApp.launch()
-    XCTAssertTrue(
-      hostApp.navigationBars["Montage"].waitForExistence(timeout: 5),
-      "Montage host app should launch before opening Photos."
-    )
+    return try await launchMontageShareSheet(selectingCount: 2, launchHostAppFirst: true)
+  }
 
-    // 2. Ensure the simulator's Photos library contains at least 2 videos.
+  private func launchMontageShareSheet(
+    selectingCount: Int,
+    launchHostAppFirst: Bool
+  ) async throws -> XCUIApplication {
+    // 1. Launch Montage first when requested so iOS installs and registers the host app and extension.
+    if launchHostAppFirst {
+      let hostApp = XCUIApplication()
+      hostApp.launch()
+      XCTAssertTrue(
+        hostApp.navigationBars["Montage"].waitForExistence(timeout: 5),
+        "Montage host app should launch before opening Photos."
+      )
+    }
+
+    // 2. Ensure the simulator's Photos library contains enough videos.
     try await ensureAtLeastTwoVideosInPhotosLibrary()
 
     // 3. Open the system Photos app.
@@ -258,18 +323,18 @@ final class PhotosShareSheetUITests: XCTestCase {
     )
     selectButton.tap()
 
-    // 4. Select 2 videos from the Photos grid.
+    // 4. Select the requested number of videos from the Photos grid.
     let videoCells = photos.images.matching(NSPredicate(format: "label BEGINSWITH 'Video,'"))
     let altVideoCells = photos.cells.matching(NSPredicate(format: "label BEGINSWITH 'Video,'"))
 
     var selectedCount = 0
     let targetQuery: XCUIElementQuery
-    if videoCells.firstMatch.waitForExistence(timeout: 4), videoCells.count >= 2 {
+    if videoCells.firstMatch.waitForExistence(timeout: 4), videoCells.count >= selectingCount {
       targetQuery = videoCells
     } else {
       XCTAssertTrue(
         altVideoCells.firstMatch.waitForExistence(timeout: 5),
-        "Expected at least 2 videos in Photos library."
+        "Expected at least \(selectingCount) video(s) in Photos library."
       )
       targetQuery = altVideoCells
     }
@@ -277,12 +342,13 @@ final class PhotosShareSheetUITests: XCTestCase {
     let totalVideos = targetQuery.count
     XCTAssertGreaterThanOrEqual(
       totalVideos,
-      2,
-      "Need at least 2 videos in Photos to test Share Sheet."
+      selectingCount,
+      "Need at least \(selectingCount) video(s) in Photos to test Share Sheet."
     )
 
-    // Pick the last 2 videos (typically at the bottom of the grid, immediately visible).
-    for index in [totalVideos - 2, totalVideos - 1] {
+    // Pick the newest videos (at the bottom of the grid, immediately visible).
+    let startIndex = totalVideos - selectingCount
+    for index in startIndex..<totalVideos {
       let cell = targetQuery.element(boundBy: index)
       if cell.exists {
         cell.tap()
@@ -290,7 +356,7 @@ final class PhotosShareSheetUITests: XCTestCase {
       }
     }
 
-    XCTAssertEqual(selectedCount, 2, "Should select 2 videos in Photos.")
+    XCTAssertEqual(selectedCount, selectingCount, "Should select \(selectingCount) video(s) in Photos.")
 
     // 5. Open the Share Sheet.
     let shareButton = photos.buttons["Share"].firstMatch
@@ -301,7 +367,7 @@ final class PhotosShareSheetUITests: XCTestCase {
     let montageInShareSheet = findMontageInShareSheet(in: photos)
     XCTAssertNotNil(
       montageInShareSheet,
-      "Montage must appear in the iOS Photos Share Sheet when 2 videos are selected."
+      "Montage must appear in the iOS Photos Share Sheet when \(selectingCount) video(s) are selected."
     )
 
     // 7. Tap 'Montage' and verify the Share Extension UI presents.
@@ -314,6 +380,62 @@ final class PhotosShareSheetUITests: XCTestCase {
     )
 
     return photos
+  }
+
+  // MARK: - Host App Settings Helpers
+
+  private func configureHostAppAutoTrim(enabled: Bool, intervalTitle: String?) {
+    let hostApp = XCUIApplication()
+    hostApp.launch()
+    XCTAssertTrue(
+      hostApp.navigationBars["Montage"].waitForExistence(timeout: 5),
+      "Montage host app should launch to configure Auto-Trim."
+    )
+
+    let autoTrimSwitch = hostApp.switches.matching(
+      NSPredicate(format: "label BEGINSWITH 'Auto-Trim to Fixed Intervals'")
+    ).firstMatch
+    scrollIntoView(autoTrimSwitch, in: hostApp)
+    XCTAssertTrue(autoTrimSwitch.waitForExistence(timeout: 3))
+
+    let currentValue = (autoTrimSwitch.value as? String) == "1"
+    if currentValue != enabled {
+      if autoTrimSwitch.switches.firstMatch.exists {
+        autoTrimSwitch.switches.firstMatch.tap()
+      } else {
+        autoTrimSwitch.tap()
+      }
+    }
+
+    if enabled, let intervalTitle {
+      let trimPicker = hostApp.buttons.matching(
+        NSPredicate(format: "label CONTAINS 'Trim Interval'")
+      ).firstMatch
+      scrollIntoView(trimPicker, in: hostApp)
+      XCTAssertTrue(trimPicker.waitForExistence(timeout: 3))
+      if !trimPicker.label.contains(intervalTitle) {
+        trimPicker.tap()
+        let optionButton = hostApp.buttons[intervalTitle].firstMatch
+        XCTAssertTrue(optionButton.waitForExistence(timeout: 3))
+        optionButton.tap()
+      }
+    }
+  }
+
+  private func scrollIntoView(_ element: XCUIElement, in app: XCUIApplication) {
+    let startDown = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+    let endDown = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+    for _ in 0..<8 where !element.exists || !element.isHittable {
+      startDown.press(forDuration: 0.05, thenDragTo: endDown)
+    }
+
+    if !element.exists || !element.isHittable {
+      let startUp = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+      let endUp = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+      for _ in 0..<8 where !element.exists || !element.isHittable {
+        startUp.press(forDuration: 0.05, thenDragTo: endUp)
+      }
+    }
   }
 
   // MARK: - Share Sheet Lookup Helpers
@@ -408,6 +530,45 @@ final class PhotosShareSheetUITests: XCTestCase {
       try await PHPhotoLibrary.shared().performChanges {
         PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: videoURL)
       }
+    }
+  }
+
+  /// Ensures the newest video in the Simulator's Photos library is ~18s long so selecting the
+  /// single newest clip with 15-second Auto-Trim enabled triggers the single-clip trim flow.
+  private func ensureNewestVideoInPhotosLibraryIsTrimmableAtFifteenSeconds() async throws {
+    let status = await requestPhotoAuthorizationHandlingSystemAlert()
+    XCTAssertTrue(
+      status == .authorized || status == .limited,
+      "UI test runner needs Photo Library access to seed an 18-second video (status: \(status.rawValue))."
+    )
+
+    let options = PHFetchOptions()
+    options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+    options.fetchLimit = 1
+    if let newest = PHAsset.fetchAssets(with: .video, options: options).firstObject,
+      newest.duration >= 17.5,
+      newest.duration < 29.5
+    {
+      return
+    }
+
+    let tempDir = try TestVideoFixtureFactory.makeTempDirectory(named: "MontageUITestFixtures")
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let now = Date()
+    let videoURL = try await TestVideoFixtureFactory.makeVideo(
+      in: tempDir,
+      filename: "ui_test_single_trim_\(UUID().uuidString).mov",
+      size: CGSize(width: 96, height: 64),
+      duration: 18.0,
+      fps: 10,
+      color: .green,
+      includeAudio: true,
+      creationDate: now
+    )
+    try await PHPhotoLibrary.shared().performChanges {
+      let request = PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: videoURL)
+      request?.creationDate = now
     }
   }
 

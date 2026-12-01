@@ -8,25 +8,35 @@ agents must keep this file synchronized with code changes.
 
 ## Implemented Features (v1.0 Baseline)
 
-### 1. Share Sheet Clip Ordering, Removal, and Merging (`com.sareshwala.faraaz.montage.share`)
+### 1. Share Sheet Clip Ordering, Removal, Merging, and Single-Clip Trimming (`com.sareshwala.faraaz.montage.share`)
 
-- **Behavior:** Accepts 2–30 videos from the iOS Photos Share Sheet, displays a compact reorderable
-  list (`UICollectionView` inset-grouped list with `UICellAccessory.reorder(displayed: .always)`)
-  with immediate trailing drag handles, standard iOS trailing swipe-left-to-remove actions
+- **Behavior:** Accepts 1–30 videos from the iOS Photos Share Sheet, displays a compact reorderable
+  list (`UICollectionView` inset-grouped list with `UICellAccessory.reorder(displayed: .always)` for
+  2+ clips) with immediate trailing drag handles, standard iOS trailing swipe-left-to-remove actions
   (supporting partial swipe + **Remove** tap, full-swipe removal, and a VoiceOver **Remove** custom
   action), thumbnail previews, clip durations, live summary pill updates, and a floating bottom
-  **Merge and Save** bar. Removing a clip deletes its temporary input copy immediately without
-  affecting sibling clips, recalculates orientation mismatch highlights live, disables **Merge and
-  Save** with a minimum-clip notice if only 1 clip remains, and displays a **No Clips Remaining**
-  empty state with a **Close** action if all clips are removed.
+  action bar (**Merge and Save** for 2+ clips, or **Trim and Save** for an eligible single clip).
+  Removing a clip deletes its temporary input copy immediately without affecting sibling clips,
+  recalculates orientation mismatch highlights live, and displays a **No Clips Remaining** empty
+  state with a **Close** action if all clips are removed. When 1 clip is selected (or remains after
+  removal) and **Auto-Trim to Fixed Intervals** is enabled with excess footage past the last
+  completed interval, Montage displays a prominent amber **Single Clip Trim** warning banner
+  explaining that extra footage past the configured interval will be trimmed off (showing exact
+  before/after durations when they differ), hides drag handles, updates the section header to
+  **Selected Clip**, and enables **Trim and Save**. When 1 clip cannot be trimmed (Auto-Trim is
+  disabled, the clip is shorter than one interval, or it already matches an interval mark), the
+  action button stays disabled with an explanatory notice.
 - **Provenance & Rationale:** Created to replace multi-step iMovie timelines when combining 10–30s
-  kid activity clips. Standard iOS swipe-left removal lets users drop an accidental or mismatched
-  clip directly in the Share Sheet while preserving always-visible trailing drag handles without
-  entering edit mode or re-selecting videos in Photos. Settings remain omitted from the Share Sheet
-  to keep the export flow fast and distraction-free.
+  kid activity clips, and extended so users who enable **Auto-Trim to Fixed Intervals** can also
+  share a single long clip to trim off trailing footage without opening a timeline editor, with an
+  explicit warning so the destructive tail trim is never a surprise. Standard iOS swipe-left removal
+  lets users drop an accidental or mismatched clip directly in the Share Sheet while preserving
+  always-visible trailing drag handles without entering edit mode or re-selecting videos in Photos.
+  Settings remain omitted from the Share Sheet to keep the export flow fast and distraction-free.
 - **Key Files:** `ShareExtension/ShareViewController.swift`,
   `ShareExtension/ShareExtensionView.swift`, `ShareExtension/ClipListCollectionView.swift`,
-  `Shared/ClipItem.swift`, `Shared/VideoMergeEngine.swift`, `Shared/UICompatibility.swift`.
+  `Shared/AppSettings.swift`, `Shared/ClipItem.swift`, `Shared/VideoMergeEngine.swift`,
+  `Shared/UICompatibility.swift`.
 
 ### 2. Mixed Orientation Normalization & Share Sheet Mismatch Warning (`VideoMergeEngine`, `ShareExtensionView`)
 
@@ -76,14 +86,17 @@ agents must keep this file synchronized with code changes.
 ### 6. Auto-Trim to Fixed Intervals (Host App Setting — Default: OFF)
 
 - **Behavior:** Opt-in toggle with explanatory description inline beneath the title and toggle. When
-  enabled, trims the end of the merged montage down to the nearest completed interval (`15 seconds`
-  [`0:15`, `0:30`, `0:45`, `1:00`...], `30 seconds` [Default: `0:30`, `1:00`, `1:30`...], or
-  `1 minute` [`1:00`, `2:00`...]) with a 0.3s audio fade-out. Clips shorter than one interval are
-  untouched.
-- **Provenance & Rationale:** Personal workflow preference so saved montages share uniform lengths
-  in the library. Strictly opt-in (default OFF) with clear helper text because trimming tail footage
-  is destructive if unexpected.
-- **Key Files:** `Shared/AppSettings.swift`, `Shared/VideoMergeEngine.swift`.
+  enabled, trims the end of merged montages (and single shared clips that exceed one completed
+  interval) down to the nearest completed interval (`15 seconds` [`0:15`, `0:30`, `0:45`,
+  `1:00`...], `30 seconds` [Default: `0:30`, `1:00`, `1:30`...], or `1 minute` [`1:00`, `2:00`...])
+  with a 0.3s audio fade-out. Videos shorter than one interval are untouched, and single clips
+  display a **Single Clip Trim** warning banner in the Share Sheet before trimming.
+- **Provenance & Rationale:** Personal workflow preference so saved videos share uniform lengths in
+  the library—both when combining multiple clips and when trimming a single slightly-over-length
+  clip. Strictly opt-in (default OFF) with clear helper text and an explicit single-clip Share Sheet
+  warning because trimming tail footage is destructive if unexpected.
+- **Key Files:** `Shared/AppSettings.swift`, `Shared/ClipItem.swift`, `Shared/VideoMergeEngine.swift`,
+  `ShareExtension/ShareExtensionView.swift`, `ShareExtension/ClipListCollectionView.swift`.
 
 ### 7. Inline About and Other Apps Sections (Host App)
 
