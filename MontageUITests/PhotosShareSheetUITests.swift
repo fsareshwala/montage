@@ -392,49 +392,10 @@ final class PhotosShareSheetUITests: XCTestCase {
       "Montage host app should launch to configure Auto-Trim."
     )
 
-    let autoTrimSwitch = hostApp.switches.matching(
-      NSPredicate(format: "label BEGINSWITH 'Auto-Trim to Fixed Intervals'")
-    ).firstMatch
-    scrollIntoView(autoTrimSwitch, in: hostApp)
-    XCTAssertTrue(autoTrimSwitch.waitForExistence(timeout: 3))
-
-    let currentValue = (autoTrimSwitch.value as? String) == "1"
-    if currentValue != enabled {
-      if autoTrimSwitch.switches.firstMatch.exists {
-        autoTrimSwitch.switches.firstMatch.tap()
-      } else {
-        autoTrimSwitch.tap()
-      }
-    }
+    setToggleSwitch(titled: "Auto-Trim to Fixed Intervals", to: enabled, in: hostApp)
 
     if enabled, let intervalTitle {
-      let trimPicker = hostApp.buttons.matching(
-        NSPredicate(format: "label CONTAINS 'Trim Interval'")
-      ).firstMatch
-      scrollIntoView(trimPicker, in: hostApp)
-      XCTAssertTrue(trimPicker.waitForExistence(timeout: 3))
-      if !trimPicker.label.contains(intervalTitle) {
-        trimPicker.tap()
-        let optionButton = hostApp.buttons[intervalTitle].firstMatch
-        XCTAssertTrue(optionButton.waitForExistence(timeout: 3))
-        optionButton.tap()
-      }
-    }
-  }
-
-  private func scrollIntoView(_ element: XCUIElement, in app: XCUIApplication) {
-    let startDown = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
-    let endDown = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
-    for _ in 0..<8 where !element.exists || !element.isHittable {
-      startDown.press(forDuration: 0.05, thenDragTo: endDown)
-    }
-
-    if !element.exists || !element.isHittable {
-      let startUp = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
-      let endUp = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
-      for _ in 0..<8 where !element.exists || !element.isHittable {
-        startUp.press(forDuration: 0.05, thenDragTo: endUp)
-      }
+      selectPickerOption(intervalTitle, from: "Trim Interval", in: hostApp)
     }
   }
 
