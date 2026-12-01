@@ -9,6 +9,9 @@ import Foundation
 /// so video merging, transitions, orientation normalization, auto-trim, and Share Extension
 /// loading can be verified end-to-end without external binary assets.
 enum TestVideoFixtureFactory {
+  private static let audioSampleRate: Double = 44_100
+  private static let audioChunkSize = 4_410  // 0.1s chunks at 44.1 kHz
+
   struct RGBAColor: Sendable {
     let r: UInt8
     let g: UInt8
@@ -88,7 +91,7 @@ enum TestVideoFixtureFactory {
       let audioSettings: [String: Any] = [
         AVFormatIDKey: kAudioFormatMPEG4AAC,
         AVNumberOfChannelsKey: 1,
-        AVSampleRateKey: 44_100,
+        AVSampleRateKey: Int(audioSampleRate),
         AVEncoderBitRateKey: 64_000,
       ]
       audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
@@ -163,23 +166,19 @@ enum TestVideoFixtureFactory {
 
       if let audioReceiver {
         group.addTask {
-          let sampleRate: Double = 44_100
-          let totalSamples = Int((duration * sampleRate).rounded())
-          let chunkSize = 4_410  // 0.1s chunks
-          let formatDescription = try makePCMFormatDescription(sampleRate: sampleRate)
+          let totalSamples = Int((duration * audioSampleRate).rounded())
+          let formatDescription = try makePCMFormatDescription(sampleRate: audioSampleRate)
 
           var offset = 0
           while offset < totalSamples {
-            let count = min(chunkSize, totalSamples - offset)
-            let pts = CMTime(value: CMTimeValue(offset), timescale: CMTimeScale(sampleRate))
-            let sampleBuffer = try makeSilentAudioSampleBuffer(
+            let (sampleBuffer, sampleCount) = try makeSilentAudioChunk(
               formatDescription: formatDescription,
-              sampleCount: count,
-              presentationTimeStamp: pts
+              offset: offset,
+              totalSamples: totalSamples
             )
             let readySample = CMReadySampleBuffer(unsafeBuffer: sampleBuffer)
             try await audioReceiver.append(readySample)
-            offset += count
+            offset += sampleCount
           }
 
           audioReceiver.finish()
@@ -243,10 +242,8 @@ enum TestVideoFixtureFactory {
       if let audioInput {
         let audioBox = LegacySendableBox(audioInput)
         group.addTask {
-          let sampleRate: Double = 44_100
-          let totalSamples = Int((duration * sampleRate).rounded())
-          let chunkSize = 4_410
-          let formatDescription = try makePCMFormatDescription(sampleRate: sampleRate)
+          let totalSamples = Int((duration * audioSampleRate).rounded())
+          let formatDescription = try makePCMFormatDescription(sampleRate: audioSampleRate)
           let queue = DispatchQueue(label: "TestVideoFixtureFactory.audio")
 
           try await withCheckedThrowingContinuation {
@@ -256,15 +253,13 @@ enum TestVideoFixtureFactory {
             audioBox.value.requestMediaDataWhenReady(on: queue) {
               do {
                 while audioBox.value.isReadyForMoreMediaData && offset < totalSamples {
-                  let count = min(chunkSize, totalSamples - offset)
-                  let pts = CMTime(value: CMTimeValue(offset), timescale: CMTimeScale(sampleRate))
-                  let sampleBuffer = try makeSilentAudioSampleBuffer(
+                  let (sampleBuffer, sampleCount) = try makeSilentAudioChunk(
                     formatDescription: formatDescription,
-                    sampleCount: count,
-                    presentationTimeStamp: pts
+                    offset: offset,
+                    totalSamples: totalSamples
                   )
                   _ = audioBox.value.append(sampleBuffer)
-                  offset += count
+                  offset += sampleCount
                 }
 
                 if offset >= totalSamples, !finished {
@@ -288,9 +283,27 @@ enum TestVideoFixtureFactory {
     }
   }
 
+  private static func makeSilentAudioChunk(
+    formatDescription: CMAudioFormatDescription,
+    offset: Int,
+    totalSamples: Int
+  ) throws -> (sampleBuffer: CMSampleBuffer, sampleCount: Int) {
+    let sampleCount = min(audioChunkSize, totalSamples - offset)
+    let pts = CMTime(value: CMTimeValue(offset), timescale: CMTimeScale(audioSampleRate))
+    let sampleBuffer = try makeSilentAudioSampleBuffer(
+      formatDescription: formatDescription,
+      sampleCount: sampleCount,
+      presentationTimeStamp: pts
+    )
+    return (sampleBuffer, sampleCount)
+  }
+
   private final class LegacySendableBox<Value>: @unchecked Sendable {
     let value: Value
-    init(_ value: Value) { self.value = value }
+
+    init(_ value: Value) {
+      self.value = value
+    }
   }
 
   private static func makeSolidPixelBuffer(
@@ -336,9 +349,9 @@ enum TestVideoFixtureFactory {
     return buffer
   }
 
-  private static func makePCMFormatDescription(sampleRate: Double) throws
-    -> CMAudioFormatDescription
-  {
+  private static func makePCMFormatDescription(
+    sampleRate: Double
+  ) throws -> CMAudioFormatDescription {
     var asbd = AudioStreamBasicDescription(
       mSampleRate: sampleRate,
       mFormatID: kAudioFormatLinearPCM,
