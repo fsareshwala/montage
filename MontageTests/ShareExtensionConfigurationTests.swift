@@ -15,9 +15,7 @@ struct ShareExtensionConfigurationTests {
     let usage = try #require(
       Bundle.main.object(forInfoDictionaryKey: "NSPhotoLibraryUsageDescription") as? String
     )
-    #expect(!usage.isEmpty)
-    #expect(!usage.localizedCaseInsensitiveContains("outing"))
-    #expect(!usage.contains("&"))
+    expectValidUserFacingCopy(usage)
   }
 
   @Test("Embedded ShareExtension declares valid Photos Share Sheet activation rules")
@@ -30,9 +28,7 @@ struct ShareExtensionConfigurationTests {
     #expect(info["ITSAppUsesNonExemptEncryption"] as? Bool == false)
 
     let usage = try #require(info["NSPhotoLibraryUsageDescription"] as? String)
-    #expect(!usage.isEmpty)
-    #expect(!usage.localizedCaseInsensitiveContains("outing"))
-    #expect(!usage.contains("&"))
+    expectValidUserFacingCopy(usage)
 
     let nsExtension = try #require(info["NSExtension"] as? [String: Any])
     #expect(nsExtension["NSExtensionPointIdentifier"] as? String == "com.apple.share-services")

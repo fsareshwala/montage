@@ -131,9 +131,7 @@ struct AppSettingsTests {
     #expect(TransitionStyle.none.displayName == "None")
     for style in TransitionStyle.allCases {
       #expect(style.id == style.rawValue)
-      #expect(!style.displayName.isEmpty)
-      #expect(!style.displayName.contains("&"))
-      #expect(!style.displayName.localizedCaseInsensitiveContains("outing"))
+      expectValidUserFacingCopy(style.displayName)
     }
 
     #expect(TrimInterval.allCases == [.fifteenSeconds, .thirtySeconds, .oneMinute])
@@ -145,8 +143,7 @@ struct AppSettingsTests {
     #expect(TrimInterval.oneMinute.displayName == "1 minute")
     for interval in TrimInterval.allCases {
       #expect(interval.id == interval.rawValue)
-      #expect(!interval.displayName.isEmpty)
-      #expect(!interval.displayName.contains("&"))
+      expectValidUserFacingCopy(interval.displayName)
     }
   }
 }
