@@ -118,8 +118,7 @@ struct MergeConfigurationAndClipTests {
       subSecondPlan.warningMessage
         == "Only 1 clip is selected. Montage will trim off the extra footage past the last 30-second interval to 0:30."
     )
-    #expect(!subSecondPlan.warningMessage.contains("&"))
-    #expect(!subSecondPlan.warningMessage.localizedCaseInsensitiveContains("outing"))
+    expectValidUserFacingCopy(subSecondPlan.warningMessage)
     #expect(trim30.canProcess(clipDurations: [30.2]) == true)
 
     let shortenedPlan = try #require(trim30.singleClipTrimPlan(for: 72.0))
@@ -128,8 +127,7 @@ struct MergeConfigurationAndClipTests {
       shortenedPlan.warningMessage
         == "Only 1 clip is selected. Montage will trim off the extra footage past the last 30-second interval, shortening this clip from 1:12 to 1:00."
     )
-    #expect(!shortenedPlan.warningMessage.contains("&"))
-    #expect(!shortenedPlan.warningMessage.localizedCaseInsensitiveContains("outing"))
+    expectValidUserFacingCopy(shortenedPlan.warningMessage)
 
     let trim15 = MergeConfiguration(autoTrimEnabled: true, autoTrimInterval: .fifteenSeconds)
     let fifteenPlan = try #require(trim15.singleClipTrimPlan(for: 18.0))
@@ -280,10 +278,8 @@ struct MergeConfigurationAndClipTests {
     #expect(zeroHeight.orientation == nil)
 
     for orientation in ClipOrientation.allCases {
-      #expect(!orientation.displayName.isEmpty)
-      #expect(!orientation.proseName.isEmpty)
-      #expect(!orientation.displayName.contains("&"))
-      #expect(!orientation.displayName.localizedCaseInsensitiveContains("outing"))
+      expectValidUserFacingCopy(orientation.displayName)
+      expectValidUserFacingCopy(orientation.proseName)
       #expect(UIImage(systemName: orientation.symbolName) != nil)
     }
   }
@@ -358,8 +354,7 @@ struct MergeConfigurationAndClipTests {
       singularWarning
         == "The first clip sets the output to portrait. 1 clip has a different orientation and will appear with black bars."
     )
-    #expect(!singularWarning.contains("&"))
-    #expect(!singularWarning.localizedCaseInsensitiveContains("outing"))
+    expectValidUserFacingCopy(singularWarning)
 
     // Reordering so landscape is first flags both portrait clips with plural warning copy.
     let landscapeFirst = try #require(
@@ -376,8 +371,7 @@ struct MergeConfigurationAndClipTests {
       pluralWarning
         == "The first clip sets the output to landscape. 2 clips have a different orientation and will appear with black bars."
     )
-    #expect(!pluralWarning.contains("&"))
-    #expect(!pluralWarning.localizedCaseInsensitiveContains("outing"))
+    expectValidUserFacingCopy(pluralWarning)
 
     // Square clips also mismatch against landscape/portrait and vice versa.
     let squareFirst = try #require(ClipOrientationAudit(clips: [square1, landscape1]))
@@ -430,6 +424,7 @@ struct MergeConfigurationAndClipTests {
   @Test("ShareClipListState handles reordering, removal, validation, and orientation updates")
   func shareClipListStateReorderingAndRemoval() throws {
     let baseURL = URL(fileURLWithPath: "/tmp/sample.mov")
+    let defaultConfig = MergeConfiguration()
 
     let portrait1 = ClipItem(
       fileURL: baseURL,
@@ -449,27 +444,26 @@ struct MergeConfigurationAndClipTests {
 
     var state = ShareClipListState()
     #expect(state.clips.isEmpty)
-    #expect(state.canMerge == false)
+    #expect(state.canSave(with: defaultConfig) == false)
     #expect(state.emptyStateTitle == "No Videos Found")
-    #expect(!state.emptyStateDescription.contains("&"))
-    #expect(!state.emptyStateDescription.localizedCaseInsensitiveContains("outing"))
+    expectValidUserFacingCopy(state.emptyStateDescription)
 
     state.load([portrait1, landscape1, portrait2])
     #expect(state.clips.count == 3)
     #expect(state.allLoadedClips.count == 3)
-    #expect(state.canMerge == true)
+    #expect(state.canSave(with: defaultConfig) == true)
     #expect(state.clipCountLabel == "3 clips")
     #expect(state.sectionHeaderTitle == "Drag to Reorder")
-    #expect(state.insufficientClipsMessage == nil)
-    #expect(state.hasOrientationMismatches == true)
-    #expect(state.isOrientationMismatched(landscape1) == true)
+    #expect(state.noticeMessage(for: defaultConfig) == nil)
+    #expect(state.orientationAudit?.hasMismatches == true)
+    #expect(state.orientationAudit?.isMismatched(landscape1) == true)
 
     // Reordering updates clip order and recalculates mismatches relative to the new first clip.
     state.reorder(to: [landscape1.id, portrait1.id, portrait2.id])
     #expect(state.clips.map(\.id) == [landscape1.id, portrait1.id, portrait2.id])
     #expect(state.orientationAudit?.referenceOrientation == .landscape)
-    #expect(state.isOrientationMismatched(portrait1) == true)
-    #expect(state.isOrientationMismatched(portrait2) == true)
+    #expect(state.orientationAudit?.isMismatched(portrait1) == true)
+    #expect(state.orientationAudit?.isMismatched(portrait2) == true)
 
     // Removing the landscape clip leaves two matching portrait clips and clears mismatches.
     let removedLandscapeResult = state.removeClip(withID: landscape1.id)
@@ -477,28 +471,27 @@ struct MergeConfigurationAndClipTests {
     #expect(removedLandscape.id == landscape1.id)
     #expect(state.clips.map(\.id) == [portrait1.id, portrait2.id])
     #expect(state.allLoadedClips.count == 3)
-    #expect(state.canMerge == true)
+    #expect(state.canSave(with: defaultConfig) == true)
     #expect(state.clipCountLabel == "2 clips")
-    #expect(state.insufficientClipsMessage == nil)
-    #expect(state.hasOrientationMismatches == false)
+    #expect(state.noticeMessage(for: defaultConfig) == nil)
+    #expect(state.orientationAudit?.hasMismatches == false)
 
     // Removing an unknown ID is a safe no-op.
     let unknownRemoval = state.removeClip(withID: UUID())
     #expect(unknownRemoval == nil)
     #expect(state.clips.count == 2)
 
-    // Removing down to 1 clip disables merging and shows the insufficient clips message.
+    // Removing down to 1 clip disables saving and shows the guidance notice.
     let removedPortrait2Result = state.removeClip(withID: portrait2.id)
     let removedPortrait2 = try #require(removedPortrait2Result)
     #expect(removedPortrait2.id == portrait2.id)
     #expect(state.clips.count == 1)
-    #expect(state.canMerge == false)
+    #expect(state.canSave(with: defaultConfig) == false)
     #expect(state.clipCountLabel == "1 clip")
     #expect(state.sectionHeaderTitle == "Selected Clip")
-    let insufficientMessage = try #require(state.insufficientClipsMessage)
-    #expect(insufficientMessage == "Select at least 2 videos to merge into a montage.")
-    #expect(!insufficientMessage.contains("&"))
-    #expect(!insufficientMessage.localizedCaseInsensitiveContains("outing"))
+    let insufficientMessage = try #require(state.noticeMessage(for: defaultConfig))
+    #expect(insufficientMessage.contains("Select at least 2 videos to merge"))
+    expectValidUserFacingCopy(insufficientMessage)
 
     // Removing the final clip transitions to the "No Clips Remaining" empty state while
     // retaining allLoadedClips so session temp files can still be cleaned up.
@@ -507,11 +500,10 @@ struct MergeConfigurationAndClipTests {
     #expect(removedPortrait1.id == portrait1.id)
     #expect(state.clips.isEmpty)
     #expect(state.allLoadedClips.count == 3)
-    #expect(state.canMerge == false)
-    #expect(state.insufficientClipsMessage == nil)
+    #expect(state.canSave(with: defaultConfig) == false)
+    #expect(state.noticeMessage(for: defaultConfig) == nil)
     #expect(state.emptyStateTitle == "No Clips Remaining")
-    #expect(!state.emptyStateDescription.contains("&"))
-    #expect(!state.emptyStateDescription.localizedCaseInsensitiveContains("outing"))
+    expectValidUserFacingCopy(state.emptyStateDescription)
   }
 
   @Test("ShareClipListState derives single-clip trim warnings, notices, and button labels")
@@ -547,8 +539,7 @@ struct MergeConfigurationAndClipTests {
     let offNotice = try #require(offState.noticeMessage(for: autoTrimOff))
     #expect(offNotice.contains("Select at least 2 videos"))
     #expect(offNotice.contains("Auto-Trim to Fixed Intervals"))
-    #expect(!offNotice.contains("&"))
-    #expect(!offNotice.localizedCaseInsensitiveContains("outing"))
+    expectValidUserFacingCopy(offNotice)
 
     // 2. Single trimmable clip with Auto-Trim ON enables "Trim and Save" with amber warning.
     #expect(offState.canSave(with: autoTrimOn) == true)
@@ -560,8 +551,7 @@ struct MergeConfigurationAndClipTests {
     #expect(trimBanner.title == "Single Clip Trim")
     #expect(trimBanner.message.contains("0:37"))
     #expect(trimBanner.message.contains("0:30"))
-    #expect(!trimBanner.message.contains("&"))
-    #expect(!trimBanner.message.localizedCaseInsensitiveContains("outing"))
+    expectValidUserFacingCopy(trimBanner.message)
 
     // 3. Single clip shorter than configured interval shows explanatory notice and stays disabled.
     let shortState = ShareClipListState(clips: [shortClip])
@@ -570,8 +560,7 @@ struct MergeConfigurationAndClipTests {
     #expect(shortState.actionButtonTitle(for: autoTrimOn) == "Merge and Save")
     let shortNotice = try #require(shortState.noticeMessage(for: autoTrimOn))
     #expect(shortNotice.contains("shorter than the 30 seconds trim interval"))
-    #expect(!shortNotice.contains("&"))
-    #expect(!shortNotice.localizedCaseInsensitiveContains("outing"))
+    expectValidUserFacingCopy(shortNotice)
 
     // 4. Single clip already matching interval shows no-extra-footage notice and stays disabled.
     let exactState = ShareClipListState(clips: [exactClip])
@@ -579,8 +568,7 @@ struct MergeConfigurationAndClipTests {
     #expect(exactState.warningBanner(for: autoTrimOn) == nil)
     let exactNotice = try #require(exactState.noticeMessage(for: autoTrimOn))
     #expect(exactNotice.contains("already matches the 30-second interval"))
-    #expect(!exactNotice.contains("&"))
-    #expect(!exactNotice.localizedCaseInsensitiveContains("outing"))
+    expectValidUserFacingCopy(exactNotice)
 
     // 5. Removing one clip from a 2-clip list transitions cleanly to single-clip trim state.
     var twoClipState = ShareClipListState(clips: [longClip, shortClip])
@@ -610,14 +598,10 @@ struct MergeConfigurationAndClipTests {
     ]
 
     for phase in phases {
-      #expect(!phase.statusText.isEmpty)
-      #expect(!phase.statusText.contains("&"))
-      #expect(!phase.statusText.localizedCaseInsensitiveContains("outing"))
+      expectValidUserFacingCopy(phase.statusText)
 
       let singleStatus = phase.statusText(forClipCount: 1)
-      #expect(!singleStatus.isEmpty)
-      #expect(!singleStatus.contains("&"))
-      #expect(!singleStatus.localizedCaseInsensitiveContains("outing"))
+      expectValidUserFacingCopy(singleStatus)
       #expect(phase.statusText(forClipCount: 2) == phase.statusText)
     }
 
@@ -647,10 +631,7 @@ struct MergeConfigurationAndClipTests {
     ]
 
     for error in errors {
-      let description = error.errorDescription ?? ""
-      #expect(!description.isEmpty)
-      #expect(!description.contains("&"))
-      #expect(!description.localizedCaseInsensitiveContains("outing"))
+      expectValidUserFacingCopy(error.errorDescription ?? "")
     }
   }
 }
