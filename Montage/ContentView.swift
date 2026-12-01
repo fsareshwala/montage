@@ -214,15 +214,11 @@ struct ContentView: View {
   @Environment(\.openURL) private var openURL
 
   private static func initialPhotoAuthStatus() -> PHAuthorizationStatus {
-    if ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1" {
+    if AppSettings.isRunningInPreviews {
       return .authorized
     } else {
       return PHPhotoLibrary.authorizationStatus(for: .readWrite)
     }
-  }
-
-  private var isRunningInPreviews: Bool {
-    return ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1"
   }
 
   private var photoAccessPresentation: PhotoAccessPresentation {
@@ -417,42 +413,27 @@ struct ContentView: View {
       NavigationLink {
         PrivacyPolicyView()
       } label: {
-        Label {
-          Text(HostAppContent.privacyPolicyTitle)
-            .foregroundStyle(.primary)
-        } icon: {
-          SettingIcon(
-            systemImage: SystemSymbolCompatibility.shared.privacyPolicy,
-            color: .accentColor
-          )
-        }
+        SettingActionLabel(
+          title: HostAppContent.privacyPolicyTitle,
+          systemImage: SystemSymbolCompatibility.shared.privacyPolicy
+        )
       }
 
       CompatibleShareLink(
         item: HostAppContent.githubURL,
         message: HostAppContent.shareMontageMessage
       ) {
-        Label {
-          Text(HostAppContent.shareMontageTitle)
-            .foregroundStyle(.primary)
-        } icon: {
-          SettingIcon(
-            systemImage: "square.and.arrow.up",
-            color: .accentColor
-          )
-        }
+        SettingActionLabel(
+          title: HostAppContent.shareMontageTitle,
+          systemImage: "square.and.arrow.up"
+        )
       }
 
       Link(destination: HostAppContent.issuesURL) {
-        Label {
-          Text(HostAppContent.reportBugTitle)
-            .foregroundStyle(.primary)
-        } icon: {
-          SettingIcon(
-            systemImage: "exclamationmark.circle",
-            color: .accentColor
-          )
-        }
+        SettingActionLabel(
+          title: HostAppContent.reportBugTitle,
+          systemImage: "exclamationmark.circle"
+        )
       }
 
       Button {
@@ -489,7 +470,7 @@ struct ContentView: View {
 
   private func refreshState() {
     settings.reload()
-    guard !isRunningInPreviews else {
+    guard !AppSettings.isRunningInPreviews else {
       return
     }
 
@@ -524,6 +505,26 @@ private struct SettingIcon: View {
       .foregroundStyle(color)
       .frame(width: 28, height: 28)
       .accessibilityHidden(true)
+  }
+}
+
+// MARK: - Setting Action Label
+
+private struct SettingActionLabel: View {
+  let title: String
+  let systemImage: String
+  var color: Color = .accentColor
+
+  var body: some View {
+    Label {
+      Text(title)
+        .foregroundStyle(.primary)
+    } icon: {
+      SettingIcon(
+        systemImage: systemImage,
+        color: color
+      )
+    }
   }
 }
 
