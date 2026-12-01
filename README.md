@@ -48,7 +48,7 @@ based on your saved preferences.
 
 | Feature                             | Details                                                                                                                                                                                           |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Distraction-Free Share Sheet**    | Reorder clips immediately using native drag handles, preview thumbnails and clip durations, view the live estimated output duration, and export with a single tap.                                |
+| **Distraction-Free Share Sheet**    | Reorder clips immediately using native drag handles, swipe left to remove unwanted clips, preview thumbnails and clip durations, view the live estimated output duration, and export with a tap.  |
 | **Mixed Orientation Normalization** | Automatically reads each clip's `preferredTransform` and `naturalSize`, adopts the first clip's oriented canvas, and centers subsequent clips cleanly without distortion.                         |
 | **Configurable Transitions**        | Choose between instant cuts (`None`, default for fastest export) or polished `0.5s` transitions (`Cross Dissolve`, `Dip to Black`, `Slide`) with smooth audio crossfades.                         |
 | **Preserve Metadata**               | Copies the original capture date, time, and GPS location from the first clip onto the saved video so it stays right where it belongs in your Photos library.                                      |
@@ -93,7 +93,7 @@ now apply every time you join videos together.
 1. Open Apple Photos and tap Select.
 2. Tap two or more video clips you want to combine.
 3. Tap the share button and select Montage (tap More if you don't see it in the top row yet).
-4. Drag clips up or down to adjust playback order.
+4. Drag clips up or down to adjust playback order, or swipe left on any clip to remove it.
 5. Tap Merge and Save.
 6. If Post-Merge Source Cleanup is enabled, confirm the system prompt to move the original clips to
    Recently Deleted in Apple Photos.

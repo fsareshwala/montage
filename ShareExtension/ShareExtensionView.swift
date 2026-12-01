@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Focused, distraction-free Share Sheet UI for reordering and merging video clips.
+/// Focused, distraction-free Share Sheet UI for reordering, removing, and merging video clips.
 /// Intentionally contains no settings controls — all preferences live in the host app.
 struct ShareExtensionView: View {
   let extensionItems: [NSExtensionItem]
@@ -9,14 +9,14 @@ struct ShareExtensionView: View {
   let onComplete: () -> Void
 
   @StateObject private var settings = AppSettings()
-  @State private var clips: [ClipItem] = []
+  @State private var clipState = ShareClipListState()
   @State private var isLoadingClips = true
   @State private var loadedCount = 0
   @State private var totalToLoad = 0
 
   @State private var mergePhase: MergePhase?
   @State private var errorMessage: String?
-  @State private var reorderFeedbackTrigger = 0
+  @State private var selectionFeedbackTrigger = 0
   @State private var completionFeedbackTrigger = 0
   @State private var activeTask: Task<Void, Never>?
 
@@ -43,27 +43,11 @@ struct ShareExtensionView: View {
   }
 
   private var estimatedOutputDuration: TimeInterval {
-    configuration.estimatedOutputDuration(for: clips.map(\.duration))
+    configuration.estimatedOutputDuration(for: clipState.clips.map(\.duration))
   }
 
-  private var orientationAudit: ClipOrientationAudit? {
-    ClipOrientationAudit(clips: clips)
-  }
-
-  private var hasOrientationMismatches: Bool {
-    guard let orientationAudit else {
-      return false
-    }
-
-    return orientationAudit.hasMismatches
-  }
-
-  private var clipCountLabel: String {
-    if clips.count == 1 {
-      return "\(clips.count) clip"
-    } else {
-      return "\(clips.count) clips"
-    }
+  private var displayedErrorMessage: String? {
+    errorMessage ?? clipState.insufficientClipsMessage
   }
 
   var body: some View {
@@ -71,7 +55,7 @@ struct ShareExtensionView: View {
       Group {
         if isLoadingClips {
           loadingStateView
-        } else if clips.isEmpty {
+        } else if clipState.clips.isEmpty {
           emptyStateView
         } else {
           clipListView
@@ -89,18 +73,18 @@ struct ShareExtensionView: View {
         }
 
         ToolbarItem(placement: ToolbarPlacementCompatibility.shared.topBarTrailing) {
-          if !clips.isEmpty {
+          if !clipState.clips.isEmpty {
             summaryPill
           }
         }
       }
       .safeAreaInset(edge: .bottom) {
-        if !isLoadingClips && !clips.isEmpty {
+        if !isLoadingClips && !clipState.clips.isEmpty {
           floatingBottomBar
         }
       }
     }
-    .compatibleSensoryFeedback(.selection, trigger: reorderFeedbackTrigger)
+    .compatibleSensoryFeedback(.selection, trigger: selectionFeedbackTrigger)
     .compatibleSensoryFeedback(.success, trigger: completionFeedbackTrigger)
     .task {
       await loadSharedClips()
@@ -114,7 +98,7 @@ struct ShareExtensionView: View {
 
   private var summaryPill: some View {
     HStack(spacing: 5) {
-      Text(clipCountLabel)
+      Text(clipState.clipCountLabel)
       Text("·")
         .foregroundStyle(.tertiary)
       Text(DurationFormatter.format(estimatedOutputDuration))
@@ -125,7 +109,7 @@ struct ShareExtensionView: View {
     .compatibleToolbarPill()
     .accessibilityElement(children: .combine)
     .accessibilityLabel(
-      "\(clips.count) clips, total duration \(DurationFormatter.format(estimatedOutputDuration))"
+      "\(clipState.clipCountLabel), total duration \(DurationFormatter.format(estimatedOutputDuration))"
     )
   }
 
@@ -159,10 +143,9 @@ struct ShareExtensionView: View {
 
   private var emptyStateView: some View {
     CompatibleContentUnavailableView(
-      title: "No Videos Found",
+      title: clipState.emptyStateTitle,
       systemImage: SystemSymbolCompatibility.shared.videoStack,
-      description: errorMessage
-        ?? "Select at least 2 videos from Photos to merge them into a single montage.",
+      description: errorMessage ?? clipState.emptyStateDescription,
       actionTitle: "Close",
       action: cancelAndDismiss
     )
@@ -172,90 +155,16 @@ struct ShareExtensionView: View {
   // MARK: - Reorderable Clip List
 
   private var clipListView: some View {
-    List {
-      if let errorMessage {
-        Section {
-          HStack(spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-              .foregroundStyle(.orange)
-            Text(errorMessage)
-              .font(.footnote)
-              .foregroundStyle(.primary)
-              .fixedSize(horizontal: false, vertical: true)
-          }
-          .padding(.vertical, 2)
-        }
-      }
-
-      if let warningMessage = orientationAudit?.warningMessage {
-        orientationWarningSection(message: warningMessage)
-      }
-
-      Section {
-        ForEach(Array(clips.enumerated()), id: \.element.id) { index, clip in
-          let isMismatched = isClipOrientationMismatched(clip)
-          let showsReferenceOrientation = index == 0 && hasOrientationMismatches
-          ClipRowView(
-            orderIndex: index + 1,
-            clip: clip,
-            isOrientationMismatched: isMismatched,
-            showsReferenceOrientation: showsReferenceOrientation
-          )
-          .moveDisabled(isMerging || isCompleted)
-          .deleteDisabled(true)
-          .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 12))
-          .listRowBackground(rowBackground(isMismatched: isMismatched))
-        }
-        .onMove(perform: moveClips)
-      } header: {
-        Text("Drag to Reorder")
-      }
-    }
-    .listStyle(.insetGrouped)
-    .environment(\.editMode, .constant(.active))
-    .compatibleScrollDisabled(isMerging)
-  }
-
-  private func orientationWarningSection(message: String) -> some View {
-    Section {
-      HStack(alignment: .top, spacing: 10) {
-        Image(systemName: "exclamationmark.triangle.fill")
-          .font(.callout)
-          .foregroundStyle(.orange)
-          .padding(.top, 1)
-          .accessibilityHidden(true)
-
-        VStack(alignment: .leading, spacing: 3) {
-          Text("Incompatible Orientations")
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.primary)
-
-          Text(message)
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-      }
-      .padding(.vertical, 2)
-      .listRowBackground(Color.orange.opacity(0.10))
-      .accessibilityElement(children: .combine)
-    }
-  }
-
-  private func isClipOrientationMismatched(_ clip: ClipItem) -> Bool {
-    guard let orientationAudit else {
-      return false
-    }
-
-    return orientationAudit.isMismatched(clip)
-  }
-
-  private func rowBackground(isMismatched: Bool) -> Color? {
-    if isMismatched {
-      return Color.orange.opacity(0.10)
-    } else {
-      return nil
-    }
+    ClipListCollectionView(
+      clips: clipState.clips,
+      errorMessage: displayedErrorMessage,
+      orientationAudit: clipState.orientationAudit,
+      isInteractionDisabled: isMerging || isCompleted,
+      isScrollDisabled: isMerging,
+      onReorder: reorderClips,
+      onRemove: removeClip
+    )
+    .ignoresSafeArea()
   }
 
   // MARK: - Floating Bottom Action Bar
@@ -290,7 +199,7 @@ struct ShareExtensionView: View {
         .frame(maxWidth: .infinity, minHeight: 50)
     }
     .compatibleButtonStyle(.prominent)
-    .disabled(clips.count < 2)
+    .disabled(!clipState.canMerge)
   }
 
   private func mergingProgressContent(phase: MergePhase) -> some View {
@@ -331,9 +240,20 @@ struct ShareExtensionView: View {
 
   // MARK: - Actions
 
-  private func moveClips(from source: IndexSet, to destination: Int) {
-    clips.move(fromOffsets: source, toOffset: destination)
-    reorderFeedbackTrigger += 1
+  private func reorderClips(orderedIDs: [UUID]) {
+    clipState.reorder(to: orderedIDs)
+    errorMessage = nil
+    selectionFeedbackTrigger += 1
+  }
+
+  private func removeClip(withID id: UUID) {
+    guard let removedClip = clipState.removeClip(withID: id) else {
+      return
+    }
+
+    errorMessage = nil
+    engine.cleanupTemporaryFile(for: removedClip)
+    selectionFeedbackTrigger += 1
   }
 
   private func loadSharedClips() async {
@@ -348,10 +268,7 @@ struct ShareExtensionView: View {
           totalToLoad = total
         }
       }
-      clips = loaded
-      if loaded.count < 2 {
-        errorMessage = "Select at least 2 videos to merge into a montage."
-      }
+      clipState.load(loaded)
     } catch is CancellationError {
       return
     } catch {
@@ -362,12 +279,13 @@ struct ShareExtensionView: View {
   }
 
   private func startMerge() {
-    guard clips.count >= 2, !isMerging, !isCompleted else {
+    guard clipState.canMerge, !isMerging, !isCompleted else {
       return
     }
 
     settings.reload()
-    let currentClips = clips
+    let currentClips = clipState.clips
+    let allLoadedClips = clipState.allLoadedClips
     let config = settings.makeConfiguration()
     errorMessage = nil
     mergePhase = .preparing
@@ -395,7 +313,7 @@ struct ShareExtensionView: View {
         completionFeedbackTrigger += 1
 
         try? await TaskSleepCompatibility.shared.sleep(milliseconds: 1100)
-        engine.cleanupTemporaryFiles(for: currentClips)
+        engine.cleanupTemporaryFiles(for: allLoadedClips)
         onComplete()
       } catch is CancellationError {
         mergePhase = nil
@@ -410,116 +328,7 @@ struct ShareExtensionView: View {
 
   private func cancelAndDismiss() {
     activeTask?.cancel()
-    engine.cleanupTemporaryFiles(for: clips)
+    engine.cleanupTemporaryFiles(for: clipState.allLoadedClips)
     onCancel()
-  }
-}
-
-// MARK: - Clip Row
-
-private struct ClipRowView: View {
-  let orderIndex: Int
-  let clip: ClipItem
-  let isOrientationMismatched: Bool
-  let showsReferenceOrientation: Bool
-
-  private var thumbnailBorderColor: Color {
-    if isOrientationMismatched {
-      return Color.orange.opacity(0.85)
-    } else {
-      return Color(.separator).opacity(0.35)
-    }
-  }
-
-  private var thumbnailBorderWidth: CGFloat {
-    if isOrientationMismatched {
-      return 1.5
-    } else {
-      return 0.5
-    }
-  }
-
-  var body: some View {
-    HStack(spacing: 12) {
-      // Crisp 16:9 thumbnail (80x45pt, continuous 8pt corner radius)
-      thumbnailView
-        .frame(width: 80, height: 45)
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(
-          RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .strokeBorder(thumbnailBorderColor, lineWidth: thumbnailBorderWidth)
-        )
-
-      // Duration, optional capture time, and orientation indicator when clips have mixed orientations
-      VStack(alignment: .leading, spacing: 3) {
-        Text(clip.formattedDuration)
-          .font(.headline)
-          .monospacedDigit()
-          .foregroundStyle(.primary)
-
-        if let captureTime = clip.formattedCaptureTime {
-          Text(captureTime)
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-        }
-
-        if isOrientationMismatched, let orientation = clip.orientation {
-          HStack(spacing: 4) {
-            Image(systemName: "exclamationmark.triangle.fill")
-              .font(.caption2)
-            Text(orientation.displayName)
-              .font(.caption.weight(.semibold))
-          }
-          .foregroundStyle(.orange)
-        } else if showsReferenceOrientation, let orientation = clip.orientation {
-          HStack(spacing: 4) {
-            Image(systemName: orientation.symbolName)
-              .font(.caption2)
-            Text(orientation.displayName)
-              .font(.caption)
-          }
-          .foregroundStyle(.secondary)
-        }
-      }
-
-      Spacer(minLength: 4)
-    }
-    .frame(minHeight: 48)
-    .accessibilityElement(children: .combine)
-    .accessibilityLabel(rowAccessibilityLabel)
-  }
-
-  @ViewBuilder
-  private var thumbnailView: some View {
-    if let image = clip.thumbnail {
-      Image(uiImage: image)
-        .resizable()
-        .scaledToFill()
-    } else {
-      ZStack {
-        Color(.secondarySystemFill)
-        Image(systemName: "video.fill")
-          .font(.subheadline)
-          .foregroundStyle(.secondary)
-      }
-    }
-  }
-
-  private var rowAccessibilityLabel: String {
-    var parts = [
-      "Clip \(orderIndex)",
-      "duration \(clip.formattedDuration)",
-    ]
-    if let captureTime = clip.formattedCaptureTime {
-      parts.append("recorded at \(captureTime)")
-    }
-
-    if isOrientationMismatched, let orientation = clip.orientation {
-      parts.append("\(orientation.displayName), different orientation from first clip")
-    } else if showsReferenceOrientation, let orientation = clip.orientation {
-      parts.append("\(orientation.displayName), sets output orientation")
-    }
-
-    return parts.joined(separator: ", ")
   }
 }
