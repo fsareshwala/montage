@@ -407,6 +407,76 @@ struct VideoMergeEngineTests {
     #expect(abs(untouchedActual - 4.0) < 0.25)
   }
 
+  @Test("Single clip trims excess footage when auto-trim is enabled and rejects ineligible clips")
+  func mergeSingleClipAutoTrim() async throws {
+    let dir = try makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let singleURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "single_18s.mov",
+      size: CGSize(width: 96, height: 64),
+      duration: 18.0,
+      fps: 10,
+      color: .green,
+      includeAudio: true
+    )
+    let singleClip = makeClipItem(
+      from: singleURL,
+      duration: 18.0,
+      size: CGSize(width: 96, height: 64)
+    )
+
+    let engine = VideoMergeEngine()
+
+    // Eligible 18s clip with 15s auto-trim (even when an animated transition style is configured)
+    // trims cleanly to 15.0s with video and audio tracks preserved.
+    let trim15Config = MergeConfiguration(
+      transitionStyle: .crossDissolve,
+      autoTrimEnabled: true,
+      autoTrimInterval: .fifteenSeconds
+    )
+    let outputURL = dir.appendingPathComponent("single_trimmed_15s.mov")
+    let reportedDuration = try await engine.mergeToFile(
+      clips: [singleClip],
+      configuration: trim15Config,
+      outputURL: outputURL
+    )
+
+    let exportedAsset = AVURLAsset(url: outputURL)
+    let exportedDuration = try await exportedAsset.load(.duration).seconds
+    #expect(abs(reportedDuration - 15.0) < 0.1)
+    #expect(abs(exportedDuration - 15.0) < 0.35)
+    #expect(try await exportedAsset.loadTracks(withMediaType: .video).count == 1)
+    #expect(try await exportedAsset.loadTracks(withMediaType: .audio).count == 1)
+
+    // Same 18s clip with 30s interval (shorter than one interval) -> insufficientClips.
+    let trim30Config = MergeConfiguration(autoTrimEnabled: true, autoTrimInterval: .thirtySeconds)
+    do {
+      _ = try await engine.mergeToFile(
+        clips: [singleClip],
+        configuration: trim30Config,
+        outputURL: dir.appendingPathComponent("ineligible_short.mov")
+      )
+      Issue.record("Expected insufficientClips error for single clip shorter than trim interval")
+    } catch VideoMergeError.insufficientClips {
+      // Expected
+    }
+
+    // Same 18s clip with Auto-Trim OFF -> insufficientClips.
+    let disabledConfig = MergeConfiguration(autoTrimEnabled: false, autoTrimInterval: .fifteenSeconds)
+    do {
+      _ = try await engine.mergeToFile(
+        clips: [singleClip],
+        configuration: disabledConfig,
+        outputURL: dir.appendingPathComponent("ineligible_disabled.mov")
+      )
+      Issue.record("Expected insufficientClips error when auto-trim is disabled")
+    } catch VideoMergeError.insufficientClips {
+      // Expected
+    }
+  }
+
   @Test("mergeToFile validates minimum clip count and rejects unreadable files")
   func mergeErrorHandling() async throws {
     let dir = try makeTempDirectory()

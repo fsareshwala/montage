@@ -29,6 +29,25 @@ public nonisolated enum MergePhase: Sendable, Equatable {
     }
   }
 
+  public func statusText(forClipCount clipCount: Int) -> String {
+    guard clipCount == 1 else {
+      return statusText
+    }
+
+    switch self {
+    case .preparing:
+      return "Preparing clip…"
+    case .merging:
+      return "Trimming clip…"
+    case .saving:
+      return "Saving to Photos…"
+    case .cleaningUp:
+      return "Cleaning up source clip…"
+    case .completed:
+      return "Saved to Photos"
+    }
+  }
+
   public var overallProgress: Double {
     switch self {
     case .preparing:
@@ -64,9 +83,9 @@ public nonisolated enum VideoMergeError: LocalizedError, Sendable {
   public var errorDescription: String? {
     switch self {
     case .insufficientClips:
-      "Select at least 2 videos to merge."
+      "Select at least 2 videos to merge, or enable Auto-Trim to Fixed Intervals to trim a single clip."
     case .photoLibraryAccessDenied:
-      "Photo Library access is needed to save your merged video. Enable access in the Montage app or Settings."
+      "Photo Library access is needed to save your video. Enable access in the Montage app or Settings."
     case .unreadableVideo:
       "One of the selected videos could not be loaded."
     case .compositionFailed(let reason):
@@ -74,7 +93,7 @@ public nonisolated enum VideoMergeError: LocalizedError, Sendable {
     case .exportFailed(let reason):
       "Export failed: \(reason)"
     case .cancelled:
-      "Merge cancelled."
+      "Export cancelled."
     }
   }
 }
@@ -170,7 +189,7 @@ public actor VideoMergeEngine {
     configuration: MergeConfiguration,
     onPhaseChange: (@Sendable (MergePhase) -> Void)? = nil
   ) async throws -> MergeResult {
-    guard clips.count >= 2 else {
+    guard configuration.canProcess(clipDurations: clips.map(\.duration)) else {
       throw VideoMergeError.insufficientClips
     }
 
@@ -204,7 +223,7 @@ public actor VideoMergeEngine {
 
     try Task.checkCancellation()
 
-    // 3. Save merged video to Photo Library and attach first clip's metadata if enabled.
+    // 3. Save exported video to Photo Library and attach first clip's metadata if enabled.
     onPhaseChange?(.saving)
     let firstClip = clips.first
     let savedID = try await saveVideoToPhotoLibrary(
@@ -231,7 +250,7 @@ public actor VideoMergeEngine {
     outputURL: URL,
     onPhaseChange: (@Sendable (MergePhase) -> Void)? = nil
   ) async throws -> TimeInterval {
-    guard clips.count >= 2 else {
+    guard configuration.canProcess(clipDurations: clips.map(\.duration)) else {
       throw VideoMergeError.insufficientClips
     }
 
@@ -364,7 +383,7 @@ public actor VideoMergeEngine {
       (
         [AVVideoCompositionInstruction], [AVMutableAudioMixInputParameters]
       ) =
-        if configuration.transitionStyle == .none {
+        if configuration.transitionStyle == .none || trackInfos.count == 1 {
           try await buildSequentialTracks(
             in: composition,
             trackInfos: trackInfos,
@@ -389,7 +408,9 @@ public actor VideoMergeEngine {
       audioInputParameters: audioInputParameters
     )
     let needsAudioMix =
-      (configuration.transitionStyle != .none && !audioInputParameters.isEmpty)
+      (configuration.transitionStyle != .none
+        && trackInfos.count > 1
+        && !audioInputParameters.isEmpty)
       || trimResult.appliedAudioFade
 
     let videoComposition = compositionBuilder.makeVideoComposition(
@@ -802,7 +823,7 @@ public actor VideoMergeEngine {
     guard
       let targetSeconds = configuration.trimmedDuration(for: fullDuration.seconds),
       targetSeconds > 0,
-      targetSeconds < fullDuration.seconds - 0.01
+      targetSeconds < fullDuration.seconds - MergeConfiguration.autoTrimTolerance
     else {
       return (nil, fullDuration.seconds, false)
     }

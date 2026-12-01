@@ -75,10 +75,39 @@ public nonisolated enum TrimInterval: Int, SettingOption {
   }
 }
 
+/// Describes how a single shared clip will be trimmed to the configured auto-trim interval.
+public nonisolated struct SingleClipTrimPlan: Sendable, Equatable {
+  public let originalDuration: TimeInterval
+  public let targetDuration: TimeInterval
+  public let interval: TrimInterval
+
+  public var warningTitle: String {
+    "Single Clip Trim"
+  }
+
+  /// User-facing warning explaining that extra footage past the configured interval
+  /// will be trimmed off when saving a single clip.
+  public var warningMessage: String {
+    let formattedOriginal = DurationFormatter.format(originalDuration)
+    let formattedTarget = DurationFormatter.format(targetDuration)
+
+    if formattedOriginal == formattedTarget {
+      return
+        "Only 1 clip is selected. Montage will trim off the extra footage past the last \(interval.markLabel) interval to \(formattedTarget)."
+    } else {
+      return
+        "Only 1 clip is selected. Montage will trim off the extra footage past the last \(interval.markLabel) interval, shortening this clip from \(formattedOriginal) to \(formattedTarget)."
+    }
+  }
+}
+
 /// Immutable, Sendable snapshot of merge preferences for off-main-actor video processing.
 public nonisolated struct MergeConfiguration: Sendable, Equatable {
   /// Fixed duration in seconds used for all animated transitions between clips.
   public static let transitionDuration: TimeInterval = 0.5
+
+  /// Minimum excess duration in seconds required before auto-trim cuts trailing footage.
+  public static let autoTrimTolerance: TimeInterval = 0.01
 
   public let transitionStyle: TransitionStyle
   public let preserveMetadata: Bool
@@ -127,6 +156,38 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
     }
 
     return floor(duration / interval) * interval
+  }
+
+  /// Returns a single-clip trim plan when auto-trim is enabled and a single clip has
+  /// excess footage past a completed trim interval, or `nil` otherwise.
+  public func singleClipTrimPlan(for duration: TimeInterval) -> SingleClipTrimPlan? {
+    guard
+      let targetDuration = trimmedDuration(for: duration),
+      targetDuration > 0,
+      targetDuration < duration - Self.autoTrimTolerance
+    else {
+      return nil
+    }
+
+    return SingleClipTrimPlan(
+      originalDuration: duration,
+      targetDuration: targetDuration,
+      interval: autoTrimInterval
+    )
+  }
+
+  /// Returns `true` when the provided clip durations can be processed: either 2 or more clips
+  /// to merge, or 1 clip eligible for auto-trimming.
+  public func canProcess(clipDurations: [TimeInterval]) -> Bool {
+    if clipDurations.count >= 2 {
+      return true
+    }
+
+    if clipDurations.count == 1, singleClipTrimPlan(for: clipDurations[0]) != nil {
+      return true
+    } else {
+      return false
+    }
   }
 
   /// Estimates the final output video duration given an ordered list of clip durations.

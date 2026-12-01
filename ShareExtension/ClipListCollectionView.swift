@@ -6,8 +6,11 @@ import UIKit
 /// and standard iOS trailing swipe-left-to-remove actions without entering edit mode.
 struct ClipListCollectionView: UIViewControllerRepresentable {
   let clips: [ClipItem]
+  let configuration: MergeConfiguration
   let errorMessage: String?
+  let warningBanner: ShareSheetWarningBanner?
   let orientationAudit: ClipOrientationAudit?
+  let sectionHeaderTitle: String
   let isInteractionDisabled: Bool
   let isScrollDisabled: Bool
   let onReorder: ([UUID]) -> Void
@@ -17,8 +20,11 @@ struct ClipListCollectionView: UIViewControllerRepresentable {
     let controller = ClipListCollectionViewController()
     controller.applyState(
       clips: clips,
+      configuration: configuration,
       errorMessage: errorMessage,
+      warningBanner: warningBanner,
       orientationAudit: orientationAudit,
+      sectionHeaderTitle: sectionHeaderTitle,
       isInteractionDisabled: isInteractionDisabled,
       isScrollDisabled: isScrollDisabled,
       onReorder: onReorder,
@@ -33,8 +39,11 @@ struct ClipListCollectionView: UIViewControllerRepresentable {
   ) {
     uiViewController.applyState(
       clips: clips,
+      configuration: configuration,
       errorMessage: errorMessage,
+      warningBanner: warningBanner,
       orientationAudit: orientationAudit,
+      sectionHeaderTitle: sectionHeaderTitle,
       isInteractionDisabled: isInteractionDisabled,
       isScrollDisabled: isScrollDisabled,
       onReorder: onReorder,
@@ -48,13 +57,13 @@ struct ClipListCollectionView: UIViewControllerRepresentable {
 final class ClipListCollectionViewController: UIViewController, UICollectionViewDelegate {
   private enum SectionID: Hashable, Sendable {
     case error
-    case orientationWarning
+    case warning
     case clips
   }
 
   private enum RowID: Hashable, Sendable {
     case error
-    case orientationWarning
+    case warning
     case clip(UUID)
   }
 
@@ -62,8 +71,11 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
   private var dataSource: UICollectionViewDiffableDataSource<SectionID, RowID>!
 
   private var clips: [ClipItem] = []
+  private var configuration = MergeConfiguration()
   private var errorMessage: String?
+  private var warningBanner: ShareSheetWarningBanner?
   private var orientationAudit: ClipOrientationAudit?
+  private var sectionHeaderTitle = "Drag to Reorder"
   private var isInteractionDisabled = false
   private var onReorder: (([UUID]) -> Void)?
   private var onRemove: ((UUID) -> Void)?
@@ -97,8 +109,11 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
 
   func applyState(
     clips: [ClipItem],
+    configuration: MergeConfiguration,
     errorMessage: String?,
+    warningBanner: ShareSheetWarningBanner?,
     orientationAudit: ClipOrientationAudit?,
+    sectionHeaderTitle: String,
     isInteractionDisabled: Bool,
     isScrollDisabled: Bool,
     onReorder: @escaping ([UUID]) -> Void,
@@ -106,12 +121,17 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
   ) {
     let previousClips = self.clips
     let previousError = self.errorMessage
+    let previousWarning = self.warningBanner
     let previousAudit = self.orientationAudit
+    let previousHeader = self.sectionHeaderTitle
     let previousDisabled = self.isInteractionDisabled
 
     self.clips = clips
+    self.configuration = configuration
     self.errorMessage = errorMessage
+    self.warningBanner = warningBanner
     self.orientationAudit = orientationAudit
+    self.sectionHeaderTitle = sectionHeaderTitle
     self.isInteractionDisabled = isInteractionDisabled
     self.onReorder = onReorder
     self.onRemove = onRemove
@@ -124,10 +144,13 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
 
     let clipsChanged = previousClips.map(\.id) != clips.map(\.id)
     let errorChanged = previousError != errorMessage
+    let warningChanged = previousWarning != warningBanner
     let auditChanged = previousAudit != orientationAudit
+    let headerChanged = previousHeader != sectionHeaderTitle
     let disabledChanged = previousDisabled != isInteractionDisabled
 
-    if !hasAppliedInitialSnapshot || clipsChanged || errorChanged || auditChanged || disabledChanged
+    if !hasAppliedInitialSnapshot || clipsChanged || errorChanged || warningChanged || auditChanged
+      || headerChanged || disabledChanged
     {
       let shouldAnimate = hasAppliedInitialSnapshot
       applySnapshot(animatingDifferences: shouldAnimate)
@@ -211,13 +234,11 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     }
 
     clips.remove(at: index)
-    orientationAudit = ClipOrientationAudit(clips: clips)
-
-    if clips.count == 1 {
-      errorMessage = "Select at least 2 videos to merge into a montage."
-    } else {
-      errorMessage = nil
-    }
+    let state = ShareClipListState(clips: clips)
+    orientationAudit = state.orientationAudit
+    warningBanner = state.warningBanner(for: configuration)
+    errorMessage = state.noticeMessage(for: configuration)
+    sectionHeaderTitle = state.sectionHeaderTitle
 
     applySnapshot(animatingDifferences: true)
     completion?(true)
@@ -243,11 +264,14 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
 
     let warningRegistration = UICollectionView.CellRegistration<UICollectionViewListCell, Void> {
       [weak self] cell, _, _ in
-      guard let self, let message = self.orientationAudit?.warningMessage else {
+      guard let self, let warning = self.warningBanner else {
         return
       }
 
-      cell.contentConfiguration = OrientationWarningContentConfiguration(message: message)
+      cell.contentConfiguration = WarningBannerContentConfiguration(
+        title: warning.title,
+        message: warning.message
+      )
       var background = ListCellBackgroundCompatibility.shared.groupedCellBackground(for: cell)
       background.backgroundColor = UIColor.systemOrange.withAlphaComponent(0.10)
       cell.backgroundConfiguration = background
@@ -288,12 +312,17 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
         cell.accessories = []
         cell.contentView.accessibilityCustomActions = nil
       } else {
-        cell.accessories = [
-          .reorder(
-            displayed: .always,
-            options: UICellAccessory.ReorderOptions(showsVerticalSeparator: false)
-          ),
-        ]
+        if self.clips.count >= 2 {
+          cell.accessories = [
+            .reorder(
+              displayed: .always,
+              options: UICellAccessory.ReorderOptions(showsVerticalSeparator: false)
+            ),
+          ]
+        } else {
+          cell.accessories = []
+        }
+
         cell.contentView.accessibilityCustomActions = [
           UIAccessibilityCustomAction(name: "Remove") { [weak self] _ in
             guard let self else {
@@ -317,7 +346,7 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
           for: indexPath,
           item: ()
         )
-      case .orientationWarning:
+      case .warning:
         return collectionView.dequeueConfiguredReusableCell(
           using: warningRegistration,
           for: indexPath,
@@ -334,9 +363,9 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
 
     let headerRegistration = UICollectionView.SupplementaryRegistration<UICollectionViewListCell>(
       elementKind: UICollectionView.elementKindSectionHeader
-    ) { supplementaryView, _, _ in
+    ) { [weak self] supplementaryView, _, _ in
       var content = UIListContentConfiguration.groupedHeader()
-      content.text = "Drag to Reorder"
+      content.text = self?.sectionHeaderTitle ?? "Drag to Reorder"
       supplementaryView.contentConfiguration = content
     }
 
@@ -363,7 +392,7 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     }
 
     dataSource.reorderingHandlers.canReorderItem = { [weak self] row in
-      guard let self, !self.isInteractionDisabled else {
+      guard let self, !self.isInteractionDisabled, self.clips.count >= 2 else {
         return false
       }
 
@@ -393,6 +422,7 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       state.reorder(to: orderedIDs)
       self.clips = state.clips
       self.orientationAudit = state.orientationAudit
+      self.warningBanner = state.warningBanner(for: self.configuration)
 
       // UIKit invokes `didReorder` while still inside its diffable data source apply queue.
       // Deferring the post-reorder refresh and SwiftUI callback to the next main run-loop turn
@@ -422,9 +452,9 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       snapshot.appendItems([.error], toSection: .error)
     }
 
-    if orientationAudit?.warningMessage != nil {
-      snapshot.appendSections([.orientationWarning])
-      snapshot.appendItems([.orientationWarning], toSection: .orientationWarning)
+    if warningBanner != nil {
+      snapshot.appendSections([.warning])
+      snapshot.appendItems([.warning], toSection: .warning)
     }
 
     if !clips.isEmpty {
@@ -439,6 +469,32 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
 
     hasAppliedInitialSnapshot = true
     dataSource.apply(snapshot, animatingDifferences: animatingDifferences)
+    updateClipsSectionHeader()
+  }
+
+  private func updateClipsSectionHeader() {
+    guard let dataSource else {
+      return
+    }
+
+    guard let clipsSectionIndex = dataSource.snapshot().sectionIdentifiers.firstIndex(of: .clips)
+    else {
+      return
+    }
+
+    let headerIndexPath = IndexPath(item: 0, section: clipsSectionIndex)
+    guard
+      let headerView = collectionView.supplementaryView(
+        forElementKind: UICollectionView.elementKindSectionHeader,
+        at: headerIndexPath
+      ) as? UICollectionViewListCell
+    else {
+      return
+    }
+
+    var content = UIListContentConfiguration.groupedHeader()
+    content.text = sectionHeaderTitle
+    headerView.contentConfiguration = content
   }
 
   private func isClipOrientationMismatched(_ clip: ClipItem) -> Bool {
@@ -837,24 +893,25 @@ private final class ErrorBannerContentView: UIView, UIContentView {
   }
 }
 
-// MARK: - Orientation Warning Banner Content Configuration
+// MARK: - Warning Banner Content Configuration
 
-private struct OrientationWarningContentConfiguration: UIContentConfiguration, Equatable {
+private struct WarningBannerContentConfiguration: UIContentConfiguration, Equatable {
+  let title: String
   let message: String
 
   func makeContentView() -> UIView & UIContentView {
-    OrientationWarningContentView(configuration: self)
+    WarningBannerContentView(configuration: self)
   }
 
-  func updated(for state: UIConfigurationState) -> OrientationWarningContentConfiguration {
+  func updated(for state: UIConfigurationState) -> WarningBannerContentConfiguration {
     self
   }
 }
 
-private final class OrientationWarningContentView: UIView, UIContentView {
+private final class WarningBannerContentView: UIView, UIContentView {
   var configuration: UIContentConfiguration {
     didSet {
-      if let config = configuration as? OrientationWarningContentConfiguration {
+      if let config = configuration as? WarningBannerContentConfiguration {
         apply(config)
       }
     }
@@ -864,7 +921,7 @@ private final class OrientationWarningContentView: UIView, UIContentView {
   private let titleLabel = UILabel()
   private let messageLabel = UILabel()
 
-  init(configuration: OrientationWarningContentConfiguration) {
+  init(configuration: WarningBannerContentConfiguration) {
     self.configuration = configuration
     super.init(frame: .zero)
     setupViews()
@@ -900,7 +957,6 @@ private final class OrientationWarningContentView: UIView, UIContentView {
     )
     titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.textColor = .label
-    titleLabel.text = "Incompatible Orientations"
 
     messageLabel.font = .preferredFont(forTextStyle: .footnote)
     messageLabel.adjustsFontForContentSizeCategory = true
@@ -934,8 +990,9 @@ private final class OrientationWarningContentView: UIView, UIContentView {
     isAccessibilityElement = true
   }
 
-  private func apply(_ config: OrientationWarningContentConfiguration) {
+  private func apply(_ config: WarningBannerContentConfiguration) {
+    titleLabel.text = config.title
     messageLabel.text = config.message
-    accessibilityLabel = "Incompatible Orientations. \(config.message)"
+    accessibilityLabel = "\(config.title). \(config.message)"
   }
 }

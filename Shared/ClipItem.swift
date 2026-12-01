@@ -102,6 +102,17 @@ public nonisolated struct ClipOrientationAudit: Sendable, Equatable {
   }
 }
 
+/// Non-blocking amber warning banner displayed above the clip list in the Share Extension.
+public nonisolated struct ShareSheetWarningBanner: Sendable, Equatable {
+  public let title: String
+  public let message: String
+
+  public init(title: String, message: String) {
+    self.title = title
+    self.message = message
+  }
+}
+
 /// Manages the ordered list of clips in the Share Extension, tracking originally loaded clips
 /// for temporary file cleanup and deriving live validation, orientation audit, and copy state.
 public nonisolated struct ShareClipListState: Sendable, Equatable {
@@ -141,6 +152,14 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
     }
   }
 
+  public var sectionHeaderTitle: String {
+    if clips.count == 1 {
+      return "Selected Clip"
+    } else {
+      return "Drag to Reorder"
+    }
+  }
+
   public var insufficientClipsMessage: String? {
     if clips.count == 1 {
       return "Select at least 2 videos to merge into a montage."
@@ -159,9 +178,78 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
 
   public var emptyStateDescription: String {
     if allLoadedClips.isEmpty {
-      return "Select at least 2 videos from Photos to merge them into a single montage."
+      return "Select 2 or more videos in Photos to merge, or 1 video with Auto-Trim enabled to trim it."
     } else {
-      return "All clips were removed. Close and select at least 2 videos in Photos to merge."
+      return "All clips were removed. Close and select videos in Photos to merge or trim."
+    }
+  }
+
+  public func singleClipTrimPlan(for configuration: MergeConfiguration) -> SingleClipTrimPlan? {
+    guard clips.count == 1 else {
+      return nil
+    }
+
+    return configuration.singleClipTrimPlan(for: clips[0].duration)
+  }
+
+  public func canSave(with configuration: MergeConfiguration) -> Bool {
+    return configuration.canProcess(clipDurations: clips.map(\.duration))
+  }
+
+  public func warningBanner(for configuration: MergeConfiguration) -> ShareSheetWarningBanner? {
+    if let orientationWarning = orientationAudit?.warningMessage {
+      return ShareSheetWarningBanner(
+        title: "Incompatible Orientations",
+        message: orientationWarning
+      )
+    }
+
+    if let trimPlan = singleClipTrimPlan(for: configuration) {
+      return ShareSheetWarningBanner(
+        title: trimPlan.warningTitle,
+        message: trimPlan.warningMessage
+      )
+    }
+
+    return nil
+  }
+
+  public func noticeMessage(for configuration: MergeConfiguration) -> String? {
+    guard clips.count == 1 else {
+      return nil
+    }
+
+    if singleClipTrimPlan(for: configuration) != nil {
+      return nil
+    }
+
+    if !configuration.autoTrimEnabled {
+      return
+        "Select at least 2 videos to merge, or enable Auto-Trim to Fixed Intervals in the Montage app to trim a single clip."
+    }
+
+    if clips[0].duration < configuration.autoTrimInterval.seconds {
+      return
+        "This clip is shorter than the \(configuration.autoTrimInterval.displayName) trim interval. Select at least 2 videos to merge."
+    } else {
+      return
+        "This clip already matches the \(configuration.autoTrimInterval.markLabel) interval with no extra footage to trim. Select at least 2 videos to merge."
+    }
+  }
+
+  public func actionButtonTitle(for configuration: MergeConfiguration) -> String {
+    if singleClipTrimPlan(for: configuration) != nil {
+      return "Trim and Save"
+    } else {
+      return "Merge and Save"
+    }
+  }
+
+  public func actionButtonSymbol(for configuration: MergeConfiguration) -> String {
+    if singleClipTrimPlan(for: configuration) != nil {
+      return "scissors"
+    } else {
+      return SystemSymbolCompatibility.shared.videoStackFill
     }
   }
 

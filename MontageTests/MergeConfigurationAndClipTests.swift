@@ -95,6 +95,50 @@ struct MergeConfigurationAndClipTests {
     #expect(abs(config.estimatedOutputDuration(for: [15.0, 15.2]) - 29.7) < 0.0001)
   }
 
+  @Test("SingleClipTrimPlan and canProcess validate single-clip auto-trim eligibility")
+  func singleClipTrimPlanAndCanProcess() throws {
+    let disabledConfig = MergeConfiguration(autoTrimEnabled: false, autoTrimInterval: .thirtySeconds)
+    #expect(disabledConfig.singleClipTrimPlan(for: 45.0) == nil)
+    #expect(disabledConfig.canProcess(clipDurations: []) == false)
+    #expect(disabledConfig.canProcess(clipDurations: [45.0]) == false)
+    #expect(disabledConfig.canProcess(clipDurations: [10.0, 12.0]) == true)
+
+    let trim30 = MergeConfiguration(autoTrimEnabled: true, autoTrimInterval: .thirtySeconds)
+    #expect(trim30.singleClipTrimPlan(for: 18.0) == nil)
+    #expect(trim30.canProcess(clipDurations: [18.0]) == false)
+
+    #expect(trim30.singleClipTrimPlan(for: 30.0) == nil)
+    #expect(trim30.singleClipTrimPlan(for: 30.005) == nil)
+    #expect(trim30.canProcess(clipDurations: [30.0]) == false)
+
+    let subSecondPlan = try #require(trim30.singleClipTrimPlan(for: 30.2))
+    #expect(subSecondPlan.targetDuration == 30.0)
+    #expect(subSecondPlan.warningTitle == "Single Clip Trim")
+    #expect(
+      subSecondPlan.warningMessage
+        == "Only 1 clip is selected. Montage will trim off the extra footage past the last 30-second interval to 0:30."
+    )
+    #expect(!subSecondPlan.warningMessage.contains("&"))
+    #expect(!subSecondPlan.warningMessage.localizedCaseInsensitiveContains("outing"))
+    #expect(trim30.canProcess(clipDurations: [30.2]) == true)
+
+    let shortenedPlan = try #require(trim30.singleClipTrimPlan(for: 72.0))
+    #expect(shortenedPlan.targetDuration == 60.0)
+    #expect(
+      shortenedPlan.warningMessage
+        == "Only 1 clip is selected. Montage will trim off the extra footage past the last 30-second interval, shortening this clip from 1:12 to 1:00."
+    )
+    #expect(!shortenedPlan.warningMessage.contains("&"))
+    #expect(!shortenedPlan.warningMessage.localizedCaseInsensitiveContains("outing"))
+
+    let trim15 = MergeConfiguration(autoTrimEnabled: true, autoTrimInterval: .fifteenSeconds)
+    let fifteenPlan = try #require(trim15.singleClipTrimPlan(for: 18.0))
+    #expect(fifteenPlan.targetDuration == 15.0)
+    #expect(fifteenPlan.warningMessage.contains("15-second"))
+    #expect(fifteenPlan.warningMessage.contains("0:18"))
+    #expect(fifteenPlan.warningMessage.contains("0:15"))
+  }
+
   // MARK: - DurationFormatter
 
   @Test(
@@ -415,6 +459,7 @@ struct MergeConfigurationAndClipTests {
     #expect(state.allLoadedClips.count == 3)
     #expect(state.canMerge == true)
     #expect(state.clipCountLabel == "3 clips")
+    #expect(state.sectionHeaderTitle == "Drag to Reorder")
     #expect(state.insufficientClipsMessage == nil)
     #expect(state.hasOrientationMismatches == true)
     #expect(state.isOrientationMismatched(landscape1) == true)
@@ -449,6 +494,7 @@ struct MergeConfigurationAndClipTests {
     #expect(state.clips.count == 1)
     #expect(state.canMerge == false)
     #expect(state.clipCountLabel == "1 clip")
+    #expect(state.sectionHeaderTitle == "Selected Clip")
     let insufficientMessage = try #require(state.insufficientClipsMessage)
     #expect(insufficientMessage == "Select at least 2 videos to merge into a montage.")
     #expect(!insufficientMessage.contains("&"))
@@ -468,6 +514,87 @@ struct MergeConfigurationAndClipTests {
     #expect(!state.emptyStateDescription.localizedCaseInsensitiveContains("outing"))
   }
 
+  @Test("ShareClipListState derives single-clip trim warnings, notices, and button labels")
+  func shareClipListStateSingleClipTrimStates() throws {
+    let baseURL = URL(fileURLWithPath: "/tmp/sample.mov")
+    let longClip = ClipItem(
+      fileURL: baseURL,
+      duration: 37.0,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+    let shortClip = ClipItem(
+      fileURL: baseURL,
+      duration: 12.0,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+    let exactClip = ClipItem(
+      fileURL: baseURL,
+      duration: 30.0,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+
+    let autoTrimOff = MergeConfiguration(autoTrimEnabled: false, autoTrimInterval: .thirtySeconds)
+    let autoTrimOn = MergeConfiguration(autoTrimEnabled: true, autoTrimInterval: .thirtySeconds)
+
+    // 1. Single clip with Auto-Trim OFF cannot save and shows guidance notice.
+    let offState = ShareClipListState(clips: [longClip])
+    #expect(offState.canSave(with: autoTrimOff) == false)
+    #expect(offState.warningBanner(for: autoTrimOff) == nil)
+    #expect(offState.actionButtonTitle(for: autoTrimOff) == "Merge and Save")
+    #expect(
+      offState.actionButtonSymbol(for: autoTrimOff) == SystemSymbolCompatibility.shared.videoStackFill
+    )
+    let offNotice = try #require(offState.noticeMessage(for: autoTrimOff))
+    #expect(offNotice.contains("Select at least 2 videos"))
+    #expect(offNotice.contains("Auto-Trim to Fixed Intervals"))
+    #expect(!offNotice.contains("&"))
+    #expect(!offNotice.localizedCaseInsensitiveContains("outing"))
+
+    // 2. Single trimmable clip with Auto-Trim ON enables "Trim and Save" with amber warning.
+    #expect(offState.canSave(with: autoTrimOn) == true)
+    #expect(offState.noticeMessage(for: autoTrimOn) == nil)
+    #expect(offState.actionButtonTitle(for: autoTrimOn) == "Trim and Save")
+    #expect(offState.actionButtonSymbol(for: autoTrimOn) == "scissors")
+    #expect(UIImage(systemName: offState.actionButtonSymbol(for: autoTrimOn)) != nil)
+    let trimBanner = try #require(offState.warningBanner(for: autoTrimOn))
+    #expect(trimBanner.title == "Single Clip Trim")
+    #expect(trimBanner.message.contains("0:37"))
+    #expect(trimBanner.message.contains("0:30"))
+    #expect(!trimBanner.message.contains("&"))
+    #expect(!trimBanner.message.localizedCaseInsensitiveContains("outing"))
+
+    // 3. Single clip shorter than configured interval shows explanatory notice and stays disabled.
+    let shortState = ShareClipListState(clips: [shortClip])
+    #expect(shortState.canSave(with: autoTrimOn) == false)
+    #expect(shortState.warningBanner(for: autoTrimOn) == nil)
+    #expect(shortState.actionButtonTitle(for: autoTrimOn) == "Merge and Save")
+    let shortNotice = try #require(shortState.noticeMessage(for: autoTrimOn))
+    #expect(shortNotice.contains("shorter than the 30 seconds trim interval"))
+    #expect(!shortNotice.contains("&"))
+    #expect(!shortNotice.localizedCaseInsensitiveContains("outing"))
+
+    // 4. Single clip already matching interval shows no-extra-footage notice and stays disabled.
+    let exactState = ShareClipListState(clips: [exactClip])
+    #expect(exactState.canSave(with: autoTrimOn) == false)
+    #expect(exactState.warningBanner(for: autoTrimOn) == nil)
+    let exactNotice = try #require(exactState.noticeMessage(for: autoTrimOn))
+    #expect(exactNotice.contains("already matches the 30-second interval"))
+    #expect(!exactNotice.contains("&"))
+    #expect(!exactNotice.localizedCaseInsensitiveContains("outing"))
+
+    // 5. Removing one clip from a 2-clip list transitions cleanly to single-clip trim state.
+    var twoClipState = ShareClipListState(clips: [longClip, shortClip])
+    #expect(twoClipState.sectionHeaderTitle == "Drag to Reorder")
+    #expect(twoClipState.actionButtonTitle(for: autoTrimOn) == "Merge and Save")
+    #expect(twoClipState.warningBanner(for: autoTrimOn) == nil)
+
+    _ = twoClipState.removeClip(withID: shortClip.id)
+    #expect(twoClipState.sectionHeaderTitle == "Selected Clip")
+    #expect(twoClipState.canSave(with: autoTrimOn) == true)
+    #expect(twoClipState.actionButtonTitle(for: autoTrimOn) == "Trim and Save")
+    #expect(twoClipState.warningBanner(for: autoTrimOn)?.title == "Single Clip Trim")
+  }
+
   // MARK: - MergePhase and VideoMergeError
 
   @Test("MergePhase progress is monotonic and clamps export fractions to [0, 1]")
@@ -485,7 +612,18 @@ struct MergeConfigurationAndClipTests {
     for phase in phases {
       #expect(!phase.statusText.isEmpty)
       #expect(!phase.statusText.contains("&"))
+      #expect(!phase.statusText.localizedCaseInsensitiveContains("outing"))
+
+      let singleStatus = phase.statusText(forClipCount: 1)
+      #expect(!singleStatus.isEmpty)
+      #expect(!singleStatus.contains("&"))
+      #expect(!singleStatus.localizedCaseInsensitiveContains("outing"))
+      #expect(phase.statusText(forClipCount: 2) == phase.statusText)
     }
+
+    #expect(MergePhase.preparing.statusText(forClipCount: 1) == "Preparing clip…")
+    #expect(MergePhase.merging(0.5).statusText(forClipCount: 1) == "Trimming clip…")
+    #expect(MergePhase.cleaningUp.statusText(forClipCount: 1) == "Cleaning up source clip…")
 
     #expect(MergePhase.preparing.overallProgress == 0.05)
     #expect(MergePhase.merging(-1.0).overallProgress == 0.05)
@@ -512,6 +650,7 @@ struct MergeConfigurationAndClipTests {
       let description = error.errorDescription ?? ""
       #expect(!description.isEmpty)
       #expect(!description.contains("&"))
+      #expect(!description.localizedCaseInsensitiveContains("outing"))
     }
   }
 }

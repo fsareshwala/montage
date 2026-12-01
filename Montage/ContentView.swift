@@ -146,7 +146,7 @@ enum HostAppContent {
   static let uniformLengthSectionTitle = "Uniform Video Length"
   static let autoTrimTitle = "Auto-Trim to Fixed Intervals"
   static let autoTrimDescription =
-    "Trim merged video down to the nearest fixed interval. Footage past the last completed interval is trimmed off. Videos shorter than one interval are untouched."
+    "Trim exported videos down to the nearest fixed interval. Also lets you share a single clip to trim off extra footage. Videos shorter than one interval are untouched."
   static let trimIntervalTitle = "Trim Interval"
 
   static let aboutSectionTitle = "About"
