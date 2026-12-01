@@ -62,17 +62,6 @@ public nonisolated enum TrimInterval: Int, SettingOption {
       "1-minute"
     }
   }
-
-  public var exampleMarks: String {
-    switch self {
-    case .fifteenSeconds:
-      "0:15, 0:30, 0:45, 1:00, etc."
-    case .thirtySeconds:
-      "0:30, 1:00, 1:30, 2:00, etc."
-    case .oneMinute:
-      "1:00, 2:00, 3:00, etc."
-    }
-  }
 }
 
 /// Describes how a single shared clip will be trimmed to the configured auto-trim interval.
@@ -224,6 +213,11 @@ public final class AppSettings: ObservableObject {
   /// App Group identifier matching both targets' entitlements.
   public nonisolated static let appGroupIdentifier = "group.com.sareshwala.faraaz.montage"
 
+  /// Indicates whether the current process is running inside Xcode SwiftUI Previews.
+  public nonisolated static var isRunningInPreviews: Bool {
+    return ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1"
+  }
+
   /// Shared container directory for temporary exports, falling back to temporaryDirectory.
   public nonisolated static var sharedContainerURL: URL {
     FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier)
@@ -305,11 +299,10 @@ public final class AppSettings: ObservableObject {
   }
 
   public init(defaults: UserDefaults? = nil) {
-    let isPreview = ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1"
     let suite: UserDefaults
     if let defaults {
       suite = defaults
-    } else if isPreview {
+    } else if Self.isRunningInPreviews {
       suite = .standard
     } else {
       suite = UserDefaults(suiteName: Self.appGroupIdentifier) ?? .standard
