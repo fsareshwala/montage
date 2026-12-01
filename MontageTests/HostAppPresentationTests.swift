@@ -150,34 +150,15 @@ struct HostAppPresentationTests {
     }
 
     for copy in allCopy {
-      #expect(!copy.isEmpty)
-      #expect(!copy.contains("&"), "Unexpected '&' character found in copy: \(copy)")
-      #expect(
-        !copy.localizedCaseInsensitiveContains("outing"),
-        "Unexpected 'outing' wording found in copy: \(copy)"
-      )
+      expectValidUserFacingCopy(copy)
     }
   }
 
   @Test("Host app views host cleanly in UIHostingController")
   @MainActor
   func hostAppViewsRenderSafely() {
-    let contentController = UIHostingController(rootView: ContentView())
-    contentController.loadViewIfNeeded()
-    let contentSize = contentController.sizeThatFits(in: CGSize(width: 390, height: 844))
-    #expect(contentSize.width > 0)
-    #expect(contentSize.height > 0)
-
-    let privacyController = UIHostingController(rootView: PrivacyPolicyView())
-    privacyController.loadViewIfNeeded()
-    let privacySize = privacyController.sizeThatFits(in: CGSize(width: 390, height: 844))
-    #expect(privacySize.width > 0)
-    #expect(privacySize.height > 0)
-
-    let otherAppsController = UIHostingController(rootView: Form { OtherAppsView() })
-    otherAppsController.loadViewIfNeeded()
-    let otherAppsSize = otherAppsController.sizeThatFits(in: CGSize(width: 390, height: 400))
-    #expect(otherAppsSize.width > 0)
-    #expect(otherAppsSize.height > 0)
+    expectRendersSafely(ContentView(), in: CGSize(width: 390, height: 844))
+    expectRendersSafely(PrivacyPolicyView(), in: CGSize(width: 390, height: 844))
+    expectRendersSafely(Form { OtherAppsView() }, in: CGSize(width: 390, height: 400))
   }
 }

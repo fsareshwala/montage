@@ -127,11 +127,7 @@ struct CompatibilityLayerTests {
       Button("Prominent") {}
         .compatibleButtonStyle(.prominent)
     }
-    let controller = UIHostingController(rootView: view)
-    controller.loadViewIfNeeded()
-    let fittedSize = controller.sizeThatFits(in: CGSize(width: 320, height: 200))
-    #expect(fittedSize.width > 0)
-    #expect(fittedSize.height > 0)
+    expectRendersSafely(view, in: CGSize(width: 320, height: 200))
   }
 
   @Test("compatibleToolbarPill hosts cleanly on MainActor")
@@ -145,11 +141,7 @@ struct CompatibilityLayerTests {
     .font(.footnote.weight(.semibold))
     .compatibleToolbarPill()
 
-    let controller = UIHostingController(rootView: view)
-    controller.loadViewIfNeeded()
-    let fittedSize = controller.sizeThatFits(in: CGSize(width: 320, height: 100))
-    #expect(fittedSize.width > 0)
-    #expect(fittedSize.height > 0)
+    expectRendersSafely(view, in: CGSize(width: 320, height: 100))
   }
 
   @Test("CompatibleShareLink hosts cleanly on MainActor")
@@ -159,11 +151,7 @@ struct CompatibilityLayerTests {
     let view = CompatibleShareLink(item: url, message: "Check out Montage!") {
       Label("Share Montage", systemImage: "square.and.arrow.up")
     }
-    let controller = UIHostingController(rootView: view)
-    controller.loadViewIfNeeded()
-    let fittedSize = controller.sizeThatFits(in: CGSize(width: 320, height: 100))
-    #expect(fittedSize.width > 0)
-    #expect(fittedSize.height > 0)
+    expectRendersSafely(view, in: CGSize(width: 320, height: 100))
   }
 
   @Test("ListCellBackgroundCompatibility returns a valid grouped cell background on MainActor")
