@@ -8,16 +8,25 @@ agents must keep this file synchronized with code changes.
 
 ## Implemented Features (v1.0 Baseline)
 
-### 1. Share Sheet Clip Ordering & Merging (`com.sareshwala.faraaz.montage.share`)
+### 1. Share Sheet Clip Ordering, Removal, and Merging (`com.sareshwala.faraaz.montage.share`)
 
 - **Behavior:** Accepts 2–30 videos from the iOS Photos Share Sheet, displays a compact reorderable
-  list with immediate drag handles, thumbnail previews, clip durations, and a floating bottom
-  **Merge and Save** bar.
+  list (`UICollectionView` inset-grouped list with `UICellAccessory.reorder(displayed: .always)`)
+  with immediate trailing drag handles, standard iOS trailing swipe-left-to-remove actions
+  (supporting partial swipe + **Remove** tap, full-swipe removal, and a VoiceOver **Remove** custom
+  action), thumbnail previews, clip durations, live summary pill updates, and a floating bottom
+  **Merge and Save** bar. Removing a clip deletes its temporary input copy immediately without
+  affecting sibling clips, recalculates orientation mismatch highlights live, disables **Merge and
+  Save** with a minimum-clip notice if only 1 clip remains, and displays a **No Clips Remaining**
+  empty state with a **Close** action if all clips are removed.
 - **Provenance & Rationale:** Created to replace multi-step iMovie timelines when combining 10–30s
-  kid activity clips. Settings are intentionally omitted from the Share Sheet to keep the export
-  flow fast and distraction-free.
+  kid activity clips. Standard iOS swipe-left removal lets users drop an accidental or mismatched
+  clip directly in the Share Sheet while preserving always-visible trailing drag handles without
+  entering edit mode or re-selecting videos in Photos. Settings remain omitted from the Share Sheet
+  to keep the export flow fast and distraction-free.
 - **Key Files:** `ShareExtension/ShareViewController.swift`,
-  `ShareExtension/ShareExtensionView.swift`, `Shared/VideoMergeEngine.swift`.
+  `ShareExtension/ShareExtensionView.swift`, `ShareExtension/ClipListCollectionView.swift`,
+  `Shared/ClipItem.swift`, `Shared/VideoMergeEngine.swift`, `Shared/UICompatibility.swift`.
 
 ### 2. Mixed Orientation Normalization & Share Sheet Mismatch Warning (`VideoMergeEngine`, `ShareExtensionView`)
 
@@ -29,14 +38,15 @@ agents must keep this file synchronized with code changes.
   Orientations** warning banner explains the output orientation and black-bar impact, Clip 1 displays
   its reference orientation, and each mismatched row is highlighted with a subtle amber tint, orange
   thumbnail border, and warning orientation label. Highlights and banner copy update live as clips
-  are reordered, and **Merge and Save** remains enabled.
+  are reordered or removed, and **Merge and Save** remains enabled.
 - **Provenance & Rationale:** Merging portrait and landscape clips together produces letterboxing or
   pillarboxing that looks jarring, even when aspect-normalized. Rather than blocking users from
   merging mixed orientations, surfacing a clear live warning and highlighting the offending clips
-  relative to Clip 1 helps users notice accidental selections or reorder clips before saving.
+  relative to Clip 1 helps users notice accidental selections, remove offending clips, or reorder
+  clips before saving.
 - **Key Files:** `Shared/VideoMergeEngine.swift`, `Shared/ClipItem.swift`,
-  `ShareExtension/ShareExtensionView.swift`, `MontageTests/MergeConfigurationAndClipTests.swift`,
-  `MontageTests/VideoMergeEngineTests.swift`.
+  `ShareExtension/ShareExtensionView.swift`, `ShareExtension/ClipListCollectionView.swift`,
+  `MontageTests/MergeConfigurationAndClipTests.swift`, `MontageTests/VideoMergeEngineTests.swift`.
 
 ### 3. Configurable Clip Transitions (Host App Setting)
 
