@@ -5,12 +5,9 @@ import UIKit
 /// always-visible trailing drag handles (`UICellAccessory.reorder(displayed: .always)`)
 /// and standard iOS trailing swipe-left-to-remove actions without entering edit mode.
 struct ClipListCollectionView: UIViewControllerRepresentable {
-  let clips: [ClipItem]
+  let clipState: ShareClipListState
   let configuration: MergeConfiguration
   let errorMessage: String?
-  let warningBanner: ShareSheetWarningBanner?
-  let orientationAudit: ClipOrientationAudit?
-  let sectionHeaderTitle: String
   let isInteractionDisabled: Bool
   let isScrollDisabled: Bool
   let onReorder: ([UUID]) -> Void
@@ -19,12 +16,9 @@ struct ClipListCollectionView: UIViewControllerRepresentable {
   func makeUIViewController(context: Context) -> ClipListCollectionViewController {
     let controller = ClipListCollectionViewController()
     controller.applyState(
-      clips: clips,
+      clipState: clipState,
       configuration: configuration,
       errorMessage: errorMessage,
-      warningBanner: warningBanner,
-      orientationAudit: orientationAudit,
-      sectionHeaderTitle: sectionHeaderTitle,
       isInteractionDisabled: isInteractionDisabled,
       isScrollDisabled: isScrollDisabled,
       onReorder: onReorder,
@@ -38,12 +32,9 @@ struct ClipListCollectionView: UIViewControllerRepresentable {
     context: Context
   ) {
     uiViewController.applyState(
-      clips: clips,
+      clipState: clipState,
       configuration: configuration,
       errorMessage: errorMessage,
-      warningBanner: warningBanner,
-      orientationAudit: orientationAudit,
-      sectionHeaderTitle: sectionHeaderTitle,
       isInteractionDisabled: isInteractionDisabled,
       isScrollDisabled: isScrollDisabled,
       onReorder: onReorder,
@@ -67,16 +58,21 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     case clip(UUID)
   }
 
+  private struct SnapshotState: Equatable {
+    var clips: [ClipItem] = []
+    var errorMessage: String?
+    var warningBanner: ShareSheetWarningBanner?
+    var orientationAudit: ClipOrientationAudit?
+    var sectionHeaderTitle = "Drag to Reorder"
+    var isInteractionDisabled = false
+  }
+
   private var collectionView: UICollectionView!
   private var dataSource: UICollectionViewDiffableDataSource<SectionID, RowID>!
 
-  private var clips: [ClipItem] = []
+  private var clipState = ShareClipListState()
   private var configuration = MergeConfiguration()
-  private var errorMessage: String?
-  private var warningBanner: ShareSheetWarningBanner?
-  private var orientationAudit: ClipOrientationAudit?
-  private var sectionHeaderTitle = "Drag to Reorder"
-  private var isInteractionDisabled = false
+  private var snapshotState = SnapshotState()
   private var onReorder: (([UUID]) -> Void)?
   private var onRemove: ((UUID) -> Void)?
   private var hasAppliedInitialSnapshot = false
@@ -108,31 +104,23 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
   }
 
   func applyState(
-    clips: [ClipItem],
+    clipState: ShareClipListState,
     configuration: MergeConfiguration,
     errorMessage: String?,
-    warningBanner: ShareSheetWarningBanner?,
-    orientationAudit: ClipOrientationAudit?,
-    sectionHeaderTitle: String,
     isInteractionDisabled: Bool,
     isScrollDisabled: Bool,
     onReorder: @escaping ([UUID]) -> Void,
     onRemove: @escaping (UUID) -> Void
   ) {
-    let previousClips = self.clips
-    let previousError = self.errorMessage
-    let previousWarning = self.warningBanner
-    let previousAudit = self.orientationAudit
-    let previousHeader = self.sectionHeaderTitle
-    let previousDisabled = self.isInteractionDisabled
-
-    self.clips = clips
+    let previousState = snapshotState
+    self.clipState = clipState
     self.configuration = configuration
-    self.errorMessage = errorMessage
-    self.warningBanner = warningBanner
-    self.orientationAudit = orientationAudit
-    self.sectionHeaderTitle = sectionHeaderTitle
-    self.isInteractionDisabled = isInteractionDisabled
+    self.snapshotState = makeSnapshotState(
+      from: clipState,
+      configuration: configuration,
+      errorMessage: errorMessage,
+      isInteractionDisabled: isInteractionDisabled
+    )
     self.onReorder = onReorder
     self.onRemove = onRemove
 
@@ -142,19 +130,26 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
 
     collectionView.isScrollEnabled = !isScrollDisabled
 
-    let clipsChanged = previousClips.map(\.id) != clips.map(\.id)
-    let errorChanged = previousError != errorMessage
-    let warningChanged = previousWarning != warningBanner
-    let auditChanged = previousAudit != orientationAudit
-    let headerChanged = previousHeader != sectionHeaderTitle
-    let disabledChanged = previousDisabled != isInteractionDisabled
-
-    if !hasAppliedInitialSnapshot || clipsChanged || errorChanged || warningChanged || auditChanged
-      || headerChanged || disabledChanged
-    {
+    if !hasAppliedInitialSnapshot || previousState != snapshotState {
       let shouldAnimate = hasAppliedInitialSnapshot
       applySnapshot(animatingDifferences: shouldAnimate)
     }
+  }
+
+  private func makeSnapshotState(
+    from clipState: ShareClipListState,
+    configuration: MergeConfiguration,
+    errorMessage: String?,
+    isInteractionDisabled: Bool
+  ) -> SnapshotState {
+    SnapshotState(
+      clips: clipState.clips,
+      errorMessage: errorMessage,
+      warningBanner: clipState.warningBanner(for: configuration),
+      orientationAudit: clipState.orientationAudit,
+      sectionHeaderTitle: clipState.sectionHeaderTitle,
+      isInteractionDisabled: isInteractionDisabled
+    )
   }
 
   // MARK: - Layout and Swipe Actions
@@ -194,7 +189,7 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
   }
 
   private func makeTrailingSwipeActions(for indexPath: IndexPath) -> UISwipeActionsConfiguration? {
-    guard !isInteractionDisabled else {
+    guard !snapshotState.isInteractionDisabled else {
       return nil
     }
 
@@ -223,22 +218,22 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
   }
 
   private func performRemoval(of clipID: UUID, completion: ((Bool) -> Void)?) {
-    guard !isInteractionDisabled else {
+    guard !snapshotState.isInteractionDisabled else {
       completion?(false)
       return
     }
 
-    guard let index = clips.firstIndex(where: { $0.id == clipID }) else {
+    guard clipState.removeClip(withID: clipID) != nil else {
       completion?(false)
       return
     }
 
-    clips.remove(at: index)
-    let state = ShareClipListState(clips: clips)
-    orientationAudit = state.orientationAudit
-    warningBanner = state.warningBanner(for: configuration)
-    errorMessage = state.noticeMessage(for: configuration)
-    sectionHeaderTitle = state.sectionHeaderTitle
+    snapshotState = makeSnapshotState(
+      from: clipState,
+      configuration: configuration,
+      errorMessage: clipState.noticeMessage(for: configuration),
+      isInteractionDisabled: snapshotState.isInteractionDisabled
+    )
 
     applySnapshot(animatingDifferences: true)
     completion?(true)
@@ -250,11 +245,11 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
   private func configureDataSource() {
     let errorRegistration = UICollectionView.CellRegistration<UICollectionViewListCell, Void> {
       [weak self] cell, _, _ in
-      guard let self, let message = self.errorMessage else {
+      guard let self, let message = self.snapshotState.errorMessage else {
         return
       }
 
-      cell.contentConfiguration = ErrorBannerContentConfiguration(message: message)
+      cell.contentConfiguration = BannerContentConfiguration(title: nil, message: message)
       cell.backgroundConfiguration = ListCellBackgroundCompatibility.shared.groupedCellBackground(
         for: cell
       )
@@ -264,16 +259,16 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
 
     let warningRegistration = UICollectionView.CellRegistration<UICollectionViewListCell, Void> {
       [weak self] cell, _, _ in
-      guard let self, let warning = self.warningBanner else {
+      guard let self, let warning = self.snapshotState.warningBanner else {
         return
       }
 
-      cell.contentConfiguration = WarningBannerContentConfiguration(
+      cell.contentConfiguration = BannerContentConfiguration(
         title: warning.title,
         message: warning.message
       )
       var background = ListCellBackgroundCompatibility.shared.groupedCellBackground(for: cell)
-      background.backgroundColor = UIColor.systemOrange.withAlphaComponent(0.10)
+      background.backgroundColor = ClipListStyle.warningTintColor
       cell.backgroundConfiguration = background
       cell.accessories = []
       cell.contentView.accessibilityCustomActions = nil
@@ -285,13 +280,13 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
         return
       }
 
-      guard let index = self.clips.firstIndex(where: { $0.id == clipID }) else {
+      guard let index = self.snapshotState.clips.firstIndex(where: { $0.id == clipID }) else {
         return
       }
 
-      let clip = self.clips[index]
+      let clip = self.snapshotState.clips[index]
       let isMismatched = self.isClipOrientationMismatched(clip)
-      let hasMismatches = self.orientationAudit?.hasMismatches ?? false
+      let hasMismatches = self.snapshotState.orientationAudit?.hasMismatches ?? false
       let showsReferenceOrientation = index == 0 && hasMismatches
 
       cell.contentConfiguration = ClipRowContentConfiguration(
@@ -303,16 +298,16 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
 
       var background = ListCellBackgroundCompatibility.shared.groupedCellBackground(for: cell)
       if isMismatched {
-        background.backgroundColor = UIColor.systemOrange.withAlphaComponent(0.10)
+        background.backgroundColor = ClipListStyle.warningTintColor
       }
 
       cell.backgroundConfiguration = background
 
-      if self.isInteractionDisabled {
+      if self.snapshotState.isInteractionDisabled {
         cell.accessories = []
         cell.contentView.accessibilityCustomActions = nil
       } else {
-        if self.clips.count >= 2 {
+        if self.snapshotState.clips.count >= 2 {
           cell.accessories = [
             .reorder(
               displayed: .always,
@@ -365,7 +360,7 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       elementKind: UICollectionView.elementKindSectionHeader
     ) { [weak self] supplementaryView, _, _ in
       var content = UIListContentConfiguration.groupedHeader()
-      content.text = self?.sectionHeaderTitle ?? "Drag to Reorder"
+      content.text = self?.snapshotState.sectionHeaderTitle ?? "Drag to Reorder"
       supplementaryView.contentConfiguration = content
     }
 
@@ -392,7 +387,11 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     }
 
     dataSource.reorderingHandlers.canReorderItem = { [weak self] row in
-      guard let self, !self.isInteractionDisabled, self.clips.count >= 2 else {
+      guard
+        let self,
+        !self.snapshotState.isInteractionDisabled,
+        self.snapshotState.clips.count >= 2
+      else {
         return false
       }
 
@@ -418,11 +417,13 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
           }
         }
 
-      var state = ShareClipListState(clips: self.clips)
-      state.reorder(to: orderedIDs)
-      self.clips = state.clips
-      self.orientationAudit = state.orientationAudit
-      self.warningBanner = state.warningBanner(for: self.configuration)
+      self.clipState.reorder(to: orderedIDs)
+      self.snapshotState = self.makeSnapshotState(
+        from: self.clipState,
+        configuration: self.configuration,
+        errorMessage: self.clipState.noticeMessage(for: self.configuration),
+        isInteractionDisabled: self.snapshotState.isInteractionDisabled
+      )
 
       // UIKit invokes `didReorder` while still inside its diffable data source apply queue.
       // Deferring the post-reorder refresh and SwiftUI callback to the next main run-loop turn
@@ -447,19 +448,19 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
 
     var snapshot = NSDiffableDataSourceSnapshot<SectionID, RowID>()
 
-    if errorMessage != nil {
+    if snapshotState.errorMessage != nil {
       snapshot.appendSections([.error])
       snapshot.appendItems([.error], toSection: .error)
     }
 
-    if warningBanner != nil {
+    if snapshotState.warningBanner != nil {
       snapshot.appendSections([.warning])
       snapshot.appendItems([.warning], toSection: .warning)
     }
 
-    if !clips.isEmpty {
+    if !snapshotState.clips.isEmpty {
       snapshot.appendSections([.clips])
-      snapshot.appendItems(clips.map { RowID.clip($0.id) }, toSection: .clips)
+      snapshot.appendItems(snapshotState.clips.map { RowID.clip($0.id) }, toSection: .clips)
     }
 
     let survivingItems = snapshot.itemIdentifiers.filter { previousItemIDs.contains($0) }
@@ -493,12 +494,12 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     }
 
     var content = UIListContentConfiguration.groupedHeader()
-    content.text = sectionHeaderTitle
+    content.text = snapshotState.sectionHeaderTitle
     headerView.contentConfiguration = content
   }
 
   private func isClipOrientationMismatched(_ clip: ClipItem) -> Bool {
-    guard let orientationAudit else {
+    guard let orientationAudit = snapshotState.orientationAudit else {
       return false
     }
 
@@ -537,6 +538,40 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       let lastItem = max(0, itemCount - 1)
       return IndexPath(item: lastItem, section: originalIndexPath.section)
     }
+  }
+}
+
+// MARK: - Shared Styling Helpers
+
+private enum ClipListStyle {
+  static let warningTintColor = UIColor.systemOrange.withAlphaComponent(0.10)
+}
+
+extension UIFont {
+  fileprivate static func monospacedHeadlineFont() -> UIFont {
+    let baseFont = UIFont.preferredFont(forTextStyle: .headline)
+    let descriptor = baseFont.fontDescriptor.addingAttributes([
+      .featureSettings: [
+        [
+          UIFontDescriptor.FeatureKey.type: kNumberSpacingType,
+          UIFontDescriptor.FeatureKey.selector: kMonospacedNumbersSelector,
+        ],
+      ],
+    ])
+    return UIFont(descriptor: descriptor, size: 0)
+  }
+
+  fileprivate static func preferredFont(
+    forTextStyle textStyle: UIFont.TextStyle,
+    weight: UIFont.Weight
+  ) -> UIFont {
+    let descriptor = UIFontDescriptor.preferredFontDescriptor(withTextStyle: textStyle)
+      .addingAttributes([
+        .traits: [
+          UIFontDescriptor.TraitKey.weight: weight,
+        ],
+      ])
+    return UIFont(descriptor: descriptor, size: 0)
   }
 }
 
@@ -630,7 +665,7 @@ private final class ClipRowContentView: UIView, UIContentView {
     )
     thumbnailContainer.addSubview(placeholderIconView)
 
-    durationLabel.font = Self.monospacedHeadlineFont()
+    durationLabel.font = .monospacedHeadlineFont()
     durationLabel.adjustsFontForContentSizeCategory = true
     durationLabel.textColor = .label
 
@@ -733,7 +768,7 @@ private final class ClipRowContentView: UIView, UIContentView {
       )
       orientationIconView.tintColor = .systemOrange
       orientationLabel.text = orientation.displayName
-      orientationLabel.font = Self.preferredFont(forTextStyle: .caption1, weight: .semibold)
+      orientationLabel.font = .preferredFont(forTextStyle: .caption1, weight: .semibold)
       orientationLabel.textColor = .systemOrange
       orientationStack.isHidden = false
     } else if config.showsReferenceOrientation, let orientation = config.clip.orientation {
@@ -782,136 +817,27 @@ private final class ClipRowContentView: UIView, UIContentView {
 
     return parts.joined(separator: ", ")
   }
-
-  private static func monospacedHeadlineFont() -> UIFont {
-    let baseFont = UIFont.preferredFont(forTextStyle: .headline)
-    let descriptor = baseFont.fontDescriptor.addingAttributes([
-      .featureSettings: [
-        [
-          UIFontDescriptor.FeatureKey.type: kNumberSpacingType,
-          UIFontDescriptor.FeatureKey.selector: kMonospacedNumbersSelector,
-        ],
-      ],
-    ])
-    return UIFont(descriptor: descriptor, size: 0)
-  }
-
-  fileprivate static func preferredFont(
-    forTextStyle textStyle: UIFont.TextStyle,
-    weight: UIFont.Weight
-  ) -> UIFont {
-    let descriptor = UIFontDescriptor.preferredFontDescriptor(withTextStyle: textStyle)
-      .addingAttributes([
-        .traits: [
-          UIFontDescriptor.TraitKey.weight: weight,
-        ],
-      ])
-    return UIFont(descriptor: descriptor, size: 0)
-  }
 }
 
-// MARK: - Error Banner Content Configuration
+// MARK: - Banner Content Configuration
 
-private struct ErrorBannerContentConfiguration: UIContentConfiguration, Equatable {
+private struct BannerContentConfiguration: UIContentConfiguration, Equatable {
+  let title: String?
   let message: String
 
   func makeContentView() -> UIView & UIContentView {
-    ErrorBannerContentView(configuration: self)
+    BannerContentView(configuration: self)
   }
 
-  func updated(for state: UIConfigurationState) -> ErrorBannerContentConfiguration {
+  func updated(for state: UIConfigurationState) -> BannerContentConfiguration {
     self
   }
 }
 
-private final class ErrorBannerContentView: UIView, UIContentView {
+private final class BannerContentView: UIView, UIContentView {
   var configuration: UIContentConfiguration {
     didSet {
-      if let config = configuration as? ErrorBannerContentConfiguration {
-        messageLabel.text = config.message
-        accessibilityLabel = config.message
-      }
-    }
-  }
-
-  private let iconView = UIImageView()
-  private let messageLabel = UILabel()
-
-  init(configuration: ErrorBannerContentConfiguration) {
-    self.configuration = configuration
-    super.init(frame: .zero)
-    setupViews()
-    messageLabel.text = configuration.message
-    accessibilityLabel = configuration.message
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) {
-    fatalError("init(coder:) has not been implemented")
-  }
-
-  private func setupViews() {
-    directionalLayoutMargins = NSDirectionalEdgeInsets(
-      top: 12,
-      leading: 16,
-      bottom: 12,
-      trailing: 16
-    )
-
-    iconView.image = UIImage(
-      systemName: "exclamationmark.triangle.fill",
-      withConfiguration: UIImage.SymbolConfiguration(textStyle: .body)
-    )
-    iconView.tintColor = .systemOrange
-    iconView.contentMode = .scaleAspectFit
-    iconView.setContentHuggingPriority(.required, for: .horizontal)
-    iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-    messageLabel.font = .preferredFont(forTextStyle: .footnote)
-    messageLabel.adjustsFontForContentSizeCategory = true
-    messageLabel.textColor = .label
-    messageLabel.numberOfLines = 0
-
-    let stack = UIStackView(arrangedSubviews: [iconView, messageLabel])
-    stack.translatesAutoresizingMaskIntoConstraints = false
-    stack.axis = .horizontal
-    stack.alignment = .center
-    stack.spacing = 10
-    addSubview(stack)
-
-    let bottomConstraint = stack.bottomAnchor.constraint(equalTo: layoutMarginsGuide.bottomAnchor)
-    bottomConstraint.priority = UILayoutPriority(999)
-
-    NSLayoutConstraint.activate([
-      stack.topAnchor.constraint(equalTo: layoutMarginsGuide.topAnchor),
-      bottomConstraint,
-      stack.leadingAnchor.constraint(equalTo: layoutMarginsGuide.leadingAnchor),
-      stack.trailingAnchor.constraint(equalTo: layoutMarginsGuide.trailingAnchor),
-    ])
-
-    isAccessibilityElement = true
-  }
-}
-
-// MARK: - Warning Banner Content Configuration
-
-private struct WarningBannerContentConfiguration: UIContentConfiguration, Equatable {
-  let title: String
-  let message: String
-
-  func makeContentView() -> UIView & UIContentView {
-    WarningBannerContentView(configuration: self)
-  }
-
-  func updated(for state: UIConfigurationState) -> WarningBannerContentConfiguration {
-    self
-  }
-}
-
-private final class WarningBannerContentView: UIView, UIContentView {
-  var configuration: UIContentConfiguration {
-    didSet {
-      if let config = configuration as? WarningBannerContentConfiguration {
+      if let config = configuration as? BannerContentConfiguration {
         apply(config)
       }
     }
@@ -920,8 +846,9 @@ private final class WarningBannerContentView: UIView, UIContentView {
   private let iconView = UIImageView()
   private let titleLabel = UILabel()
   private let messageLabel = UILabel()
+  private let mainStack = UIStackView()
 
-  init(configuration: WarningBannerContentConfiguration) {
+  init(configuration: BannerContentConfiguration) {
     self.configuration = configuration
     super.init(frame: .zero)
     setupViews()
@@ -941,26 +868,18 @@ private final class WarningBannerContentView: UIView, UIContentView {
       trailing: 16
     )
 
-    iconView.image = UIImage(
-      systemName: "exclamationmark.triangle.fill",
-      withConfiguration: UIImage.SymbolConfiguration(textStyle: .callout)
-    )
     iconView.tintColor = .systemOrange
     iconView.contentMode = .scaleAspectFit
     iconView.setContentHuggingPriority(.required, for: .horizontal)
     iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
     iconView.isAccessibilityElement = false
 
-    titleLabel.font = ClipRowContentView.preferredFont(
-      forTextStyle: .subheadline,
-      weight: .semibold
-    )
+    titleLabel.font = .preferredFont(forTextStyle: .subheadline, weight: .semibold)
     titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.textColor = .label
 
     messageLabel.font = .preferredFont(forTextStyle: .footnote)
     messageLabel.adjustsFontForContentSizeCategory = true
-    messageLabel.textColor = .secondaryLabel
     messageLabel.numberOfLines = 0
 
     let textStack = UIStackView(arrangedSubviews: [titleLabel, messageLabel])
@@ -968,11 +887,11 @@ private final class WarningBannerContentView: UIView, UIContentView {
     textStack.alignment = .leading
     textStack.spacing = 3
 
-    let mainStack = UIStackView(arrangedSubviews: [iconView, textStack])
     mainStack.translatesAutoresizingMaskIntoConstraints = false
     mainStack.axis = .horizontal
-    mainStack.alignment = .top
     mainStack.spacing = 10
+    mainStack.addArrangedSubview(iconView)
+    mainStack.addArrangedSubview(textStack)
     addSubview(mainStack)
 
     let bottomConstraint = mainStack.bottomAnchor.constraint(
@@ -990,9 +909,29 @@ private final class WarningBannerContentView: UIView, UIContentView {
     isAccessibilityElement = true
   }
 
-  private func apply(_ config: WarningBannerContentConfiguration) {
-    titleLabel.text = config.title
+  private func apply(_ config: BannerContentConfiguration) {
     messageLabel.text = config.message
-    accessibilityLabel = "\(config.title). \(config.message)"
+
+    if let title = config.title {
+      iconView.image = UIImage(
+        systemName: "exclamationmark.triangle.fill",
+        withConfiguration: UIImage.SymbolConfiguration(textStyle: .callout)
+      )
+      titleLabel.text = title
+      titleLabel.isHidden = false
+      messageLabel.textColor = .secondaryLabel
+      mainStack.alignment = .top
+      accessibilityLabel = "\(title). \(config.message)"
+    } else {
+      iconView.image = UIImage(
+        systemName: "exclamationmark.triangle.fill",
+        withConfiguration: UIImage.SymbolConfiguration(textStyle: .body)
+      )
+      titleLabel.text = nil
+      titleLabel.isHidden = true
+      messageLabel.textColor = .label
+      mainStack.alignment = .center
+      accessibilityLabel = config.message
+    }
   }
 }
