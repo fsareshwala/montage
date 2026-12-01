@@ -49,16 +49,7 @@ final class HostAppUITests: XCTestCase {
     )
 
     // Scroll to Auto-Trim toggle and turn it ON
-    let autoTrimSwitch = toggleSwitch(titled: "Auto-Trim to Fixed Intervals", in: app)
-    scrollIntoView(autoTrimSwitch, in: app)
-    XCTAssertTrue(autoTrimSwitch.waitForExistence(timeout: 3))
-    if (autoTrimSwitch.value as? String) == "0" {
-      if autoTrimSwitch.switches.firstMatch.exists {
-        autoTrimSwitch.switches.firstMatch.tap()
-      } else {
-        autoTrimSwitch.tap()
-      }
-    }
+    setToggleSwitch(titled: "Auto-Trim to Fixed Intervals", to: true, in: app)
 
     let trimIntervalPicker = pickerButton(titled: "Trim Interval", in: app)
     scrollIntoView(trimIntervalPicker, in: app)
@@ -82,61 +73,6 @@ final class HostAppUITests: XCTestCase {
 
     // Restore clean defaults (None + Auto-Trim OFF)
     selectPickerOption("None", from: "Transition Style", in: app)
-
-    let resetAutoTrimSwitch = toggleSwitch(titled: "Auto-Trim to Fixed Intervals", in: app)
-    scrollIntoView(resetAutoTrimSwitch, in: app)
-    if resetAutoTrimSwitch.waitForExistence(timeout: 3),
-      (resetAutoTrimSwitch.value as? String) == "1"
-    {
-      if resetAutoTrimSwitch.switches.firstMatch.exists {
-        resetAutoTrimSwitch.switches.firstMatch.tap()
-      } else {
-        resetAutoTrimSwitch.tap()
-      }
-    }
-  }
-
-  // MARK: - Helpers
-
-  private func pickerButton(titled title: String, in app: XCUIApplication) -> XCUIElement {
-    app.buttons.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
-  }
-
-  private func toggleSwitch(titled title: String, in app: XCUIApplication) -> XCUIElement {
-    app.switches.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
-  }
-
-  private func scrollIntoView(_ element: XCUIElement, in app: XCUIApplication) {
-    let startDown = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
-    let endDown = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
-    for _ in 0..<8 where !element.exists || !element.isHittable {
-      startDown.press(forDuration: 0.05, thenDragTo: endDown)
-    }
-
-    if !element.exists || !element.isHittable {
-      let startUp = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
-      let endUp = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
-      for _ in 0..<8 where !element.exists || !element.isHittable {
-        startUp.press(forDuration: 0.05, thenDragTo: endUp)
-      }
-    }
-  }
-
-  private func selectPickerOption(
-    _ option: String,
-    from pickerTitle: String,
-    in app: XCUIApplication
-  ) {
-    let picker = pickerButton(titled: pickerTitle, in: app)
-    scrollIntoView(picker, in: app)
-    XCTAssertTrue(picker.waitForExistence(timeout: 3), "\(pickerTitle) picker should exist.")
-    picker.tap()
-
-    let optionButton = app.buttons[option]
-    XCTAssertTrue(
-      optionButton.waitForExistence(timeout: 3),
-      "Option '\(option)' should appear in \(pickerTitle) picker."
-    )
-    optionButton.tap()
+    setToggleSwitch(titled: "Auto-Trim to Fixed Intervals", to: false, in: app)
   }
 }
