@@ -30,9 +30,9 @@ traditional editors like iMovie introduces unnecessary friction:
 
 Montage eliminates every extra step by living inside the iOS Photos Share Sheet:
 
-1. Select 2 to 30 videos in Apple Photos (or 1 video when Auto-Trim to Fixed Intervals is enabled).
+1. Select videos in Apple Photos.
 2. Tap Share and choose Montage.
-3. Drag clips to confirm their order and tap Merge and Save (or Trim and Save for a single clip).
+3. Drag clips to confirm their order and tap the bottom confirmation button.
 
 Everything else (i.e. orientation normalization, transitions, uniform length trimming, original date
 and GPS metadata preservation, and optional source clip cleanup) is taken care of automatically
