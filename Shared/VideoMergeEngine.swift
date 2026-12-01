@@ -105,6 +105,12 @@ public actor VideoMergeEngine {
   /// Low-resolution thumbnail cap to keep Share Extension memory well under 120 MB.
   public nonisolated static let thumbnailMaxSize = CGSize(width: 240, height: 240)
 
+  /// Standard 600 Hz timescale evenly divisible by 24, 25, 30, and 60 fps.
+  private static let compositionTimescale: CMTimeScale = 600
+
+  /// Solid black letterbox/pillarbox fill for mismatched clip orientations and dip-to-black.
+  private static let blackColor = CGColor(red: 0, green: 0, blue: 0, alpha: 1)
+
   /// Brief fade-out applied at the cut point when auto-trim shortens the output.
   private static let autoTrimFadeOutSeconds: TimeInterval = 0.3
 
@@ -377,8 +383,6 @@ public actor VideoMergeEngine {
     }
 
     let composition = AVMutableComposition()
-    let blackColor = CGColor(red: 0, green: 0, blue: 0, alpha: 1)
-
     let (videoInstructions, audioInputParameters):
       (
         [AVVideoCompositionInstruction], [AVMutableAudioMixInputParameters]
@@ -387,8 +391,7 @@ public actor VideoMergeEngine {
           try await buildSequentialTracks(
             in: composition,
             trackInfos: trackInfos,
-            transforms: transforms,
-            blackColor: blackColor
+            transforms: transforms
           )
         } else {
           try await buildTransitionTracks(
@@ -396,7 +399,6 @@ public actor VideoMergeEngine {
             trackInfos: trackInfos,
             transforms: transforms,
             renderSize: renderSize,
-            blackColor: blackColor,
             configuration: configuration
           )
         }
@@ -524,8 +526,7 @@ public actor VideoMergeEngine {
   private func buildSequentialTracks(
     in composition: AVMutableComposition,
     trackInfos: [LoadedTrackInfo],
-    transforms: [CGAffineTransform],
-    blackColor: CGColor
+    transforms: [CGAffineTransform]
   ) async throws -> ([AVVideoCompositionInstruction], [AVMutableAudioMixInputParameters]) {
     guard let compVideoTrack = addTracks(to: composition, mediaType: .video, count: 1).first else {
       throw VideoMergeError.compositionFailed("Unable to create video track.")
@@ -561,7 +562,7 @@ public actor VideoMergeEngine {
       videoInstructions.append(
         compositionBuilder.makeVideoInstruction(
           timeRange: CMTimeRange(start: cursor, duration: info.duration),
-          backgroundColor: blackColor,
+          backgroundColor: Self.blackColor,
           layerInstructions: [layerInstruction]
         )
       )
@@ -579,7 +580,6 @@ public actor VideoMergeEngine {
     trackInfos: [LoadedTrackInfo],
     transforms: [CGAffineTransform],
     renderSize: CGSize,
-    blackColor: CGColor,
     configuration: MergeConfiguration
   ) async throws -> ([AVVideoCompositionInstruction], [AVMutableAudioMixInputParameters]) {
     let videoTracks = addTracks(to: composition, mediaType: .video, count: 2)
@@ -603,7 +603,7 @@ public actor VideoMergeEngine {
         between: trackInfos[index].duration.seconds,
         and: trackInfos[index + 1].duration.seconds
       )
-      return CMTime(seconds: seconds, preferredTimescale: 600)
+      return CMTime(seconds: seconds, preferredTimescale: Self.compositionTimescale)
     }
 
     // Compute timeline start/end for every clip and insert onto alternating A/B lanes.
@@ -672,7 +672,7 @@ public actor VideoMergeEngine {
         videoInstructions.append(
           compositionBuilder.makeVideoInstruction(
             timeRange: passRange,
-            backgroundColor: blackColor,
+            backgroundColor: Self.blackColor,
             layerInstructions: [layer]
           )
         )
@@ -707,8 +707,7 @@ public actor VideoMergeEngine {
           fromTransform: transforms[index],
           toTransform: transforms[index + 1],
           renderSize: renderSize,
-          timeRange: transRange,
-          blackColor: blackColor
+          timeRange: transRange
         )
       )
 
@@ -737,8 +736,7 @@ public actor VideoMergeEngine {
     fromTransform: CGAffineTransform,
     toTransform: CGAffineTransform,
     renderSize: CGSize,
-    timeRange: CMTimeRange,
-    blackColor: CGColor
+    timeRange: CMTimeRange
   ) -> [AVVideoCompositionInstruction] {
     switch style {
     case .none:
@@ -760,7 +758,7 @@ public actor VideoMergeEngine {
       return [
         compositionBuilder.makeVideoInstruction(
           timeRange: timeRange,
-          backgroundColor: blackColor,
+          backgroundColor: Self.blackColor,
           layerInstructions: [fromLayer, toLayer]
         )
       ]
@@ -785,7 +783,7 @@ public actor VideoMergeEngine {
         )
         return compositionBuilder.makeVideoInstruction(
           timeRange: range,
-          backgroundColor: blackColor,
+          backgroundColor: Self.blackColor,
           layerInstructions: [layer]
         )
       }
@@ -808,7 +806,7 @@ public actor VideoMergeEngine {
       return [
         compositionBuilder.makeVideoInstruction(
           timeRange: timeRange,
-          backgroundColor: blackColor,
+          backgroundColor: Self.blackColor,
           layerInstructions: [toLayer, fromLayer]
         )
       ]
@@ -828,13 +826,16 @@ public actor VideoMergeEngine {
       return (nil, fullDuration.seconds, false)
     }
 
-    let targetTime = CMTime(seconds: targetSeconds, preferredTimescale: 600)
+    let targetTime = CMTime(seconds: targetSeconds, preferredTimescale: Self.compositionTimescale)
     let exportTimeRange = CMTimeRange(start: .zero, duration: targetTime)
     var appliedAudioFade = false
 
     if !audioInputParameters.isEmpty {
       let fadeLength = min(Self.autoTrimFadeOutSeconds, targetSeconds)
-      let fadeStart = CMTime(seconds: targetSeconds - fadeLength, preferredTimescale: 600)
+      let fadeStart = CMTime(
+        seconds: targetSeconds - fadeLength,
+        preferredTimescale: Self.compositionTimescale
+      )
       let fadeRange = CMTimeRange(start: fadeStart, end: targetTime)
       for params in audioInputParameters {
         params.setVolumeRamp(fromStartVolume: 1.0, toEndVolume: 0.0, timeRange: fadeRange)
