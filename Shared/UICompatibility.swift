@@ -130,8 +130,9 @@ public final class ListCellBackgroundCompatibility {
 
   public init() {}
 
-  public func groupedCellBackground(for cell: UICollectionViewListCell) -> UIBackgroundConfiguration
-  {
+  public func groupedCellBackground(
+    for cell: UICollectionViewListCell
+  ) -> UIBackgroundConfiguration {
     if #available(iOS 18, *) {
       return cell.defaultBackgroundConfiguration()
     } else {
@@ -297,11 +298,6 @@ extension View {
     modifier(CompatibleOnChangeModifier(value: value, action: action))
   }
 
-  /// Applies `.scrollDisabled` on iOS 16+ and leaves scrolling unmodified on iOS 15.
-  public func compatibleScrollDisabled(_ disabled: Bool) -> some View {
-    modifier(CompatibleScrollDisabledModifier(disabled: disabled))
-  }
-
   /// Applies `.symbolEffect(.bounce, value:)` on iOS 17+ and a spring scale bounce on iOS 15–16.
   public func compatibleSymbolBounce<Value: Equatable>(value: Value) -> some View {
     modifier(CompatibleSymbolBounceModifier(value: value))
@@ -375,18 +371,6 @@ private struct CompatibleOnChangeModifier<Value: Equatable>: ViewModifier {
       }
     } else {
       content.onChange(of: value, perform: action)
-    }
-  }
-}
-
-private struct CompatibleScrollDisabledModifier: ViewModifier {
-  let disabled: Bool
-
-  func body(content: Content) -> some View {
-    if #available(iOS 16, *) {
-      content.scrollDisabled(disabled)
-    } else {
-      content
     }
   }
 }

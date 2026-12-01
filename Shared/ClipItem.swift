@@ -124,24 +124,8 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
     self.allLoadedClips = clips
   }
 
-  public var canMerge: Bool {
-    if clips.count >= 2 {
-      return true
-    } else {
-      return false
-    }
-  }
-
   public var orientationAudit: ClipOrientationAudit? {
     ClipOrientationAudit(clips: clips)
-  }
-
-  public var hasOrientationMismatches: Bool {
-    guard let orientationAudit else {
-      return false
-    }
-
-    return orientationAudit.hasMismatches
   }
 
   public var clipCountLabel: String {
@@ -157,14 +141,6 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
       return "Selected Clip"
     } else {
       return "Drag to Reorder"
-    }
-  }
-
-  public var insufficientClipsMessage: String? {
-    if clips.count == 1 {
-      return "Select at least 2 videos to merge into a montage."
-    } else {
-      return nil
     }
   }
 
@@ -251,14 +227,6 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
     } else {
       return SystemSymbolCompatibility.shared.videoStackFill
     }
-  }
-
-  public func isOrientationMismatched(_ clip: ClipItem) -> Bool {
-    guard let orientationAudit else {
-      return false
-    }
-
-    return orientationAudit.isMismatched(clip)
   }
 
   public mutating func load(_ loadedClips: [ClipItem]) {
