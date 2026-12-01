@@ -50,10 +50,6 @@ struct ShareExtensionView: View {
     errorMessage ?? clipState.noticeMessage(for: configuration)
   }
 
-  private var displayedWarningBanner: ShareSheetWarningBanner? {
-    clipState.warningBanner(for: configuration)
-  }
-
   var body: some View {
     CompatibleNavigationContainer {
       Group {
@@ -168,12 +164,9 @@ struct ShareExtensionView: View {
 
   private var clipListView: some View {
     ClipListCollectionView(
-      clips: clipState.clips,
+      clipState: clipState,
       configuration: configuration,
       errorMessage: displayedErrorMessage,
-      warningBanner: displayedWarningBanner,
-      orientationAudit: clipState.orientationAudit,
-      sectionHeaderTitle: clipState.sectionHeaderTitle,
       isInteractionDisabled: isMerging || isCompleted,
       isScrollDisabled: isMerging,
       onReorder: reorderClips,
@@ -187,15 +180,13 @@ struct ShareExtensionView: View {
   private var floatingBottomBar: some View {
     Group {
       if isCompleted {
-        completedContent
-          .padding(16)
-          .frame(maxWidth: .infinity)
-          .compatibleFloatingBar(cornerRadius: 24)
+        floatingBarCard {
+          completedContent
+        }
       } else if let mergePhase {
-        mergingProgressContent(phase: mergePhase)
-          .padding(16)
-          .frame(maxWidth: .infinity)
-          .compatibleFloatingBar(cornerRadius: 24)
+        floatingBarCard {
+          mergingProgressContent(phase: mergePhase)
+        }
       } else {
         mergeActionButton
       }
@@ -203,6 +194,13 @@ struct ShareExtensionView: View {
     .padding(.horizontal, 16)
     .padding(.bottom, 8)
     .animation(AnimationCompatibility.shared.snappy(duration: 0.25), value: mergePhase)
+  }
+
+  private func floatingBarCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+    content()
+      .padding(16)
+      .frame(maxWidth: .infinity)
+      .compatibleFloatingBar(cornerRadius: 24)
   }
 
   private var mergeActionButton: some View {
