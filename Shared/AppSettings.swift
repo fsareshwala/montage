@@ -31,9 +31,9 @@ public nonisolated enum TransitionStyle: String, SettingOption {
 
 /// Fixed duration intervals for optional uniform video length trimming.
 public nonisolated enum TrimInterval: Int, SettingOption {
+  case fiveSeconds = 5
   case fifteenSeconds = 15
   case thirtySeconds = 30
-  case oneMinute = 60
 
   public var id: Int { rawValue }
 
@@ -43,23 +43,23 @@ public nonisolated enum TrimInterval: Int, SettingOption {
 
   public var displayName: String {
     switch self {
+    case .fiveSeconds:
+      "5 seconds"
     case .fifteenSeconds:
       "15 seconds"
     case .thirtySeconds:
       "30 seconds"
-    case .oneMinute:
-      "1 minute"
     }
   }
 
   public var markLabel: String {
     switch self {
+    case .fiveSeconds:
+      "5-second"
     case .fifteenSeconds:
       "15-second"
     case .thirtySeconds:
       "30-second"
-    case .oneMinute:
-      "1-minute"
     }
   }
 }
