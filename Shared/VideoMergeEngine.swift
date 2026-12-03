@@ -130,7 +130,37 @@ public actor VideoMergeEngine {
     onProgress: (@Sendable (Int, Int) -> Void)? = nil
   ) async throws -> [ClipItem] {
     let movieProviders = extractMovieProviders(from: extensionItems)
-    guard !movieProviders.isEmpty else {
+    return try await loadClips(from: movieProviders, onProgress: onProgress)
+  }
+
+  /// Extracts movie attachments from item providers (such as Share Extension items or
+  /// `PHPickerViewController` results), copies them to a temporary directory, generates
+  /// low-memory thumbnails, and resolves matching `PHAsset` metadata when authorized.
+  public func loadClips(
+    from providers: [NSItemProvider],
+    assetIdentifiers: [String?] = [],
+    onProgress: (@Sendable (Int, Int) -> Void)? = nil
+  ) async throws -> [ClipItem] {
+    var movieEntries: [(provider: NSItemProvider, assetIdentifier: String?)] = []
+    movieEntries.reserveCapacity(providers.count)
+
+    for (index, provider) in providers.enumerated() {
+      let isMovie =
+        provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier)
+        || provider.hasItemConformingToTypeIdentifier(UTType.video.identifier)
+      if isMovie {
+        let assetIdentifier: String?
+        if index < assetIdentifiers.count {
+          assetIdentifier = assetIdentifiers[index]
+        } else {
+          assetIdentifier = nil
+        }
+
+        movieEntries.append((provider: provider, assetIdentifier: assetIdentifier))
+      }
+    }
+
+    guard !movieEntries.isEmpty else {
       return []
     }
 
@@ -140,15 +170,16 @@ public actor VideoMergeEngine {
     try FileManager.default.createDirectory(at: sessionDir, withIntermediateDirectories: true)
 
     var loadedClips: [ClipItem] = []
-    loadedClips.reserveCapacity(movieProviders.count)
+    loadedClips.reserveCapacity(movieEntries.count)
 
-    for (index, provider) in movieProviders.enumerated() {
+    for (index, entry) in movieEntries.enumerated() {
       try Task.checkCancellation()
-      onProgress?(index + 1, movieProviders.count)
+      onProgress?(index + 1, movieEntries.count)
 
       if let clip = try await loadSingleClip(
-        from: provider,
+        from: entry.provider,
         index: index,
+        assetLocalIdentifier: entry.assetIdentifier,
         destinationDirectory: sessionDir
       ) {
         loadedClips.append(clip)
@@ -983,6 +1014,23 @@ public actor VideoMergeEngine {
     return clips.map { clip in
       if let existingID = clip.assetLocalIdentifier {
         claimedIdentifiers.insert(existingID)
+        if let directAsset = PHAsset.fetchAssets(withLocalIdentifiers: [existingID], options: nil)
+          .firstObject
+        {
+          return ClipItem(
+            id: clip.id,
+            fileURL: clip.fileURL,
+            assetLocalIdentifier: existingID,
+            duration: clip.duration,
+            thumbnail: clip.thumbnail,
+            naturalSize: clip.naturalSize,
+            preferredTransform: clip.preferredTransform,
+            creationDate: directAsset.creationDate ?? clip.creationDate,
+            location: directAsset.location ?? clip.location,
+            filename: clip.filename
+          )
+        }
+
         return clip
       }
 
@@ -1122,6 +1170,7 @@ public actor VideoMergeEngine {
   private func loadSingleClip(
     from provider: NSItemProvider,
     index: Int,
+    assetLocalIdentifier: String?,
     destinationDirectory: URL
   ) async throws -> ClipItem? {
     let typeIdentifier: String
@@ -1154,7 +1203,7 @@ public actor VideoMergeEngine {
 
     return ClipItem(
       fileURL: copiedURL,
-      assetLocalIdentifier: nil,
+      assetLocalIdentifier: assetLocalIdentifier,
       duration: max(0, duration.seconds),
       thumbnail: thumbnail,
       naturalSize: naturalSize,

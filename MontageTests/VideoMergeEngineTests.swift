@@ -625,6 +625,34 @@ struct VideoMergeEngineTests {
     #expect(abs(loaded[1].duration - 1.5) < 0.25)
   }
 
+  @Test("loadClips(from providers:) imports picker videos, ignores non-videos, and carries asset IDs")
+  func loadClipsFromProvidersPreservesAssetIdentifiers() async throws {
+    let dir = try makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let url = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "picked.mov",
+      duration: 1.5,
+      color: .green
+    )
+
+    let providers = [
+      NSItemProvider(object: "not a video" as NSString),
+      makeMovieItemProvider(url: url, suggestedName: "picked"),
+    ]
+    let identifiers: [String?] = [nil, "TEST-ASSET-ID-123"]
+
+    let engine = VideoMergeEngine()
+    let loaded = try await engine.loadClips(from: providers, assetIdentifiers: identifiers)
+    defer { engine.cleanupTemporaryFiles(for: loaded) }
+
+    #expect(loaded.count == 1)
+    #expect(loaded[0].assetLocalIdentifier == "TEST-ASSET-ID-123")
+    #expect(abs(loaded[0].duration - 1.5) < 0.25)
+    #expect(loaded[0].thumbnail != nil)
+  }
+
   @Test("loadClips preserves track transforms so ClipOrientationAudit flags mixed orientations")
   func loadClipsDetectsMixedOrientationsAndUpdatesAuditOnReorder() async throws {
     let dir = try makeTempDirectory()
