@@ -87,10 +87,10 @@ agents must keep this file synchronized with code changes.
 
 - **Behavior:** Opt-in toggle with explanatory description inline beneath the title and toggle. When
   enabled, trims the end of merged montages (and single shared clips that exceed one completed
-  interval) down to the nearest completed interval (`15 seconds` [`0:15`, `0:30`, `0:45`,
-  `1:00`...], `30 seconds` [Default: `0:30`, `1:00`, `1:30`...], or `1 minute` [`1:00`, `2:00`...])
-  with a 0.3s audio fade-out. Videos shorter than one interval are untouched, and single clips
-  display a **Single Clip Trim** warning banner in the Share Sheet before trimming.
+  interval) down to the nearest completed interval (`5 seconds` [`0:05`, `0:10`, `0:15`...],
+  `15 seconds` [`0:15`, `0:30`, `0:45`, `1:00`...], or `30 seconds` [Default: `0:30`, `1:00`,
+  `1:30`...]) with a 0.3s audio fade-out. Videos shorter than one interval are untouched, and single
+  clips display a **Single Clip Trim** warning banner in the Share Sheet before trimming.
 - **Provenance & Rationale:** Personal workflow preference so saved videos share uniform lengths in
   the library—both when combining multiple clips and when trimming a single slightly-over-length
   clip. Strictly opt-in (default OFF) with clear helper text and an explicit single-clip Share Sheet

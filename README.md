@@ -53,7 +53,7 @@ based on your saved preferences.
 | **Configurable Transitions**        | Choose between instant cuts (`None`, default for fastest export) or polished `0.5s` transitions (`Cross Dissolve`, `Dip to Black`, `Slide`) with smooth audio crossfades.                                                                                                |
 | **Preserve Metadata**               | Copies the original capture date, time, and GPS location from the first clip onto the saved video so it stays right where it belongs in your Photos library.                                                                                                             |
 | **Post-Merge Source Cleanup**       | Triggers iOS's native deletion confirmation for the original clips _only after_ the combined video has been verified saved.                                                                                                                                              |
-| **Auto-Trim to Fixed Intervals**    | Trims excess tail footage to the nearest completed interval (`15 seconds`, `30 seconds`, or `1 minute`) with a smooth `0.3s` audio fade-out. Also lets you share a single clip to trim off extra footage with a clear warning banner before saving.                      |
+| **Auto-Trim to Fixed Intervals**    | Trims excess tail footage to the nearest completed interval (`5 seconds`, `15 seconds`, or `30 seconds`) with a smooth `0.3s` audio fade-out. Also lets you share a single clip to trim off extra footage with a clear warning banner before saving.                     |
 | **Native Apple Design**             | Built with SwiftUI, Dynamic Type, monospaced timers, haptic feedback, and iOS 26+ Liquid Glass styling with native fallbacks all the way back to iOS 15.                                                                                                                 |
 
 ## Montage Is Not a Video Editor
@@ -70,7 +70,7 @@ other editing clutter. There are no ads, watermarks, or subscriptions.
 | Preserves the first clip's original GPS coordinates                                             | Usually stripped on export                                |
 | Optional prompt to delete original clips _only after_ save succeeds                             | Manual search and deletion in Photos                      |
 | Locks canvas to the first clip and fits portrait/landscape clips without stretching or cropping | Often crops, stretches, or rotates mismatched clips       |
-| Optional auto-trim to fixed intervals (`15s`, `30s`, `1m`) with audio fade-out                  | Manual timeline trimming required                         |
+| Optional auto-trim to fixed intervals (`5s`, `15s`, `30s`) with audio fade-out                  | Manual timeline trimming required                         |
 | 100% on-device, open source, no ads, no analytics, no subscriptions                             | Often freemium, watermarked, or ad-supported              |
 
 ## How to Use

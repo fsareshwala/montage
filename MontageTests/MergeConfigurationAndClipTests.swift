@@ -62,6 +62,12 @@ struct MergeConfigurationAndClipTests {
 
   @Test("Auto-trim floors durations at or above the interval and leaves shorter videos untouched")
   func estimatedOutputDurationAutoTrim() {
+    let trim5 = MergeConfiguration(autoTrimEnabled: true, autoTrimInterval: .fiveSeconds)
+    #expect(trim5.estimatedOutputDuration(for: [2, 2]) == 4)
+    #expect(trim5.estimatedOutputDuration(for: [2, 3]) == 5)
+    #expect(trim5.estimatedOutputDuration(for: [4, 4]) == 5)
+    #expect(trim5.estimatedOutputDuration(for: [6, 7]) == 10)
+
     let trim15 = MergeConfiguration(autoTrimEnabled: true, autoTrimInterval: .fifteenSeconds)
     #expect(trim15.estimatedOutputDuration(for: [7, 7]) == 14)
     #expect(trim15.estimatedOutputDuration(for: [7, 8]) == 15)
@@ -73,11 +79,6 @@ struct MergeConfigurationAndClipTests {
     #expect(trim30.estimatedOutputDuration(for: [15, 15]) == 30)
     #expect(trim30.estimatedOutputDuration(for: [20, 27.5]) == 30)
     #expect(trim30.estimatedOutputDuration(for: [50, 45]) == 90)
-
-    let trim60 = MergeConfiguration(autoTrimEnabled: true, autoTrimInterval: .oneMinute)
-    #expect(trim60.estimatedOutputDuration(for: [30, 29]) == 59)
-    #expect(trim60.estimatedOutputDuration(for: [30, 30]) == 60)
-    #expect(trim60.estimatedOutputDuration(for: [70, 55]) == 120)
   }
 
   @Test("Auto-trim applies after subtracting transition overlap")
@@ -128,6 +129,14 @@ struct MergeConfigurationAndClipTests {
         == "Only 1 clip is selected. Montage will trim off the extra footage past the last 30-second interval, shortening this clip from 1:12 to 1:00."
     )
     expectValidUserFacingCopy(shortenedPlan.warningMessage)
+
+    let trim5 = MergeConfiguration(autoTrimEnabled: true, autoTrimInterval: .fiveSeconds)
+    let fivePlan = try #require(trim5.singleClipTrimPlan(for: 8.0))
+    #expect(fivePlan.targetDuration == 5.0)
+    #expect(fivePlan.warningMessage.contains("5-second"))
+    #expect(fivePlan.warningMessage.contains("0:08"))
+    #expect(fivePlan.warningMessage.contains("0:05"))
+    expectValidUserFacingCopy(fivePlan.warningMessage)
 
     let trim15 = MergeConfiguration(autoTrimEnabled: true, autoTrimInterval: .fifteenSeconds)
     let fifteenPlan = try #require(trim15.singleClipTrimPlan(for: 18.0))

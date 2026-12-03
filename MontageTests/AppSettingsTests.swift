@@ -37,7 +37,7 @@ struct AppSettingsTests {
     hostSettings.preserveMetadata = false
     hostSettings.deleteSourceClipsAfterMerge = true
     hostSettings.autoTrimEnabled = true
-    hostSettings.autoTrimInterval = .oneMinute
+    hostSettings.autoTrimInterval = .fiveSeconds
 
     // Simulate the Share Extension loading preferences from the same shared suite.
     let extensionSettings = AppSettings(defaults: defaults)
@@ -46,7 +46,7 @@ struct AppSettingsTests {
     #expect(extensionSettings.preserveMetadata == false)
     #expect(extensionSettings.deleteSourceClipsAfterMerge == true)
     #expect(extensionSettings.autoTrimEnabled == true)
-    #expect(extensionSettings.autoTrimInterval == .oneMinute)
+    #expect(extensionSettings.autoTrimInterval == .fiveSeconds)
   }
 
   @Test("reload() picks up external UserDefaults updates")
@@ -61,7 +61,7 @@ struct AppSettingsTests {
     defaults.set(false, forKey: "preserveMetadata")
     defaults.set(true, forKey: "deleteSourceClipsAfterMerge")
     defaults.set(true, forKey: "autoTrimEnabled")
-    defaults.set(TrimInterval.oneMinute.rawValue, forKey: "autoTrimInterval")
+    defaults.set(TrimInterval.fiveSeconds.rawValue, forKey: "autoTrimInterval")
 
     settings.reload()
 
@@ -69,10 +69,10 @@ struct AppSettingsTests {
     #expect(settings.preserveMetadata == false)
     #expect(settings.deleteSourceClipsAfterMerge == true)
     #expect(settings.autoTrimEnabled == true)
-    #expect(settings.autoTrimInterval == .oneMinute)
+    #expect(settings.autoTrimInterval == .fiveSeconds)
   }
 
-  @Test("reload() safely falls back to defaults for invalid or missing raw values")
+  @Test("reload() safely falls back to defaults for invalid, removed, or missing raw values")
   func reloadFallsBackOnInvalidValues() {
     let (defaults, suiteName) = makeIsolatedDefaults()
     defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -80,11 +80,11 @@ struct AppSettingsTests {
     let settings = AppSettings(defaults: defaults)
     settings.transitionStyle = .dipToBlack
     settings.preserveMetadata = false
-    settings.autoTrimInterval = .oneMinute
+    settings.autoTrimInterval = .fiveSeconds
 
     defaults.set("unknown_style", forKey: "transitionStyle")
     defaults.removeObject(forKey: "preserveMetadata")
-    defaults.set(999, forKey: "autoTrimInterval")
+    defaults.set(60, forKey: "autoTrimInterval")
 
     settings.reload()
 
@@ -103,7 +103,7 @@ struct AppSettingsTests {
     settings.preserveMetadata = true
     settings.deleteSourceClipsAfterMerge = true
     settings.autoTrimEnabled = true
-    settings.autoTrimInterval = .oneMinute
+    settings.autoTrimInterval = .fiveSeconds
 
     let snapshot = settings.makeConfiguration()
 
@@ -116,7 +116,7 @@ struct AppSettingsTests {
     #expect(snapshot.preserveMetadata == true)
     #expect(snapshot.deleteSourceClipsAfterMerge == true)
     #expect(snapshot.autoTrimEnabled == true)
-    #expect(snapshot.autoTrimInterval == .oneMinute)
+    #expect(snapshot.autoTrimInterval == .fiveSeconds)
   }
 
   @Test("App Group identifier and shared container URL are valid")
@@ -134,16 +134,20 @@ struct AppSettingsTests {
       expectValidUserFacingCopy(style.displayName)
     }
 
-    #expect(TrimInterval.allCases == [.fifteenSeconds, .thirtySeconds, .oneMinute])
+    #expect(TrimInterval.allCases == [.fiveSeconds, .fifteenSeconds, .thirtySeconds])
+    #expect(TrimInterval.fiveSeconds.seconds == 5)
+    #expect(TrimInterval.fiveSeconds.displayName == "5 seconds")
+    #expect(TrimInterval.fiveSeconds.markLabel == "5-second")
     #expect(TrimInterval.fifteenSeconds.seconds == 15)
     #expect(TrimInterval.fifteenSeconds.displayName == "15 seconds")
+    #expect(TrimInterval.fifteenSeconds.markLabel == "15-second")
     #expect(TrimInterval.thirtySeconds.seconds == 30)
     #expect(TrimInterval.thirtySeconds.displayName == "30 seconds")
-    #expect(TrimInterval.oneMinute.seconds == 60)
-    #expect(TrimInterval.oneMinute.displayName == "1 minute")
+    #expect(TrimInterval.thirtySeconds.markLabel == "30-second")
     for interval in TrimInterval.allCases {
       #expect(interval.id == interval.rawValue)
       expectValidUserFacingCopy(interval.displayName)
+      expectValidUserFacingCopy(interval.markLabel)
     }
   }
 }
