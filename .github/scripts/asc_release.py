@@ -2,10 +2,11 @@
 """App Store Connect release automation helper for GitHub Actions.
 
 Subcommands:
-  preflight  Verify credentials and resolve the App Store Connect app ID.
+  preflight  Verify credentials, resolve the App Store Connect app ID, and
+             optionally verify an editable version exists for resubmission.
   prepare    Create (or update) the editable iOS App Store version and set What's New.
   submit     Wait for the uploaded Xcode Cloud build to finish processing, attach it,
-             and submit the version for App Review.
+             and submit (or resubmit) the version for App Review.
 """
 
 from __future__ import annotations
@@ -32,6 +33,16 @@ EDITABLE_STATES = (
     "INVALID_BINARY"
 )
 DEFAULT_WHATS_NEW = "Bug fixes and performance improvements."
+
+
+def parse_semver_tuple(version: str) -> tuple[int, int, int] | None:
+    parts = version.strip().split(".")
+    if len(parts) not in (2, 3) or not all(p.isdigit() for p in parts):
+        return None
+    major = int(parts[0])
+    minor = int(parts[1])
+    patch = int(parts[2]) if len(parts) == 3 else 0
+    return (major, minor, patch)
 
 
 class ASCError(RuntimeError):
@@ -102,6 +113,41 @@ class ASCClient:
         app = apps[0]
         print(f"Resolved app '{app['attributes'].get('name')}' (id={app['id']}, bundleId={bundle_id})")
         return app["id"]
+
+    def verify_editable_version(self, app_id: str, version_string: str) -> None:
+        resp = self.request(
+            "GET",
+            f"/v1/apps/{app_id}/appStoreVersions",
+            params={
+                "filter[platform]": "IOS",
+                "filter[appStoreState]": EDITABLE_STATES,
+            },
+        )
+        editable = resp.get("data", [])
+        if not editable:
+            sys.exit(
+                f"Cannot resubmit version {version_string}: no editable iOS App Store version "
+                f"found in App Store Connect (expected one of {EDITABLE_STATES})."
+            )
+
+        existing = editable[0]
+        existing_ver = existing["attributes"].get("versionString", "")
+        state = existing["attributes"].get("appStoreState", "UNKNOWN")
+        expected_tuple = parse_semver_tuple(version_string)
+        existing_tuple = parse_semver_tuple(existing_ver)
+
+        if existing_ver != version_string and (
+            expected_tuple is None or existing_tuple != expected_tuple
+        ):
+            sys.exit(
+                f"Cannot resubmit version {version_string}: the editable App Store version in "
+                f"App Store Connect is '{existing_ver}' (state={state})."
+            )
+
+        print(
+            f"Verified editable App Store version {existing_ver} (id={existing['id']}, "
+            f"state={state}) for resubmission as {version_string}."
+        )
 
     def ensure_version(self, app_id: str, version_string: str) -> str:
         resp = self.request(
@@ -335,15 +381,39 @@ class ASCClient:
             f"/v1/reviewSubmissions/{submission_id}/items",
             params={"include": "appStoreVersion"},
         )
-        already_attached = any(
-            item.get("relationships", {})
-            .get("appStoreVersion", {})
-            .get("data", {})
-            .get("id")
-            == version_id
-            for item in items_resp.get("data", [])
-        )
-        if not already_attached:
+        matching_item = None
+        for item in items_resp.get("data", []):
+            item_state = item.get("attributes", {}).get("state")
+            rel_version_id = (
+                item.get("relationships", {})
+                .get("appStoreVersion", {})
+                .get("data", {})
+                .get("id")
+            )
+            if rel_version_id == version_id and item_state != "REMOVED":
+                matching_item = item
+                break
+
+        if matching_item is not None:
+            item_id = matching_item["id"]
+            item_state = matching_item.get("attributes", {}).get("state")
+            if item_state == "REJECTED":
+                print(
+                    f"Resolving rejected review submission item {item_id} "
+                    f"in submission {submission_id}..."
+                )
+                self.request(
+                    "PATCH",
+                    f"/v1/reviewSubmissionItems/{item_id}",
+                    body={
+                        "data": {
+                            "type": "reviewSubmissionItems",
+                            "id": item_id,
+                            "attributes": {"resolved": True},
+                        }
+                    },
+                )
+        else:
             self.request(
                 "POST",
                 "/v1/reviewSubmissionItems",
@@ -412,6 +482,7 @@ def main() -> None:
 
     p_pre = sub.add_parser("preflight")
     p_pre.add_argument("--bundle-id", required=True)
+    p_pre.add_argument("--require-editable-version", default="")
 
     p_prep = sub.add_parser("prepare")
     p_prep.add_argument("--app-id", required=True)
@@ -430,6 +501,8 @@ def main() -> None:
 
     if args.command == "preflight":
         app_id = client.resolve_app_id(args.bundle_id)
+        if args.require_editable_version.strip():
+            client.verify_editable_version(app_id, args.require_editable_version.strip())
         started_at = dt.datetime.now(dt.timezone.utc).isoformat()
         write_gh_output({"app_id": app_id, "started_at": started_at})
 
