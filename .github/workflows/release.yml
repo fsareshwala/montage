@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: SemVer component to bump (ignored when custom_version is provided)
+        description: SemVer bump type, or 'resubmit' to re-tag and resubmit the current version (e.g. after App Store rejection)
         type: choice
         required: true
         default: patch
@@ -12,6 +12,7 @@ on:
           - patch
           - minor
           - major
+          - resubmit
       whats_new:
         description: "What's New in This Version (defaults to 'Bug fixes and performance improvements.')"
         type: string
@@ -76,6 +77,7 @@ jobs:
           xcproj_path = Path(os.environ["XCPROJ"])
           targets = [t.strip() for t in os.environ["TARGETS"].split(",") if t.strip()]
           bump = os.environ["BUMP"].strip()
+          is_resubmit = bump == "resubmit"
           tag_prefix = os.environ["TAG_PREFIX"]
           custom_version = os.environ["CUSTOM_VERSION"].strip()
           if custom_version.startswith(tag_prefix):
@@ -106,16 +108,29 @@ jobs:
               sys.exit(f"Mismatched MARKETING_VERSION across targets {targets}: {versions}")
           current_version = versions[0]
 
-          # Parse X.Y or X.Y.Z and compute the next X.Y.Z version.
+          # Parse X.Y or X.Y.Z and compute the target X.Y.Z version.
           cur_m = re.match(r"^(\d+)\.(\d+)(?:\.(\d+))?$", current_version)
           if not cur_m:
               sys.exit(f"Current MARKETING_VERSION '{current_version}' is not X.Y or X.Y.Z")
           major = int(cur_m.group(1))
           minor = int(cur_m.group(2))
           patch = int(cur_m.group(3) or 0)
+          current_semver = f"{major}.{minor}.{patch}"
 
           semver_re = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
-          if custom_version:
+          if is_resubmit:
+              if custom_version:
+                  if not semver_re.match(custom_version):
+                      sys.exit(f"custom_version '{custom_version}' must match X.Y.Z (e.g. 1.0.0)")
+                  if tuple(map(int, custom_version.split("."))) != (major, minor, patch):
+                      sys.exit(
+                          f"Resubmit custom_version ({custom_version}) must match "
+                          f"current version ({current_semver})."
+                      )
+                  new_version = custom_version
+              else:
+                  new_version = current_semver
+          elif custom_version:
               if not semver_re.match(custom_version):
                   sys.exit(f"custom_version '{custom_version}' must match X.Y.Z (e.g. 1.2.0)")
               new_version = custom_version
@@ -128,7 +143,7 @@ jobs:
           else:
               sys.exit(f"Unsupported bump type: {bump}")
 
-          if tuple(map(int, new_version.split("."))) <= (major, minor, patch):
+          if not is_resubmit and tuple(map(int, new_version.split("."))) <= (major, minor, patch):
               sys.exit(
                   f"New version ({new_version}) must be strictly greater than "
                   f"current version ({current_version})."
@@ -140,7 +155,8 @@ jobs:
               capture_output=True,
               text=True,
           )
-          if existing.returncode == 0:
+          tag_exists = existing.returncode == 0
+          if tag_exists and not is_resubmit:
               sys.exit(f"Tag '{tag}' already exists.")
 
           # Update MARKETING_VERSION strictly within the shippable targets (Montage & ShareExtension).
@@ -154,15 +170,23 @@ jobs:
               if count != 1:
                   sys.exit(f"Expected 1 replacement for target '{target}', got {count}")
 
-          if not dry_run:
+          version_changed = updated != text
+          if not dry_run and version_changed:
               xcproj_path.write_text(updated, encoding="utf-8")
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"old_version={current_version}\n")
               out.write(f"new_version={new_version}\n")
               out.write(f"tag={tag}\n")
+              out.write(f"is_resubmit={'true' if is_resubmit else 'false'}\n")
+              out.write(f"version_changed={'true' if version_changed else 'false'}\n")
+              out.write(f"tag_exists={'true' if tag_exists else 'false'}\n")
 
-          print(f"Version bump: {current_version} -> {new_version} (tag: {tag}, dry_run: {dry_run})")
+          action = "Resubmit" if is_resubmit else "Version bump"
+          print(
+              f"{action}: {current_version} -> {new_version} "
+              f"(tag: {tag}, tag_exists: {tag_exists}, version_changed: {version_changed}, dry_run: {dry_run})"
+          )
           PY
 
       - name: Install App Store Connect API dependencies
@@ -176,24 +200,60 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
-        run: python3 .github/scripts/asc_release.py preflight --bundle-id "${APP_BUNDLE_ID}"
+          IS_RESUBMIT: ${{ steps.version.outputs.is_resubmit }}
+          NEW_VERSION: ${{ steps.version.outputs.new_version }}
+        run: |
+          if [ "${IS_RESUBMIT}" = "true" ]; then
+            python3 .github/scripts/asc_release.py preflight \
+              --bundle-id "${APP_BUNDLE_ID}" \
+              --require-editable-version "${NEW_VERSION}"
+          else
+            python3 .github/scripts/asc_release.py preflight \
+              --bundle-id "${APP_BUNDLE_ID}"
+          fi
 
       - name: Commit, tag, and push
         if: ${{ !inputs.dry_run }}
         id: push
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NEW_VERSION: ${{ steps.version.outputs.new_version }}
           TAG: ${{ steps.version.outputs.tag }}
+          IS_RESUBMIT: ${{ steps.version.outputs.is_resubmit }}
+          VERSION_CHANGED: ${{ steps.version.outputs.version_changed }}
+          TAG_EXISTS: ${{ steps.version.outputs.tag_exists }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add montage.xcodeproj/project.xcproj
-          git commit -m "chore(release): ${TAG}"
-          git tag -a "${TAG}" -m "Release ${TAG}"
+          if [ "${VERSION_CHANGED}" = "true" ]; then
+            git add montage.xcodeproj/project.xcproj
+            if [ "${IS_RESUBMIT}" = "true" ]; then
+              git commit -m "chore(release): resubmit ${TAG}"
+            else
+              git commit -m "chore(release): ${TAG}"
+            fi
+            git push origin "HEAD:${DEFAULT_BRANCH}"
+          fi
 
-          git push origin "HEAD:${DEFAULT_BRANCH}"
+          if [ "${IS_RESUBMIT}" = "true" ]; then
+            # Delete any existing GitHub Release before deleting the remote tag so
+            # GitHub doesn't leave an orphaned draft release behind.
+            if gh release view "${TAG}" >/dev/null 2>&1; then
+              gh release delete "${TAG}" --yes
+            fi
+
+            if [ "${TAG_EXISTS}" = "true" ]; then
+              # Delete the remote tag before recreating it so GitHub emits a fresh
+              # tag-creation webhook event for Xcode Cloud.
+              git tag -d "${TAG}"
+              git push origin ":refs/tags/${TAG}"
+              sleep 2
+            fi
+          fi
+
+          git tag -a "${TAG}" -m "Release ${TAG}"
           git push origin "${TAG}"
 
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -247,6 +307,7 @@ jobs:
       - name: Write job summary
         env:
           DRY_RUN: ${{ inputs.dry_run }}
+          IS_RESUBMIT: ${{ steps.version.outputs.is_resubmit }}
           OLD_VERSION: ${{ steps.version.outputs.old_version }}
           NEW_VERSION: ${{ steps.version.outputs.new_version }}
           TAG: ${{ steps.version.outputs.tag }}
@@ -256,7 +317,13 @@ jobs:
         run: |
           {
             if [ "${DRY_RUN}" = "true" ]; then
-              echo "### Dry Run — Release Preview"
+              if [ "${IS_RESUBMIT}" = "true" ]; then
+                echo "### Dry Run — Resubmit Preview"
+              else
+                echo "### Dry Run — Release Preview"
+              fi
+            elif [ "${IS_RESUBMIT}" = "true" ]; then
+              echo "### Resubmitted ${TAG}"
             else
               echo "### Released ${TAG}"
             fi
