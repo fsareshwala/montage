@@ -131,6 +131,23 @@ public final class ListCellBackgroundCompatibility {
       return UIBackgroundConfiguration.listGroupedCell()
     }
   }
+
+  /// Enables constraint-aware automatic cell self-sizing invalidation on iOS 16+.
+  public func enableSelfSizingInvalidation(on collectionView: UICollectionView) {
+    if #available(iOS 16, *) {
+      collectionView.selfSizingInvalidation = .enabledIncludingConstraints
+    }
+  }
+
+  /// Ensures reconfigured self-sizing cells re-measure on iOS 15 where
+  /// `UICollectionView.selfSizingInvalidation` is unavailable.
+  public func invalidateLayoutIfNeededAfterReconfigure(on collectionView: UICollectionView) {
+    if #available(iOS 16, *) {
+      return
+    } else {
+      collectionView.collectionViewLayout.invalidateLayout()
+    }
+  }
 }
 
 // MARK: - Navigation Container Compatibility
