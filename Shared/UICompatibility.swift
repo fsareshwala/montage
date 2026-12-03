@@ -49,14 +49,6 @@ public nonisolated final class SystemSymbolCompatibility: Sendable {
 
   public init() {}
 
-  public var photoAccessRequest: String {
-    if #available(iOS 17, *) {
-      "photo.badge.checkmark"
-    } else {
-      "checkmark.circle"
-    }
-  }
-
   public var photoStack: String {
     if #available(iOS 16, *) {
       "photo.stack"
