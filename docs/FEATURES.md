@@ -17,12 +17,12 @@ agents must keep this file synchronized with code changes.
   action), thumbnail previews, clip durations, live summary pill updates, and a floating bottom
   action bar (**Merge and Save** for 2+ clips, or **Trim and Save** for an eligible single clip).
   Removing a clip deletes its temporary input copy immediately without affecting sibling clips,
-  recalculates orientation mismatch highlights live, and displays a **No Clips Remaining** empty
-  state with a **Close** action if all clips are removed. When 1 clip is selected (or remains after
-  removal) and **Auto-Trim to Fixed Intervals** is enabled with excess footage past the last
-  completed interval, Montage displays a prominent amber **Single Clip Trim** warning banner
-  explaining that extra footage past the configured interval will be trimmed off (showing exact
-  before/after durations when they differ), hides drag handles, updates the section header to
+  recalculates orientation mismatch and heavy-trim highlights live, and displays a **No Clips
+  Remaining** empty state with a **Close** action if all clips are removed. When 1 clip is selected
+  (or remains after removal) and **Auto-Trim to Fixed Intervals** is enabled with excess footage
+  past the last completed interval, Montage displays a prominent amber **Single Clip Trim** warning
+  banner explaining that extra footage past the configured interval will be trimmed off (showing
+  exact before/after durations when they differ), hides drag handles, updates the section header to
   **Selected Clip**, and enables **Trim and Save**. When 1 clip cannot be trimmed (Auto-Trim is
   disabled, the clip is shorter than one interval, or it already matches an interval mark), the
   action button stays disabled with an explanatory notice.
@@ -32,11 +32,12 @@ agents must keep this file synchronized with code changes.
   explicit warning so the destructive tail trim is never a surprise. Standard iOS swipe-left removal
   lets users drop an accidental or mismatched clip directly in the Share Sheet while preserving
   always-visible trailing drag handles without entering edit mode or re-selecting videos in Photos.
-  Settings remain omitted from the Share Sheet to keep the export flow fast and distraction-free.
+  Global settings remain omitted from the Share Sheet to keep the export flow fast and
+  distraction-free.
 - **Key Files:** `ShareExtension/ShareViewController.swift`,
   `ShareExtension/ShareExtensionView.swift`, `ShareExtension/ClipListCollectionView.swift`,
-  `Shared/AppSettings.swift`, `Shared/ClipItem.swift`, `Shared/VideoMergeEngine.swift`,
-  `Shared/UICompatibility.swift`.
+  `ShareExtension/VideoLibraryPickerView.swift`, `Shared/AppSettings.swift`, `Shared/ClipItem.swift`,
+  `Shared/VideoMergeEngine.swift`, `Shared/UICompatibility.swift`.
 
 ### 2. Mixed Orientation Normalization & Share Sheet Mismatch Warning (`VideoMergeEngine`, `ShareExtensionView`)
 
@@ -48,7 +49,8 @@ agents must keep this file synchronized with code changes.
   Orientations** warning banner explains the output orientation and black-bar impact, Clip 1 displays
   its reference orientation, and each mismatched row is highlighted with a subtle amber tint, orange
   thumbnail border, and warning orientation label. Highlights and banner copy update live as clips
-  are reordered or removed, and **Merge and Save** remains enabled.
+  are reordered or removed, stack alongside any Auto-Trim warning banners, and **Merge and Save**
+  remains enabled.
 - **Provenance & Rationale:** Merging portrait and landscape clips together produces letterboxing or
   pillarboxing that looks jarring, even when aspect-normalized. Rather than blocking users from
   merging mixed orientations, surfacing a clear live warning and highlighting the offending clips
@@ -90,13 +92,23 @@ agents must keep this file synchronized with code changes.
   interval) down to the nearest completed interval (`5 seconds` [`0:05`, `0:10`, `0:15`...],
   `15 seconds` [`0:15`, `0:30`, `0:45`, `1:00`...], or `30 seconds` [Default: `0:30`, `1:00`,
   `1:30`...]) with a 0.3s audio fade-out. Videos shorter than one interval are untouched, and single
-  clips display a **Single Clip Trim** warning banner in the Share Sheet before trimming.
+  clips display a **Single Clip Trim** warning banner in the Share Sheet before trimming. On
+  multi-clip merges, `ClipTrimAudit` evaluates per-clip tail trimming (accounting for transition
+  overlaps) and displays a stacked amber **Heavy Auto-Trim** or **Clip Will Be Cut Out** warning
+  banner whenever any clip will lose more than 50% of its duration (including 100% removal),
+  highlights affected clip rows with amber badges (`XX% trimmed` or `Removed by Auto-Trim`), notes
+  the minimum extra footage needed to reach the next interval mark, and provides inline pill buttons
+  to **Add Video** (via out-of-process `PHPickerViewController`) or **Skip Auto-Trim** for that
+  merge only without changing the host app setting. When Auto-Trim is skipped for a merge, a neutral
+  in-place row offers **Enable Auto-Trim** so the user can toggle back and forth freely.
 - **Provenance & Rationale:** Personal workflow preference so saved videos share uniform lengths in
   the library—both when combining multiple clips and when trimming a single slightly-over-length
-  clip. Strictly opt-in (default OFF) with clear helper text and an explicit single-clip Share Sheet
-  warning because trimming tail footage is destructive if unexpected.
+  clip. Strictly opt-in (default OFF) with clear helper text, explicit single-clip warnings, and
+  per-clip heavy-trim/removal safeguards so trailing clips are never silently cut out without giving
+  the user a one-tap way to add filler footage, reorder clips, or skip Auto-Trim for that merge.
 - **Key Files:** `Shared/AppSettings.swift`, `Shared/ClipItem.swift`, `Shared/VideoMergeEngine.swift`,
-  `ShareExtension/ShareExtensionView.swift`, `ShareExtension/ClipListCollectionView.swift`.
+  `ShareExtension/ShareExtensionView.swift`, `ShareExtension/ClipListCollectionView.swift`,
+  `ShareExtension/VideoLibraryPickerView.swift`.
 
 ### 7. Inline About and Other Apps Sections (Host App)
 

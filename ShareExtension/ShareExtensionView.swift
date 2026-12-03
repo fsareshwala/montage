@@ -1,8 +1,10 @@
+import PhotosUI
 import SwiftUI
 import UIKit
 
 /// Focused, distraction-free Share Sheet UI for reordering, removing, merging, and trimming
-/// video clips. Intentionally contains no settings controls — all preferences live in the host app.
+/// video clips. Keeps host-app settings untouched while supporting per-merge Auto-Trim overrides
+/// and adding extra clips when heavy trimming is detected.
 struct ShareExtensionView: View {
   let extensionItems: [NSExtensionItem]
   let onCancel: () -> Void
@@ -11,6 +13,9 @@ struct ShareExtensionView: View {
   @StateObject private var settings = AppSettings()
   @State private var clipState = ShareClipListState()
   @State private var isLoadingClips = true
+  @State private var isAddingClips = false
+  @State private var isShowingVideoPicker = false
+  @State private var isAutoTrimDisabledForMerge = false
   @State private var loadedCount = 0
   @State private var totalToLoad = 0
 
@@ -19,6 +24,7 @@ struct ShareExtensionView: View {
   @State private var selectionFeedbackTrigger = 0
   @State private var completionFeedbackTrigger = 0
   @State private var activeTask: Task<Void, Never>?
+  @State private var addClipsTask: Task<Void, Never>?
 
   private let engine = VideoMergeEngine()
 
@@ -39,7 +45,19 @@ struct ShareExtensionView: View {
   }
 
   private var configuration: MergeConfiguration {
-    settings.makeConfiguration()
+    makeEffectiveConfiguration()
+  }
+
+  private var autoTrimOverrideInterval: TrimInterval? {
+    guard settings.autoTrimEnabled, isAutoTrimDisabledForMerge else {
+      return nil
+    }
+
+    return settings.autoTrimInterval
+  }
+
+  private var remainingClipCapacity: Int {
+    max(0, ShareExtensionLimits.maxClipCount - clipState.clips.count)
   }
 
   private var estimatedOutputDuration: TimeInterval {
@@ -86,11 +104,18 @@ struct ShareExtensionView: View {
     }
     .compatibleSensoryFeedback(.selection, trigger: selectionFeedbackTrigger)
     .compatibleSensoryFeedback(.success, trigger: completionFeedbackTrigger)
+    .sheet(isPresented: $isShowingVideoPicker) {
+      VideoLibraryPickerView(selectionLimit: max(1, remainingClipCapacity)) { results in
+        isShowingVideoPicker = false
+        handlePickedVideos(results)
+      }
+    }
     .task {
       await loadSharedClips()
     }
     .onDisappear {
       activeTask?.cancel()
+      addClipsTask?.cancel()
     }
   }
 
@@ -166,11 +191,16 @@ struct ShareExtensionView: View {
     ClipListCollectionView(
       clipState: clipState,
       configuration: configuration,
+      autoTrimOverrideInterval: autoTrimOverrideInterval,
       errorMessage: displayedErrorMessage,
-      isInteractionDisabled: isMerging || isCompleted,
+      isInteractionDisabled: isMerging || isCompleted || isAddingClips,
+      isAddingClips: isAddingClips,
       isScrollDisabled: isMerging,
+      canAddMoreClips: remainingClipCapacity > 0,
       onReorder: reorderClips,
-      onRemove: removeClip
+      onRemove: removeClip,
+      onAddClips: presentVideoPicker,
+      onToggleAutoTrimForMerge: toggleAutoTrimForMerge
     )
     .ignoresSafeArea()
   }
@@ -215,7 +245,7 @@ struct ShareExtensionView: View {
       .frame(maxWidth: .infinity, minHeight: 50)
     }
     .compatibleButtonStyle(.prominent)
-    .disabled(!clipState.canSave(with: configuration))
+    .disabled(!clipState.canSave(with: configuration) || isAddingClips)
   }
 
   private func mergingProgressContent(phase: MergePhase) -> some View {
@@ -256,6 +286,74 @@ struct ShareExtensionView: View {
 
   // MARK: - Actions
 
+  private func makeEffectiveConfiguration() -> MergeConfiguration {
+    let base = settings.makeConfiguration()
+    let effectiveAutoTrimEnabled: Bool
+    if isAutoTrimDisabledForMerge {
+      effectiveAutoTrimEnabled = false
+    } else {
+      effectiveAutoTrimEnabled = base.autoTrimEnabled
+    }
+
+    return MergeConfiguration(
+      transitionStyle: base.transitionStyle,
+      preserveMetadata: base.preserveMetadata,
+      deleteSourceClipsAfterMerge: base.deleteSourceClipsAfterMerge,
+      autoTrimEnabled: effectiveAutoTrimEnabled,
+      autoTrimInterval: base.autoTrimInterval
+    )
+  }
+
+  private func presentVideoPicker() {
+    guard !isMerging, !isCompleted, !isAddingClips, remainingClipCapacity > 0 else {
+      return
+    }
+
+    isShowingVideoPicker = true
+  }
+
+  private func toggleAutoTrimForMerge() {
+    guard !isMerging, !isCompleted, !isAddingClips else {
+      return
+    }
+
+    isAutoTrimDisabledForMerge.toggle()
+    errorMessage = nil
+    selectionFeedbackTrigger += 1
+  }
+
+  private func handlePickedVideos(_ results: [PHPickerResult]) {
+    guard !results.isEmpty else {
+      return
+    }
+
+    let providers = results.map(\.itemProvider)
+    let assetIdentifiers = results.map(\.assetIdentifier)
+
+    isAddingClips = true
+    errorMessage = nil
+
+    addClipsTask = Task {
+      do {
+        let loaded = try await engine.loadClips(
+          from: providers,
+          assetIdentifiers: assetIdentifiers
+        )
+        if !loaded.isEmpty {
+          clipState.append(loaded)
+          selectionFeedbackTrigger += 1
+        }
+      } catch is CancellationError {
+        isAddingClips = false
+        return
+      } catch {
+        errorMessage = error.localizedDescription
+      }
+
+      isAddingClips = false
+    }
+  }
+
   private func reorderClips(orderedIDs: [UUID]) {
     clipState.reorder(to: orderedIDs)
     errorMessage = nil
@@ -295,12 +393,12 @@ struct ShareExtensionView: View {
   }
 
   private func startMerge() {
-    guard !isMerging, !isCompleted else {
+    guard !isMerging, !isCompleted, !isAddingClips else {
       return
     }
 
     settings.reload()
-    let config = settings.makeConfiguration()
+    let config = makeEffectiveConfiguration()
     guard clipState.canSave(with: config) else {
       return
     }
@@ -348,6 +446,7 @@ struct ShareExtensionView: View {
 
   private func cancelAndDismiss() {
     activeTask?.cancel()
+    addClipsTask?.cancel()
     engine.cleanupTemporaryFiles(for: clipState.allLoadedClips)
     onCancel()
   }
