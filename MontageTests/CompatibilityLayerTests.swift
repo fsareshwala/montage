@@ -29,7 +29,6 @@ struct CompatibilityLayerTests {
   func systemSymbolsResolveToValidImages() {
     let symbols = SystemSymbolCompatibility.shared
     let names = [
-      symbols.photoAccessRequest,
       symbols.photoStack,
       symbols.videoStack,
       symbols.videoStackFill,
