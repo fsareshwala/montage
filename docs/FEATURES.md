@@ -135,17 +135,27 @@ agents must keep this file synchronized with code changes.
 
 ### 8. Automated Release Versioning & App Store Connect Submission
 
-- **Behavior:** `.github/workflows/release.yml` (backed by `.github/scripts/asc_release.py`)
-  provides a one-click `workflow_dispatch` trigger on the repository's default branch (`patch` /
-  `minor` / `major`, optional `whats_new`, optional `custom_version`, and optional `dry_run`).
-  After validating App Store Connect API credentials (`ASC_ISSUER_ID`, `ASC_KEY_ID`,
-  `ASC_PRIVATE_KEY`), it bumps `MARKETING_VERSION` for both `Montage` and `ShareExtension`,
-  commits, tags `ios/vX.Y.Z`, publishes a GitHub Release, creates/updates the matching iOS App Store
-  Connect version and What's New notes, polls until the tag-triggered Xcode Cloud build finishes
-  processing (`VALID`), attaches the build, and submits the version for App Review.
+- **Behavior:** `.github/workflows/release.yml` delegates to the shared composite action
+  `fsareshwala/ios-shared/.github/actions/ios-release@master` to provide a one-click
+  `workflow_dispatch` trigger on the repository's default branch (`patch` / `minor` / `major` /
+  `resubmit`, optional `whats_new`, optional `custom_version`, and optional `dry_run`). After
+  validating App Store Connect API credentials (`ASC_ISSUER_ID`, `ASC_KEY_ID`, `ASC_PRIVATE_KEY`),
+  it updates `MARKETING_VERSION` for both `Montage` and `ShareExtension` in
+  `montage.xcodeproj/project.xcproj`, commits when the version changes, tags `ios/vX.Y.Z`,
+  publishes a GitHub Release, creates/updates the matching iOS App Store Connect version and What's
+  New notes, polls until the tag-triggered Xcode Cloud build finishes processing (`VALID`), attaches
+  the build, and submits the version for App Review. In `resubmit` mode (used when responding to an
+  App Store rejection), preflight verifies an editable/rejected version matching the current version
+  exists in App Store Connect, deletes any existing GitHub Release and remote tag before recreating
+  the annotated tag so Xcode Cloud receives a fresh tag-creation event, resolves any `REJECTED`
+  `reviewSubmissionItem` in an `UNRESOLVED_ISSUES` submission, and resubmits the new build under the
+  same version.
 - **Provenance & Rationale:** Eliminates manual version creation, build attachment, and review
-  submission in App Store Connect while mapping every shipped version to an immutable Git tag and
-  commit, keeping the host app and Share Extension versions synchronized, and letting Xcode Cloud
-  handle build numbering natively.
-- **Key Files:** `.github/workflows/release.yml`, `.github/scripts/asc_release.py`,
-  `montage.xcodeproj/project.xcproj`, `montage.xcodeproj/xcshareddata/xcodecloud/manifest.json`.
+  submission in App Store Connect while keeping one shared release implementation across Montage,
+  Clean Dial, and ForeCash, ensuring the shipped version tag points to what actually shipped,
+  keeping the host app and Share Extension versions synchronized, and letting Xcode Cloud handle
+  build numbering natively.
+- **Key Files:** `.github/workflows/release.yml`,
+  `fsareshwala/ios-shared` (`.github/actions/ios-release/action.yml`,
+  `.github/actions/ios-release/asc_release.py`), `montage.xcodeproj/project.xcproj`,
+  `montage.xcodeproj/xcshareddata/xcodecloud/manifest.json`.
