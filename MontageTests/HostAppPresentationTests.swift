@@ -18,26 +18,22 @@ struct HostAppPresentationTests {
     .restricted,
   ]
 
-  @Test("PhotoAccessPresentation hides banner only when authorized")
+  @Test("PhotoAccessPresentation hides banner when authorized or notDetermined")
   func photoAccessBannerVisibility() {
-    #expect(!PhotoAccessPresentation(status: .authorized).needsFullAccessBanner)
-    #expect(PhotoAccessPresentation(status: .limited).needsFullAccessBanner)
-    #expect(PhotoAccessPresentation(status: .notDetermined).needsFullAccessBanner)
-    #expect(PhotoAccessPresentation(status: .denied).needsFullAccessBanner)
-    #expect(PhotoAccessPresentation(status: .restricted).needsFullAccessBanner)
+    #expect(!PhotoAccessPresentation(status: .authorized).showsStatusBanner)
+    #expect(!PhotoAccessPresentation(status: .notDetermined).showsStatusBanner)
+    #expect(PhotoAccessPresentation(status: .limited).showsStatusBanner)
+    #expect(PhotoAccessPresentation(status: .denied).showsStatusBanner)
+    #expect(PhotoAccessPresentation(status: .restricted).showsStatusBanner)
   }
 
-  @Test("PhotoAccessPresentation uses request symbol only when notDetermined")
-  func photoAccessActionButtonSymbol() {
-    let notDetermined = PhotoAccessPresentation(status: .notDetermined)
-    #expect(notDetermined.actionButtonSymbol == SystemSymbolCompatibility.shared.photoAccessRequest)
-    #expect(UIImage(systemName: notDetermined.actionButtonSymbol) != nil)
-
-    for status in [PHAuthorizationStatus.authorized, .limited, .denied, .restricted] {
-      let presentation = PhotoAccessPresentation(status: status)
-      #expect(presentation.actionButtonSymbol == "gearshape")
-      #expect(UIImage(systemName: presentation.actionButtonSymbol) != nil)
-    }
+  @Test("PhotoAccessPresentation shows Open Settings button only for limited and denied")
+  func photoAccessOpenSettingsButtonVisibility() {
+    #expect(PhotoAccessPresentation(status: .limited).showsOpenSettingsButton)
+    #expect(PhotoAccessPresentation(status: .denied).showsOpenSettingsButton)
+    #expect(!PhotoAccessPresentation(status: .authorized).showsOpenSettingsButton)
+    #expect(!PhotoAccessPresentation(status: .notDetermined).showsOpenSettingsButton)
+    #expect(!PhotoAccessPresentation(status: .restricted).showsOpenSettingsButton)
   }
 
   @Test("PhotoAccessPresentation provides valid badges, colors, and copy for every status")
@@ -48,14 +44,14 @@ struct HostAppPresentationTests {
     #expect(authorized.title == "Full Photo Access Enabled")
 
     let limited = PhotoAccessPresentation(status: .limited)
-    #expect(limited.badgeSymbol == "exclamationmark.triangle")
-    #expect(limited.badgeColor == .orange)
+    #expect(limited.badgeSymbol == "info.circle")
+    #expect(limited.badgeColor == .accentColor)
     #expect(limited.title == "Limited Photo Access")
 
     let notDetermined = PhotoAccessPresentation(status: .notDetermined)
     #expect(notDetermined.badgeSymbol == "photo.on.rectangle.angled")
     #expect(notDetermined.badgeColor == .accentColor)
-    #expect(notDetermined.title == "Photo Access Not Set")
+    #expect(notDetermined.title == "Photo Library Access")
 
     let denied = PhotoAccessPresentation(status: .denied)
     #expect(denied.badgeSymbol == "lock")

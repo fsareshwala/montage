@@ -14,22 +14,25 @@ struct QuickGuideStep: Identifiable, Equatable {
 struct PhotoAccessPresentation {
   let status: PHAuthorizationStatus
 
-  var needsFullAccessBanner: Bool {
+  var showsStatusBanner: Bool {
     switch status {
-    case .notDetermined, .limited, .denied, .restricted:
+    case .limited, .denied, .restricted:
       return true
-    case .authorized:
+    case .authorized, .notDetermined:
       return false
     @unknown default:
-      return true
+      return false
     }
   }
 
-  var actionButtonSymbol: String {
-    if status == .notDetermined {
-      return SystemSymbolCompatibility.shared.photoAccessRequest
-    } else {
-      return "gearshape"
+  var showsOpenSettingsButton: Bool {
+    switch status {
+    case .limited, .denied:
+      return true
+    case .authorized, .notDetermined, .restricted:
+      return false
+    @unknown default:
+      return false
     }
   }
 
@@ -38,7 +41,7 @@ struct PhotoAccessPresentation {
     case .authorized:
       "checkmark.circle"
     case .limited:
-      "exclamationmark.triangle"
+      "info.circle"
     case .notDetermined:
       "photo.on.rectangle.angled"
     case .denied, .restricted:
@@ -53,7 +56,7 @@ struct PhotoAccessPresentation {
     case .authorized:
       .green
     case .limited:
-      .orange
+      .accentColor
     case .notDetermined:
       .accentColor
     case .denied, .restricted:
@@ -70,13 +73,13 @@ struct PhotoAccessPresentation {
     case .limited:
       "Limited Photo Access"
     case .notDetermined:
-      "Photo Access Not Set"
+      "Photo Library Access"
     case .denied:
       "Photo Access Denied"
     case .restricted:
       "Photo Access Restricted"
     @unknown default:
-      "Photo Access Required"
+      "Photo Library Access"
     }
   }
 
@@ -85,15 +88,15 @@ struct PhotoAccessPresentation {
     case .authorized:
       "Ready to save montages with original dates, locations, and optional cleanup."
     case .limited:
-      "Upgrade to Full Access to preserve dates, locations, and clean up source clips."
+      "Montage can save merged videos. You can change access in Settings if you also want to preserve original dates, locations, and clean up source clips."
     case .notDetermined:
-      "Grant access so Montage can save merged videos back to your library."
+      "Montage requests Photo Library access to save merged videos back to your library."
     case .denied:
-      "Open iOS Settings to grant Montage access to your Photo Library."
+      "Photo Library access is turned off. Open Settings to allow Montage to save merged videos."
     case .restricted:
       "Photo Library access is restricted on this device."
     @unknown default:
-      "Grant Photo Library access to use Montage."
+      "Montage uses Photo Library access to save merged videos."
     }
   }
 }
@@ -106,9 +109,7 @@ enum HostAppContent {
     "Montage is a video joiner. It is built for one job: joining video clips. There are no filters, audio overlays, or other editing clutter."
 
   static let statusSectionTitle = "Status"
-  static let fullAccessButtonTitle = "Enable Full Photo Access"
-  static let fullAccessExplanation =
-    "Full Photo Library access lets Montage copy the original date and GPS location onto your montage and optionally clean up individual source clips."
+  static let openSettingsButtonTitle = "Open Settings"
 
   static let howItWorksSectionTitle = "How It Works"
 
@@ -170,8 +171,7 @@ enum HostAppContent {
       navigationTitle,
       introText,
       statusSectionTitle,
-      fullAccessButtonTitle,
-      fullAccessExplanation,
+      openSettingsButtonTitle,
       howItWorksSectionTitle,
       transitionsSectionTitle,
       transitionStyleTitle,
@@ -208,7 +208,6 @@ enum HostAppContent {
 struct ContentView: View {
   @StateObject private var settings = AppSettings()
   @State private var photoAuthStatus: PHAuthorizationStatus = Self.initialPhotoAuthStatus()
-  @State private var isRequestingAccess = false
 
   @Environment(\.scenePhase) private var scenePhase
   @Environment(\.openURL) private var openURL
@@ -229,7 +228,7 @@ struct ContentView: View {
     CompatibleNavigationContainer {
       Form {
         introSection
-        if photoAccessPresentation.needsFullAccessBanner {
+        if photoAccessPresentation.showsStatusBanner {
           photoAccessSection
         }
 
@@ -279,7 +278,9 @@ struct ContentView: View {
   private var photoAccessSection: some View {
     Section(HostAppContent.statusSectionTitle) {
       photoAccessStatusRow
-      fullAccessBannerButton
+      if photoAccessPresentation.showsOpenSettingsButton {
+        openSettingsButton
+      }
     }
   }
 
@@ -304,32 +305,19 @@ struct ContentView: View {
     .padding(.vertical, 4)
   }
 
-  private var fullAccessBannerButton: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      Button {
-        handlePhotoAccessAction()
-      } label: {
-        HStack(spacing: 8) {
-          if isRequestingAccess {
-            ProgressView()
-              .tint(.white)
-          } else {
-            Image(systemName: photoAccessPresentation.actionButtonSymbol)
-          }
+  private var openSettingsButton: some View {
+    Button {
+      openAppSettings()
+    } label: {
+      HStack(spacing: 8) {
+        Image(systemName: "gearshape")
 
-          Text(HostAppContent.fullAccessButtonTitle)
-            .font(.headline)
-        }
-        .frame(maxWidth: .infinity, minHeight: 44)
+        Text(HostAppContent.openSettingsButtonTitle)
+          .font(.headline)
       }
-      .compatibleButtonStyle(.prominent)
-      .disabled(isRequestingAccess)
-
-      Text(HostAppContent.fullAccessExplanation)
-        .font(.footnote)
-        .foregroundStyle(.secondary)
-        .fixedSize(horizontal: false, vertical: true)
+      .frame(maxWidth: .infinity, minHeight: 44)
     }
+    .compatibleButtonStyle(.prominent)
     .padding(.vertical, 4)
   }
 
@@ -477,15 +465,8 @@ struct ContentView: View {
     photoAuthStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
   }
 
-  private func handlePhotoAccessAction() {
-    if photoAuthStatus == .notDetermined {
-      isRequestingAccess = true
-      Task {
-        let updated = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
-        photoAuthStatus = updated
-        isRequestingAccess = false
-      }
-    } else if let settingsURL = URL(string: UIApplication.openSettingsURLString) {
+  private func openAppSettings() {
+    if let settingsURL = URL(string: UIApplication.openSettingsURLString) {
       openURL(settingsURL)
     }
   }

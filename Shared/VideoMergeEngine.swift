@@ -85,7 +85,7 @@ public nonisolated enum VideoMergeError: LocalizedError, Sendable {
     case .insufficientClips:
       "Select at least 2 videos to merge, or enable Auto-Trim to Fixed Intervals to trim a single clip."
     case .photoLibraryAccessDenied:
-      "Photo Library access is needed to save your video. Enable access in the Montage app or Settings."
+      "Photo Library access is needed to save your video. You can update access in Settings."
     case .unreadableVideo:
       "One of the selected videos could not be loaded."
     case .compositionFailed(let reason):
