@@ -15,12 +15,14 @@ Sheet—without opening a timeline editor like iMovie.
   (`com.sareshwala.faraaz.montage.share`)
 - **App Group Container ID:** `group.com.sareshwala.faraaz.montage` (must be enabled in
   **Signing & Capabilities** for both targets)
-- **CI/CD:** `.github/workflows/release.yml` + `.github/scripts/asc_release.py` provide a manual
-  `workflow_dispatch` release button that bumps `MARKETING_VERSION` for both `Montage` and
-  `ShareExtension` in `montage.xcodeproj/project.xcproj`, commits, tags `ios/vX.Y.Z`, publishes a
-  GitHub Release, creates the matching App Store Connect version, waits for the Xcode Cloud build
-  to finish processing, attaches it, and submits for App Review (requires `ASC_ISSUER_ID`,
-  `ASC_KEY_ID`, and `ASC_PRIVATE_KEY` GitHub Secrets).
+- **CI/CD:** `.github/workflows/release.yml` delegates to the shared composite action
+  `fsareshwala/ios-shared/.github/actions/ios-release@master` to provide a manual
+  `workflow_dispatch` release button (`patch` / `minor` / `major` / `resubmit`) that updates
+  `MARKETING_VERSION` for both `Montage` and `ShareExtension` in `montage.xcodeproj/project.xcproj`,
+  commits, creates (or moves on `resubmit`) tag `ios/vX.Y.Z`, publishes a GitHub Release,
+  creates/updates the matching App Store Connect version, waits for the Xcode Cloud build to finish
+  processing, attaches it, and submits (or resolves and resubmits) for App Review (requires
+  `ASC_ISSUER_ID`, `ASC_KEY_ID`, and `ASC_PRIVATE_KEY` GitHub Secrets).
 
 ## 3. Core Architectural Invariants
 
