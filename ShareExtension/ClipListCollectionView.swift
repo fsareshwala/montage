@@ -7,22 +7,32 @@ import UIKit
 struct ClipListCollectionView: UIViewControllerRepresentable {
   let clipState: ShareClipListState
   let configuration: MergeConfiguration
+  let autoTrimOverrideInterval: TrimInterval?
   let errorMessage: String?
   let isInteractionDisabled: Bool
+  let isAddingClips: Bool
   let isScrollDisabled: Bool
+  let canAddMoreClips: Bool
   let onReorder: ([UUID]) -> Void
   let onRemove: (UUID) -> Void
+  let onAddClips: () -> Void
+  let onToggleAutoTrimForMerge: () -> Void
 
   func makeUIViewController(context: Context) -> ClipListCollectionViewController {
     let controller = ClipListCollectionViewController()
     controller.applyState(
       clipState: clipState,
       configuration: configuration,
+      autoTrimOverrideInterval: autoTrimOverrideInterval,
       errorMessage: errorMessage,
       isInteractionDisabled: isInteractionDisabled,
+      isAddingClips: isAddingClips,
       isScrollDisabled: isScrollDisabled,
+      canAddMoreClips: canAddMoreClips,
       onReorder: onReorder,
-      onRemove: onRemove
+      onRemove: onRemove,
+      onAddClips: onAddClips,
+      onToggleAutoTrimForMerge: onToggleAutoTrimForMerge
     )
     return controller
   }
@@ -34,11 +44,16 @@ struct ClipListCollectionView: UIViewControllerRepresentable {
     uiViewController.applyState(
       clipState: clipState,
       configuration: configuration,
+      autoTrimOverrideInterval: autoTrimOverrideInterval,
       errorMessage: errorMessage,
       isInteractionDisabled: isInteractionDisabled,
+      isAddingClips: isAddingClips,
       isScrollDisabled: isScrollDisabled,
+      canAddMoreClips: canAddMoreClips,
       onReorder: onReorder,
-      onRemove: onRemove
+      onRemove: onRemove,
+      onAddClips: onAddClips,
+      onToggleAutoTrimForMerge: onToggleAutoTrimForMerge
     )
   }
 }
@@ -54,17 +69,22 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
 
   private enum RowID: Hashable, Sendable {
     case error
-    case warning
+    case warning(ShareSheetWarningBanner.Kind)
+    case autoTrimOverride
     case clip(UUID)
   }
 
   private struct SnapshotState: Equatable {
     var clips: [ClipItem] = []
     var errorMessage: String?
-    var warningBanner: ShareSheetWarningBanner?
+    var warningBanners: [ShareSheetWarningBanner] = []
+    var autoTrimOverrideInterval: TrimInterval?
     var orientationAudit: ClipOrientationAudit?
+    var trimAudit: ClipTrimAudit?
     var sectionHeaderTitle = "Drag to Reorder"
     var isInteractionDisabled = false
+    var isAddingClips = false
+    var canAddMoreClips = true
   }
 
   private var collectionView: UICollectionView!
@@ -75,6 +95,8 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
   private var snapshotState = SnapshotState()
   private var onReorder: (([UUID]) -> Void)?
   private var onRemove: ((UUID) -> Void)?
+  private var onAddClips: (() -> Void)?
+  private var onToggleAutoTrimForMerge: (() -> Void)?
   private var hasAppliedInitialSnapshot = false
 
   override func viewDidLoad() {
@@ -106,11 +128,16 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
   func applyState(
     clipState: ShareClipListState,
     configuration: MergeConfiguration,
+    autoTrimOverrideInterval: TrimInterval?,
     errorMessage: String?,
     isInteractionDisabled: Bool,
+    isAddingClips: Bool,
     isScrollDisabled: Bool,
+    canAddMoreClips: Bool,
     onReorder: @escaping ([UUID]) -> Void,
-    onRemove: @escaping (UUID) -> Void
+    onRemove: @escaping (UUID) -> Void,
+    onAddClips: @escaping () -> Void,
+    onToggleAutoTrimForMerge: @escaping () -> Void
   ) {
     let previousState = snapshotState
     self.clipState = clipState
@@ -118,11 +145,16 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     self.snapshotState = makeSnapshotState(
       from: clipState,
       configuration: configuration,
+      autoTrimOverrideInterval: autoTrimOverrideInterval,
       errorMessage: errorMessage,
-      isInteractionDisabled: isInteractionDisabled
+      isInteractionDisabled: isInteractionDisabled,
+      isAddingClips: isAddingClips,
+      canAddMoreClips: canAddMoreClips
     )
     self.onReorder = onReorder
     self.onRemove = onRemove
+    self.onAddClips = onAddClips
+    self.onToggleAutoTrimForMerge = onToggleAutoTrimForMerge
 
     guard isViewLoaded else {
       return
@@ -139,16 +171,23 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
   private func makeSnapshotState(
     from clipState: ShareClipListState,
     configuration: MergeConfiguration,
+    autoTrimOverrideInterval: TrimInterval?,
     errorMessage: String?,
-    isInteractionDisabled: Bool
+    isInteractionDisabled: Bool,
+    isAddingClips: Bool,
+    canAddMoreClips: Bool
   ) -> SnapshotState {
     SnapshotState(
       clips: clipState.clips,
       errorMessage: errorMessage,
-      warningBanner: clipState.warningBanner(for: configuration),
+      warningBanners: clipState.warningBanners(for: configuration),
+      autoTrimOverrideInterval: autoTrimOverrideInterval,
       orientationAudit: clipState.orientationAudit,
+      trimAudit: clipState.trimAudit(for: configuration),
       sectionHeaderTitle: clipState.sectionHeaderTitle,
-      isInteractionDisabled: isInteractionDisabled
+      isInteractionDisabled: isInteractionDisabled,
+      isAddingClips: isAddingClips,
+      canAddMoreClips: canAddMoreClips
     )
   }
 
@@ -231,8 +270,11 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     snapshotState = makeSnapshotState(
       from: clipState,
       configuration: configuration,
+      autoTrimOverrideInterval: snapshotState.autoTrimOverrideInterval,
       errorMessage: clipState.noticeMessage(for: configuration),
-      isInteractionDisabled: snapshotState.isInteractionDisabled
+      isInteractionDisabled: snapshotState.isInteractionDisabled,
+      isAddingClips: snapshotState.isAddingClips,
+      canAddMoreClips: clipState.clips.count < ShareExtensionLimits.maxClipCount
     )
 
     applySnapshot(animatingDifferences: true)
@@ -249,7 +291,13 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
         return
       }
 
-      cell.contentConfiguration = BannerContentConfiguration(title: nil, message: message)
+      cell.contentConfiguration = BannerContentConfiguration(
+        symbolName: "exclamationmark.triangle.fill",
+        iconColor: .systemOrange,
+        title: nil,
+        message: message,
+        actions: []
+      )
       cell.backgroundConfiguration = ListCellBackgroundCompatibility.shared.groupedCellBackground(
         for: cell
       )
@@ -257,19 +305,99 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       cell.contentView.accessibilityCustomActions = nil
     }
 
-    let warningRegistration = UICollectionView.CellRegistration<UICollectionViewListCell, Void> {
-      [weak self] cell, _, _ in
-      guard let self, let warning = self.snapshotState.warningBanner else {
+    let warningRegistration = UICollectionView.CellRegistration<
+      UICollectionViewListCell, ShareSheetWarningBanner.Kind
+    > {
+      [weak self] cell, _, kind in
+      guard
+        let self,
+        let warning = self.snapshotState.warningBanners.first(where: { $0.kind == kind })
+      else {
         return
       }
 
+      let actions: [BannerAction]
+      if warning.kind == .heavyTrim {
+        let controlsEnabled = !self.snapshotState.isInteractionDisabled
+          && !self.snapshotState.isAddingClips
+        var heavyTrimActions: [BannerAction] = []
+        if self.snapshotState.canAddMoreClips {
+          heavyTrimActions.append(
+            BannerAction(
+              title: "Add Video",
+              systemImage: "plus",
+              isProminent: true,
+              showsActivityIndicator: self.snapshotState.isAddingClips,
+              isEnabled: controlsEnabled
+            ) { [weak self] in
+              self?.onAddClips?()
+            }
+          )
+        }
+
+        heavyTrimActions.append(
+          BannerAction(
+            title: "Skip Auto-Trim",
+            systemImage: "scissors",
+            isProminent: false,
+            showsActivityIndicator: false,
+            isEnabled: controlsEnabled
+          ) { [weak self] in
+            self?.onToggleAutoTrimForMerge?()
+          }
+        )
+        actions = heavyTrimActions
+      } else {
+        actions = []
+      }
+
       cell.contentConfiguration = BannerContentConfiguration(
+        symbolName: "exclamationmark.triangle.fill",
+        iconColor: .systemOrange,
         title: warning.title,
-        message: warning.message
+        message: warning.message,
+        actions: actions
       )
       var background = ListCellBackgroundCompatibility.shared.groupedCellBackground(for: cell)
       background.backgroundColor = ClipListStyle.warningTintColor
       cell.backgroundConfiguration = background
+      cell.accessories = []
+      cell.contentView.accessibilityCustomActions = nil
+    }
+
+    let autoTrimOverrideRegistration = UICollectionView.CellRegistration<
+      UICollectionViewListCell, Void
+    > {
+      [weak self] cell, _, _ in
+      guard let self, let interval = self.snapshotState.autoTrimOverrideInterval else {
+        return
+      }
+
+      let controlsEnabled = !self.snapshotState.isInteractionDisabled
+        && !self.snapshotState.isAddingClips
+      let actions = [
+        BannerAction(
+          title: "Enable Auto-Trim",
+          systemImage: "scissors",
+          isProminent: true,
+          showsActivityIndicator: false,
+          isEnabled: controlsEnabled
+        ) { [weak self] in
+          self?.onToggleAutoTrimForMerge?()
+        },
+      ]
+
+      cell.contentConfiguration = BannerContentConfiguration(
+        symbolName: "scissors",
+        iconColor: .secondaryLabel,
+        title: "Auto-Trim Off for This Merge",
+        message:
+          "Your \(interval.displayName) Auto-Trim setting is still enabled in the Montage app.",
+        actions: actions
+      )
+      cell.backgroundConfiguration = ListCellBackgroundCompatibility.shared.groupedCellBackground(
+        for: cell
+      )
       cell.accessories = []
       cell.contentView.accessibilityCustomActions = nil
     }
@@ -288,16 +416,18 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       let isMismatched = self.isClipOrientationMismatched(clip)
       let hasMismatches = self.snapshotState.orientationAudit?.hasMismatches ?? false
       let showsReferenceOrientation = index == 0 && hasMismatches
+      let trimImpact = self.snapshotState.trimAudit?.impact(for: clip)
 
       cell.contentConfiguration = ClipRowContentConfiguration(
         orderIndex: index + 1,
         clip: clip,
         isOrientationMismatched: isMismatched,
-        showsReferenceOrientation: showsReferenceOrientation
+        showsReferenceOrientation: showsReferenceOrientation,
+        trimImpact: trimImpact
       )
 
       var background = ListCellBackgroundCompatibility.shared.groupedCellBackground(for: cell)
-      if isMismatched {
+      if isMismatched || trimImpact != nil {
         background.backgroundColor = ClipListStyle.warningTintColor
       }
 
@@ -341,9 +471,15 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
           for: indexPath,
           item: ()
         )
-      case .warning:
+      case .warning(let kind):
         return collectionView.dequeueConfiguredReusableCell(
           using: warningRegistration,
+          for: indexPath,
+          item: kind
+        )
+      case .autoTrimOverride:
+        return collectionView.dequeueConfiguredReusableCell(
+          using: autoTrimOverrideRegistration,
           for: indexPath,
           item: ()
         )
@@ -421,8 +557,11 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       self.snapshotState = self.makeSnapshotState(
         from: self.clipState,
         configuration: self.configuration,
+        autoTrimOverrideInterval: self.snapshotState.autoTrimOverrideInterval,
         errorMessage: self.clipState.noticeMessage(for: self.configuration),
-        isInteractionDisabled: self.snapshotState.isInteractionDisabled
+        isInteractionDisabled: self.snapshotState.isInteractionDisabled,
+        isAddingClips: self.snapshotState.isAddingClips,
+        canAddMoreClips: self.clipState.clips.count < ShareExtensionLimits.maxClipCount
       )
 
       // UIKit invokes `didReorder` while still inside its diffable data source apply queue.
@@ -453,9 +592,14 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       snapshot.appendItems([.error], toSection: .error)
     }
 
-    if snapshotState.warningBanner != nil {
+    var warningRows: [RowID] = snapshotState.warningBanners.map { RowID.warning($0.kind) }
+    if snapshotState.autoTrimOverrideInterval != nil {
+      warningRows.append(.autoTrimOverride)
+    }
+
+    if !warningRows.isEmpty {
       snapshot.appendSections([.warning])
-      snapshot.appendItems([.warning], toSection: .warning)
+      snapshot.appendItems(warningRows, toSection: .warning)
     }
 
     if !snapshotState.clips.isEmpty {
@@ -541,7 +685,11 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
   }
 }
 
-// MARK: - Shared Styling Helpers
+// MARK: - Shared Constants and Styling Helpers
+
+enum ShareExtensionLimits {
+  static let maxClipCount = 30
+}
 
 private enum ClipListStyle {
   static let warningTintColor = UIColor.systemOrange.withAlphaComponent(0.10)
@@ -582,12 +730,22 @@ private struct ClipRowContentConfiguration: UIContentConfiguration, Equatable {
   let clip: ClipItem
   let isOrientationMismatched: Bool
   let showsReferenceOrientation: Bool
+  let trimImpact: ClipTrimImpact?
+
+  var hasWarningHighlight: Bool {
+    if isOrientationMismatched || trimImpact != nil {
+      return true
+    } else {
+      return false
+    }
+  }
 
   static func == (lhs: ClipRowContentConfiguration, rhs: ClipRowContentConfiguration) -> Bool {
     return lhs.orderIndex == rhs.orderIndex
       && lhs.clip == rhs.clip
       && lhs.isOrientationMismatched == rhs.isOrientationMismatched
       && lhs.showsReferenceOrientation == rhs.showsReferenceOrientation
+      && lhs.trimImpact == rhs.trimImpact
   }
 
   func makeContentView() -> UIView & UIContentView {
@@ -618,6 +776,9 @@ private final class ClipRowContentView: UIView, UIContentView {
   private let orientationStack = UIStackView()
   private let orientationIconView = UIImageView()
   private let orientationLabel = UILabel()
+  private let trimStack = UIStackView()
+  private let trimIconView = UIImageView()
+  private let trimLabel = UILabel()
 
   init(configuration: ClipRowContentConfiguration) {
     self.configuration = configuration
@@ -684,10 +845,22 @@ private final class ClipRowContentView: UIView, UIContentView {
     orientationStack.addArrangedSubview(orientationIconView)
     orientationStack.addArrangedSubview(orientationLabel)
 
+    trimIconView.contentMode = .scaleAspectFit
+    trimIconView.setContentHuggingPriority(.required, for: .horizontal)
+
+    trimLabel.adjustsFontForContentSizeCategory = true
+
+    trimStack.axis = .horizontal
+    trimStack.alignment = .center
+    trimStack.spacing = 4
+    trimStack.addArrangedSubview(trimIconView)
+    trimStack.addArrangedSubview(trimLabel)
+
     let textStack = UIStackView(arrangedSubviews: [
       durationLabel,
       captureTimeLabel,
       orientationStack,
+      trimStack,
     ])
     textStack.axis = .vertical
     textStack.alignment = .leading
@@ -743,7 +916,7 @@ private final class ClipRowContentView: UIView, UIContentView {
       placeholderIconView.isHidden = false
     }
 
-    if config.isOrientationMismatched {
+    if config.hasWarningHighlight {
       thumbnailContainer.layer.borderWidth = 1.5
     } else {
       thumbnailContainer.layer.borderWidth = 0.5
@@ -785,12 +958,26 @@ private final class ClipRowContentView: UIView, UIContentView {
       orientationStack.isHidden = true
     }
 
+    if let trimImpact = config.trimImpact {
+      trimIconView.image = UIImage(
+        systemName: "scissors",
+        withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption2)
+      )
+      trimIconView.tintColor = .systemOrange
+      trimLabel.text = trimImpact.rowBadgeText
+      trimLabel.font = .preferredFont(forTextStyle: .caption1, weight: .semibold)
+      trimLabel.textColor = .systemOrange
+      trimStack.isHidden = false
+    } else {
+      trimStack.isHidden = true
+    }
+
     accessibilityLabel = Self.makeAccessibilityLabel(for: config)
   }
 
   private func updateThumbnailBorderColor() {
     let resolvedColor: UIColor
-    if currentConfig.isOrientationMismatched {
+    if currentConfig.hasWarningHighlight {
       resolvedColor = UIColor.systemOrange.withAlphaComponent(0.85)
     } else {
       resolvedColor = UIColor.separator.withAlphaComponent(0.35)
@@ -815,15 +1002,31 @@ private final class ClipRowContentView: UIView, UIContentView {
       parts.append("\(orientation.displayName), sets output orientation")
     }
 
+    if let trimImpact = config.trimImpact {
+      parts.append(trimImpact.rowBadgeText)
+    }
+
     return parts.joined(separator: ", ")
   }
 }
 
 // MARK: - Banner Content Configuration
 
-private struct BannerContentConfiguration: UIContentConfiguration, Equatable {
+private struct BannerAction {
+  let title: String
+  let systemImage: String
+  let isProminent: Bool
+  let showsActivityIndicator: Bool
+  let isEnabled: Bool
+  let handler: () -> Void
+}
+
+private struct BannerContentConfiguration: UIContentConfiguration {
+  let symbolName: String
+  let iconColor: UIColor
   let title: String?
   let message: String
+  let actions: [BannerAction]
 
   func makeContentView() -> UIView & UIContentView {
     BannerContentView(configuration: self)
@@ -846,6 +1049,7 @@ private final class BannerContentView: UIView, UIContentView {
   private let iconView = UIImageView()
   private let titleLabel = UILabel()
   private let messageLabel = UILabel()
+  private let actionsStack = UIStackView()
   private let mainStack = UIStackView()
 
   init(configuration: BannerContentConfiguration) {
@@ -860,6 +1064,17 @@ private final class BannerContentView: UIView, UIContentView {
     fatalError("init(coder:) has not been implemented")
   }
 
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    if traitCollection.preferredContentSizeCategory.isAccessibilityCategory {
+      actionsStack.axis = .vertical
+      actionsStack.alignment = .leading
+    } else {
+      actionsStack.axis = .horizontal
+      actionsStack.alignment = .center
+    }
+  }
+
   private func setupViews() {
     directionalLayoutMargins = NSDirectionalEdgeInsets(
       top: 12,
@@ -868,7 +1083,6 @@ private final class BannerContentView: UIView, UIContentView {
       trailing: 16
     )
 
-    iconView.tintColor = .systemOrange
     iconView.contentMode = .scaleAspectFit
     iconView.setContentHuggingPriority(.required, for: .horizontal)
     iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -882,10 +1096,15 @@ private final class BannerContentView: UIView, UIContentView {
     messageLabel.adjustsFontForContentSizeCategory = true
     messageLabel.numberOfLines = 0
 
-    let textStack = UIStackView(arrangedSubviews: [titleLabel, messageLabel])
+    actionsStack.axis = .horizontal
+    actionsStack.alignment = .center
+    actionsStack.spacing = 8
+
+    let textStack = UIStackView(arrangedSubviews: [titleLabel, messageLabel, actionsStack])
     textStack.axis = .vertical
     textStack.alignment = .leading
     textStack.spacing = 3
+    textStack.setCustomSpacing(10, after: messageLabel)
 
     mainStack.translatesAutoresizingMaskIntoConstraints = false
     mainStack.axis = .horizontal
@@ -905,33 +1124,93 @@ private final class BannerContentView: UIView, UIContentView {
       mainStack.leadingAnchor.constraint(equalTo: layoutMarginsGuide.leadingAnchor),
       mainStack.trailingAnchor.constraint(equalTo: layoutMarginsGuide.trailingAnchor),
     ])
-
-    isAccessibilityElement = true
   }
 
   private func apply(_ config: BannerContentConfiguration) {
+    iconView.tintColor = config.iconColor
     messageLabel.text = config.message
 
     if let title = config.title {
       iconView.image = UIImage(
-        systemName: "exclamationmark.triangle.fill",
+        systemName: config.symbolName,
         withConfiguration: UIImage.SymbolConfiguration(textStyle: .callout)
       )
       titleLabel.text = title
       titleLabel.isHidden = false
       messageLabel.textColor = .secondaryLabel
       mainStack.alignment = .top
-      accessibilityLabel = "\(title). \(config.message)"
     } else {
       iconView.image = UIImage(
-        systemName: "exclamationmark.triangle.fill",
+        systemName: config.symbolName,
         withConfiguration: UIImage.SymbolConfiguration(textStyle: .body)
       )
       titleLabel.text = nil
       titleLabel.isHidden = true
       messageLabel.textColor = .label
       mainStack.alignment = .center
-      accessibilityLabel = config.message
     }
+
+    for arrangedView in actionsStack.arrangedSubviews {
+      actionsStack.removeArrangedSubview(arrangedView)
+      arrangedView.removeFromSuperview()
+    }
+
+    if config.actions.isEmpty {
+      actionsStack.isHidden = true
+      isAccessibilityElement = true
+      if let title = config.title {
+        accessibilityLabel = "\(title). \(config.message)"
+      } else {
+        accessibilityLabel = config.message
+      }
+    } else {
+      actionsStack.isHidden = false
+      isAccessibilityElement = false
+      accessibilityLabel = nil
+
+      for action in config.actions {
+        actionsStack.addArrangedSubview(makePillButton(for: action))
+      }
+    }
+  }
+
+  private func makePillButton(for action: BannerAction) -> UIButton {
+    var buttonConfig: UIButton.Configuration
+    if action.isProminent {
+      buttonConfig = .tinted()
+    } else {
+      buttonConfig = .gray()
+    }
+
+    buttonConfig.cornerStyle = .capsule
+    buttonConfig.buttonSize = .small
+    buttonConfig.imagePadding = 5
+    buttonConfig.contentInsets = NSDirectionalEdgeInsets(
+      top: 6,
+      leading: 10,
+      bottom: 6,
+      trailing: 10
+    )
+    buttonConfig.showsActivityIndicator = action.showsActivityIndicator
+
+    var titleAttributes = AttributeContainer()
+    titleAttributes.font = UIFont.preferredFont(forTextStyle: .footnote, weight: .semibold)
+    buttonConfig.attributedTitle = AttributedString(action.title, attributes: titleAttributes)
+
+    if !action.showsActivityIndicator {
+      buttonConfig.image = UIImage(
+        systemName: action.systemImage,
+        withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption1)
+      )
+    }
+
+    let button = UIButton(
+      configuration: buttonConfig,
+      primaryAction: UIAction { _ in
+        action.handler()
+      }
+    )
+    button.isEnabled = action.isEnabled
+    return button
   }
 }

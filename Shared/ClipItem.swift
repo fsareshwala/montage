@@ -102,12 +102,210 @@ public nonisolated struct ClipOrientationAudit: Sendable, Equatable {
   }
 }
 
+/// Describes how much of an individual clip will be cut by Auto-Trim in a merged timeline.
+public nonisolated struct ClipTrimImpact: Sendable, Equatable {
+  public let clipID: UUID
+  public let clipPosition: Int
+  public let originalDuration: TimeInterval
+  public let trimmedDuration: TimeInterval
+  public let trimmedFraction: Double
+  public let isCompletelyRemoved: Bool
+
+  /// Compact status label shown on affected clip rows in the Share Sheet.
+  public var rowBadgeText: String {
+    if isCompletelyRemoved {
+      return "Removed by Auto-Trim"
+    } else {
+      let percent = Int((trimmedFraction * 100).rounded())
+      return "\(percent)% trimmed"
+    }
+  }
+}
+
+/// Evaluates per-clip tail trimming caused by Auto-Trim across a multi-clip timeline,
+/// warning when any clip loses more than 50% of its duration (including 100% removal).
+public nonisolated struct ClipTrimAudit: Sendable, Equatable {
+  /// Fraction threshold above which a clip's tail trim triggers a warning.
+  public static let heavyTrimThreshold: Double = 0.5
+
+  public let fullDuration: TimeInterval
+  public let targetDuration: TimeInterval
+  public let nextIntervalDuration: TimeInterval
+  public let additionalDurationNeeded: TimeInterval
+  public let interval: TrimInterval
+  public let heavilyTrimmedClips: [ClipTrimImpact]
+
+  public var hasHeavyTrim: Bool {
+    if heavilyTrimmedClips.isEmpty {
+      return false
+    } else {
+      return true
+    }
+  }
+
+  public var completelyRemovedCount: Int {
+    heavilyTrimmedClips.filter(\.isCompletelyRemoved).count
+  }
+
+  public func impact(for clip: ClipItem) -> ClipTrimImpact? {
+    heavilyTrimmedClips.first(where: { $0.clipID == clip.id })
+  }
+
+  public var warningTitle: String {
+    if completelyRemovedCount == 1 {
+      return "Clip Will Be Cut Out"
+    } else if completelyRemovedCount > 1 {
+      return "Clips Will Be Cut Out"
+    } else {
+      return "Heavy Auto-Trim"
+    }
+  }
+
+  public var warningMessage: String {
+    let formattedFull = DurationFormatter.format(fullDuration)
+    let formattedTarget = DurationFormatter.format(targetDuration)
+    let formattedNeeded = DurationFormatter.format(max(1, ceil(additionalDurationNeeded)))
+    let formattedNext = DurationFormatter.format(nextIntervalDuration)
+
+    let leadIn: String
+    if heavilyTrimmedClips.count == 1, let impact = heavilyTrimmedClips.first {
+      if impact.isCompletelyRemoved {
+        leadIn =
+          "Auto-Trim (\(interval.displayName)) will cut out Clip \(impact.clipPosition) completely"
+      } else {
+        let percent = Int((impact.trimmedFraction * 100).rounded())
+        leadIn =
+          "Auto-Trim (\(interval.displayName)) will trim \(percent)% of Clip \(impact.clipPosition)"
+      }
+    } else if completelyRemovedCount == heavilyTrimmedClips.count {
+      leadIn =
+        "Auto-Trim (\(interval.displayName)) will cut out \(completelyRemovedCount) clips completely"
+    } else if completelyRemovedCount > 0 {
+      let removedNoun: String
+      if completelyRemovedCount == 1 {
+        removedNoun = "clip"
+      } else {
+        removedNoun = "clips"
+      }
+
+      let partialCount = heavilyTrimmedClips.count - completelyRemovedCount
+      leadIn =
+        "Auto-Trim (\(interval.displayName)) will cut out \(completelyRemovedCount) \(removedNoun) and heavily trim \(partialCount) more"
+    } else {
+      leadIn =
+        "Auto-Trim (\(interval.displayName)) will trim more than half of \(heavilyTrimmedClips.count) clips"
+    }
+
+    return
+      "\(leadIn), shortening the video from \(formattedFull) to \(formattedTarget). Add at least \(formattedNeeded) of video to reach \(formattedNext), or turn off Auto-Trim for this merge."
+  }
+
+  public init?(clips: [ClipItem], configuration: MergeConfiguration) {
+    guard configuration.autoTrimEnabled, clips.count >= 2 else {
+      return nil
+    }
+
+    var spans: [(clip: ClipItem, position: Int, start: TimeInterval, end: TimeInterval)] = []
+    spans.reserveCapacity(clips.count)
+    var cursor: TimeInterval = 0
+
+    for (index, clip) in clips.enumerated() {
+      if index > 0 {
+        cursor -= configuration.effectiveTransitionDuration(
+          between: clips[index - 1].duration,
+          and: clip.duration
+        )
+        cursor = max(0, cursor)
+      }
+
+      let start = cursor
+      let end = start + max(0, clip.duration)
+      spans.append((clip: clip, position: index + 1, start: start, end: end))
+      cursor = end
+    }
+
+    let fullDuration = cursor
+    guard
+      let targetDuration = configuration.trimmedDuration(for: fullDuration),
+      targetDuration > 0,
+      targetDuration < fullDuration - MergeConfiguration.autoTrimTolerance
+    else {
+      return nil
+    }
+
+    var heavilyTrimmed: [ClipTrimImpact] = []
+    for span in spans {
+      let duration = span.end - span.start
+      guard duration > 0 else {
+        continue
+      }
+
+      let keptEnd = min(span.end, targetDuration)
+      let keptDuration = max(0, keptEnd - span.start)
+      let trimmedDuration = max(0, duration - keptDuration)
+      guard trimmedDuration > MergeConfiguration.autoTrimTolerance else {
+        continue
+      }
+
+      let isCompletelyRemoved = keptDuration <= MergeConfiguration.autoTrimTolerance
+      let fraction: Double
+      if isCompletelyRemoved {
+        fraction = 1.0
+      } else {
+        fraction = min(1.0, trimmedDuration / duration)
+      }
+
+      if isCompletelyRemoved || fraction > Self.heavyTrimThreshold {
+        heavilyTrimmed.append(
+          ClipTrimImpact(
+            clipID: span.clip.id,
+            clipPosition: span.position,
+            originalDuration: duration,
+            trimmedDuration: trimmedDuration,
+            trimmedFraction: fraction,
+            isCompletelyRemoved: isCompletelyRemoved
+          )
+        )
+      }
+    }
+
+    guard !heavilyTrimmed.isEmpty else {
+      return nil
+    }
+
+    let nextInterval = targetDuration + configuration.autoTrimInterval.seconds
+    let transitionAllowance: TimeInterval
+    if configuration.transitionStyle == .none {
+      transitionAllowance = 0
+    } else {
+      transitionAllowance = MergeConfiguration.transitionDuration
+    }
+
+    self.fullDuration = fullDuration
+    self.targetDuration = targetDuration
+    self.nextIntervalDuration = nextInterval
+    self.additionalDurationNeeded = max(0, nextInterval - fullDuration) + transitionAllowance
+    self.interval = configuration.autoTrimInterval
+    self.heavilyTrimmedClips = heavilyTrimmed
+  }
+}
+
 /// Non-blocking amber warning banner displayed above the clip list in the Share Extension.
-public nonisolated struct ShareSheetWarningBanner: Sendable, Equatable {
+public nonisolated struct ShareSheetWarningBanner: Sendable, Equatable, Identifiable {
+  public enum Kind: String, Hashable, Sendable {
+    case orientation
+    case heavyTrim
+    case singleClipTrim
+  }
+
+  public let kind: Kind
   public let title: String
   public let message: String
 
-  public init(title: String, message: String) {
+  public var id: Kind { kind }
+
+  public init(kind: Kind, title: String, message: String) {
+    self.kind = kind
     self.title = title
     self.message = message
   }
@@ -126,6 +324,10 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
 
   public var orientationAudit: ClipOrientationAudit? {
     ClipOrientationAudit(clips: clips)
+  }
+
+  public func trimAudit(for configuration: MergeConfiguration) -> ClipTrimAudit? {
+    ClipTrimAudit(clips: clips, configuration: configuration)
   }
 
   public var clipCountLabel: String {
@@ -172,22 +374,40 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
     return configuration.canProcess(clipDurations: clips.map(\.duration))
   }
 
-  public func warningBanner(for configuration: MergeConfiguration) -> ShareSheetWarningBanner? {
+  public func warningBanners(for configuration: MergeConfiguration) -> [ShareSheetWarningBanner] {
+    var banners: [ShareSheetWarningBanner] = []
+
     if let orientationWarning = orientationAudit?.warningMessage {
-      return ShareSheetWarningBanner(
-        title: "Incompatible Orientations",
-        message: orientationWarning
+      banners.append(
+        ShareSheetWarningBanner(
+          kind: .orientation,
+          title: "Incompatible Orientations",
+          message: orientationWarning
+        )
+      )
+    }
+
+    if let trimAudit = trimAudit(for: configuration) {
+      banners.append(
+        ShareSheetWarningBanner(
+          kind: .heavyTrim,
+          title: trimAudit.warningTitle,
+          message: trimAudit.warningMessage
+        )
       )
     }
 
     if let trimPlan = singleClipTrimPlan(for: configuration) {
-      return ShareSheetWarningBanner(
-        title: trimPlan.warningTitle,
-        message: trimPlan.warningMessage
+      banners.append(
+        ShareSheetWarningBanner(
+          kind: .singleClipTrim,
+          title: trimPlan.warningTitle,
+          message: trimPlan.warningMessage
+        )
       )
     }
 
-    return nil
+    return banners
   }
 
   public func noticeMessage(for configuration: MergeConfiguration) -> String? {
@@ -232,6 +452,15 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
   public mutating func load(_ loadedClips: [ClipItem]) {
     clips = loadedClips
     allLoadedClips = loadedClips
+  }
+
+  public mutating func append(_ newClips: [ClipItem]) {
+    guard !newClips.isEmpty else {
+      return
+    }
+
+    clips.append(contentsOf: newClips)
+    allLoadedClips.append(contentsOf: newClips)
   }
 
   public mutating func reorder(to orderedIDs: [UUID]) {
