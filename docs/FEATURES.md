@@ -115,15 +115,23 @@ agents must keep this file synchronized with code changes.
   `ShareExtension/ShareExtensionView.swift`, `ShareExtension/ClipListCollectionView.swift`,
   `ShareExtension/VideoLibraryPickerView.swift`.
 
-### 7. Inline About and Other Apps Sections (Host App)
+### 7. Host App Privacy-Compliant Photo Access Status, About, and Other Apps Sections
 
-- **Behavior:** Displays inline `About` (`Privacy Policy`, `Share Montage`, `Report a Bug`,
-  and `Source Code`) and `Other Apps from the Developer` (`Forecash` and `Clean Dial`) sections
-  directly underneath `Uniform Video Length` in the host app `Form`.
-- **Provenance & Rationale:** Mirrors the developer's other open-source iOS apps for transparency,
-  easy issue reporting, and cross-app discovery without requiring a separate modal sheet.
+- **Behavior:** The host app does not pre-prompt for Photo Library access before the user saves a
+  video. `PhotoAccessPresentation` hides the **Status** section when authorization is
+  `.notDetermined` or `.authorized` and only surfaces neutral informational copy (with **Open
+  Settings** for `.limited` / `.denied`) when access is limited, denied, or restricted. Directly
+  underneath `Uniform Video Length`, the host app `Form` displays inline `About` (`Privacy Policy`,
+  `Share Montage`, `Report a Bug`, and `Source Code`) and `Other Apps from the Developer`
+  (`Forecash` and `Clean Dial`) sections.
+- **Provenance & Rationale:** Satisfies App Store Review Guideline 5.1.1(iv) by deferring the system
+  Photo Library permission prompt to the moment of saving in the Share Extension and never
+  pressuring users who choose Limited Access to upgrade. Inline About and Other Apps sections mirror
+  the developer's other open-source iOS apps for transparency, easy issue reporting, and cross-app
+  discovery without requiring a separate modal sheet.
 - **Key Files:** `Montage/ContentView.swift`, `Montage/PrivacyPolicyView.swift`,
-  `Shared/UICompatibility.swift`, `ios-shared` (`OtherApps` Swift Package).
+  `Shared/UICompatibility.swift`, `MontageTests/HostAppPresentationTests.swift`,
+  `ios-shared` (`OtherApps` Swift Package).
 
 ### 8. Automated Release Versioning & App Store Connect Submission
 
