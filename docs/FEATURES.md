@@ -50,14 +50,19 @@ agents must keep this file synchronized with code changes.
   its reference orientation, and each mismatched row is highlighted with a subtle amber tint, orange
   thumbnail border, and warning orientation label. Highlights and banner copy update live as clips
   are reordered or removed, stack alongside any Auto-Trim warning banners, and **Merge and Save**
-  remains enabled.
+  remains enabled. `ClipListCollectionViewController` enables constraint-aware self-sizing
+  invalidation (`UICollectionView.selfSizingInvalidation = .enabledIncludingConstraints` on iOS 16+,
+  layout invalidation fallback on iOS 15) and `.required` vertical label/icon priorities so stacked
+  orientation and trim badges always re-measure immediately after diffable `reconfigureItems` updates
+  without needing a drag lift.
 - **Provenance & Rationale:** Merging portrait and landscape clips together produces letterboxing or
   pillarboxing that looks jarring, even when aspect-normalized. Rather than blocking users from
   merging mixed orientations, surfacing a clear live warning and highlighting the offending clips
   relative to Clip 1 helps users notice accidental selections, remove offending clips, or reorder
   clips before saving.
 - **Key Files:** `Shared/VideoMergeEngine.swift`, `Shared/ClipItem.swift`,
-  `ShareExtension/ShareExtensionView.swift`, `ShareExtension/ClipListCollectionView.swift`,
+  `Shared/UICompatibility.swift`, `ShareExtension/ShareExtensionView.swift`,
+  `ShareExtension/ClipListCollectionView.swift`, `MontageTests/CompatibilityLayerTests.swift`,
   `MontageTests/MergeConfigurationAndClipTests.swift`, `MontageTests/VideoMergeEngineTests.swift`.
 
 ### 3. Configurable Clip Transitions (Host App Setting)
