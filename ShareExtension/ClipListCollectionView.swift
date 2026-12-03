@@ -109,6 +109,7 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     collectionView.backgroundColor = .systemGroupedBackground
     collectionView.alwaysBounceVertical = true
     collectionView.delegate = self
+    ListCellBackgroundCompatibility.shared.enableSelfSizingInvalidation(on: collectionView)
 
     view.addSubview(collectionView)
     NSLayoutConstraint.activate([
@@ -303,6 +304,7 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       )
       cell.accessories = []
       cell.contentView.accessibilityCustomActions = nil
+      cell.invalidateIntrinsicContentSize()
     }
 
     let warningRegistration = UICollectionView.CellRegistration<
@@ -363,6 +365,7 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       cell.backgroundConfiguration = background
       cell.accessories = []
       cell.contentView.accessibilityCustomActions = nil
+      cell.invalidateIntrinsicContentSize()
     }
 
     let autoTrimOverrideRegistration = UICollectionView.CellRegistration<
@@ -400,6 +403,7 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       )
       cell.accessories = []
       cell.contentView.accessibilityCustomActions = nil
+      cell.invalidateIntrinsicContentSize()
     }
 
     let clipRegistration = UICollectionView.CellRegistration<UICollectionViewListCell, UUID> {
@@ -459,6 +463,8 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
           },
         ]
       }
+
+      cell.invalidateIntrinsicContentSize()
     }
 
     dataSource = UICollectionViewDiffableDataSource<SectionID, RowID>(
@@ -613,7 +619,15 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     }
 
     hasAppliedInitialSnapshot = true
-    dataSource.apply(snapshot, animatingDifferences: animatingDifferences)
+    dataSource.apply(snapshot, animatingDifferences: animatingDifferences) { [weak self] in
+      guard let self, !survivingItems.isEmpty else {
+        return
+      }
+
+      ListCellBackgroundCompatibility.shared.invalidateLayoutIfNeededAfterReconfigure(
+        on: self.collectionView
+      )
+    }
     updateClipsSectionHeader()
   }
 
@@ -829,15 +843,24 @@ private final class ClipRowContentView: UIView, UIContentView {
     durationLabel.font = .monospacedHeadlineFont()
     durationLabel.adjustsFontForContentSizeCategory = true
     durationLabel.textColor = .label
+    durationLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+    durationLabel.setContentHuggingPriority(.required, for: .vertical)
 
     captureTimeLabel.font = .preferredFont(forTextStyle: .footnote)
     captureTimeLabel.adjustsFontForContentSizeCategory = true
     captureTimeLabel.textColor = .secondaryLabel
+    captureTimeLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+    captureTimeLabel.setContentHuggingPriority(.required, for: .vertical)
 
     orientationIconView.contentMode = .scaleAspectFit
     orientationIconView.setContentHuggingPriority(.required, for: .horizontal)
+    orientationIconView.setContentCompressionResistancePriority(.required, for: .vertical)
+    orientationIconView.setContentHuggingPriority(.required, for: .vertical)
 
+    orientationLabel.font = .preferredFont(forTextStyle: .caption1)
     orientationLabel.adjustsFontForContentSizeCategory = true
+    orientationLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+    orientationLabel.setContentHuggingPriority(.required, for: .vertical)
 
     orientationStack.axis = .horizontal
     orientationStack.alignment = .center
@@ -847,8 +870,13 @@ private final class ClipRowContentView: UIView, UIContentView {
 
     trimIconView.contentMode = .scaleAspectFit
     trimIconView.setContentHuggingPriority(.required, for: .horizontal)
+    trimIconView.setContentCompressionResistancePriority(.required, for: .vertical)
+    trimIconView.setContentHuggingPriority(.required, for: .vertical)
 
+    trimLabel.font = .preferredFont(forTextStyle: .caption1)
     trimLabel.adjustsFontForContentSizeCategory = true
+    trimLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+    trimLabel.setContentHuggingPriority(.required, for: .vertical)
 
     trimStack.axis = .horizontal
     trimStack.alignment = .center
@@ -908,12 +936,12 @@ private final class ClipRowContentView: UIView, UIContentView {
 
     if let image = config.clip.thumbnail {
       thumbnailImageView.image = image
-      thumbnailImageView.isHidden = false
-      placeholderIconView.isHidden = true
+      thumbnailImageView.setHiddenIfNeeded(false)
+      placeholderIconView.setHiddenIfNeeded(true)
     } else {
       thumbnailImageView.image = nil
-      thumbnailImageView.isHidden = true
-      placeholderIconView.isHidden = false
+      thumbnailImageView.setHiddenIfNeeded(true)
+      placeholderIconView.setHiddenIfNeeded(false)
     }
 
     if config.hasWarningHighlight {
@@ -928,10 +956,10 @@ private final class ClipRowContentView: UIView, UIContentView {
 
     if let captureTime = config.clip.formattedCaptureTime {
       captureTimeLabel.text = captureTime
-      captureTimeLabel.isHidden = false
+      captureTimeLabel.setHiddenIfNeeded(false)
     } else {
       captureTimeLabel.text = nil
-      captureTimeLabel.isHidden = true
+      captureTimeLabel.setHiddenIfNeeded(true)
     }
 
     if config.isOrientationMismatched, let orientation = config.clip.orientation {
@@ -943,7 +971,7 @@ private final class ClipRowContentView: UIView, UIContentView {
       orientationLabel.text = orientation.displayName
       orientationLabel.font = .preferredFont(forTextStyle: .caption1, weight: .semibold)
       orientationLabel.textColor = .systemOrange
-      orientationStack.isHidden = false
+      orientationStack.setHiddenIfNeeded(false)
     } else if config.showsReferenceOrientation, let orientation = config.clip.orientation {
       orientationIconView.image = UIImage(
         systemName: orientation.symbolName,
@@ -953,9 +981,9 @@ private final class ClipRowContentView: UIView, UIContentView {
       orientationLabel.text = orientation.displayName
       orientationLabel.font = .preferredFont(forTextStyle: .caption1)
       orientationLabel.textColor = .secondaryLabel
-      orientationStack.isHidden = false
+      orientationStack.setHiddenIfNeeded(false)
     } else {
-      orientationStack.isHidden = true
+      orientationStack.setHiddenIfNeeded(true)
     }
 
     if let trimImpact = config.trimImpact {
@@ -967,12 +995,14 @@ private final class ClipRowContentView: UIView, UIContentView {
       trimLabel.text = trimImpact.rowBadgeText
       trimLabel.font = .preferredFont(forTextStyle: .caption1, weight: .semibold)
       trimLabel.textColor = .systemOrange
-      trimStack.isHidden = false
+      trimStack.setHiddenIfNeeded(false)
     } else {
-      trimStack.isHidden = true
+      trimStack.setHiddenIfNeeded(true)
     }
 
     accessibilityLabel = Self.makeAccessibilityLabel(for: config)
+    invalidateIntrinsicContentSize()
+    setNeedsLayout()
   }
 
   private func updateThumbnailBorderColor() {
@@ -1091,10 +1121,14 @@ private final class BannerContentView: UIView, UIContentView {
     titleLabel.font = .preferredFont(forTextStyle: .subheadline, weight: .semibold)
     titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.textColor = .label
+    titleLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+    titleLabel.setContentHuggingPriority(.required, for: .vertical)
 
     messageLabel.font = .preferredFont(forTextStyle: .footnote)
     messageLabel.adjustsFontForContentSizeCategory = true
     messageLabel.numberOfLines = 0
+    messageLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+    messageLabel.setContentHuggingPriority(.required, for: .vertical)
 
     actionsStack.axis = .horizontal
     actionsStack.alignment = .center
@@ -1136,7 +1170,7 @@ private final class BannerContentView: UIView, UIContentView {
         withConfiguration: UIImage.SymbolConfiguration(textStyle: .callout)
       )
       titleLabel.text = title
-      titleLabel.isHidden = false
+      titleLabel.setHiddenIfNeeded(false)
       messageLabel.textColor = .secondaryLabel
       mainStack.alignment = .top
     } else {
@@ -1145,7 +1179,7 @@ private final class BannerContentView: UIView, UIContentView {
         withConfiguration: UIImage.SymbolConfiguration(textStyle: .body)
       )
       titleLabel.text = nil
-      titleLabel.isHidden = true
+      titleLabel.setHiddenIfNeeded(true)
       messageLabel.textColor = .label
       mainStack.alignment = .center
     }
@@ -1156,7 +1190,7 @@ private final class BannerContentView: UIView, UIContentView {
     }
 
     if config.actions.isEmpty {
-      actionsStack.isHidden = true
+      actionsStack.setHiddenIfNeeded(true)
       isAccessibilityElement = true
       if let title = config.title {
         accessibilityLabel = "\(title). \(config.message)"
@@ -1164,7 +1198,7 @@ private final class BannerContentView: UIView, UIContentView {
         accessibilityLabel = config.message
       }
     } else {
-      actionsStack.isHidden = false
+      actionsStack.setHiddenIfNeeded(false)
       isAccessibilityElement = false
       accessibilityLabel = nil
 
@@ -1172,6 +1206,9 @@ private final class BannerContentView: UIView, UIContentView {
         actionsStack.addArrangedSubview(makePillButton(for: action))
       }
     }
+
+    invalidateIntrinsicContentSize()
+    setNeedsLayout()
   }
 
   private func makePillButton(for action: BannerAction) -> UIButton {
@@ -1212,5 +1249,15 @@ private final class BannerContentView: UIView, UIContentView {
     )
     button.isEnabled = action.isEnabled
     return button
+  }
+}
+
+extension UIView {
+  /// Updates `isHidden` only when the value changes, avoiding `UIStackView` visibility-state
+  /// glitches when reconfiguring cells inside animated diffable snapshot updates.
+  fileprivate func setHiddenIfNeeded(_ hidden: Bool) {
+    if isHidden != hidden {
+      isHidden = hidden
+    }
   }
 }
