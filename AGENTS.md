@@ -29,11 +29,13 @@ Sheet—without opening a timeline editor like iMovie.
   `VideoMergeEngine.swift`, `ClipItem.swift`) and read/write settings through
   `UserDefaults(suiteName: "group.com.sareshwala.faraaz.montage")`.
 - **Strict Separation of UI:**
-  - **Share Extension (`com.sareshwala.faraaz.montage.share`):** Must ONLY allow reordering
-    clips and tapping **Merge and Save**. Never add settings toggles, gear icons, or configuration
-    menus to the Share Sheet.
-  - **Host App (`com.sareshwala.faraaz.montage`):** All user preferences live exclusively in the
-    main app's `.insetGrouped` settings screen.
+  - **Share Extension (`com.sareshwala.faraaz.montage.share`):** Focused on reordering clips,
+    swiping left to remove clips, handling contextual warning actions (such as adding extra video
+    clips or skipping Auto-Trim for that merge only), and tapping **Merge and Save** / **Trim and
+    Save**. Never add persistent global settings toggles, gear icons, or configuration menus to the
+    Share Sheet.
+  - **Host App (`com.sareshwala.faraaz.montage`):** All persistent user preferences live exclusively
+    in the main app's `.insetGrouped` settings screen.
 - **Share Extension Memory Safety:** iOS enforces a strict ~120 MB memory ceiling on Share
   Extensions. Generate thumbnails at low resolution (`maxSize <= 240x240`), stage temporary exports
   inside
