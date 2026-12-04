@@ -322,11 +322,35 @@ public nonisolated final class PhotoAssetResourceCompatibility: Sendable {
 
 // MARK: - Internal Concurrency Helpers
 
-private nonisolated final class UncheckedSendableBox<Value>: @unchecked Sendable {
+/// Immutable sendable box for thread-safe legacy Apple SDK objects passed across concurrency boundaries.
+nonisolated final class UncheckedSendableBox<Value>: @unchecked Sendable {
   let value: Value
 
   init(_ value: Value) {
     self.value = value
+  }
+}
+
+/// Lock-protected mutable value container for safely transferring state across `@Sendable` callbacks.
+nonisolated final class LockedValue<Value: Sendable>: @unchecked Sendable {
+  private let lock = NSLock()
+  private var storage: Value
+
+  init(_ initialValue: Value) {
+    self.storage = initialValue
+  }
+
+  var value: Value {
+    get {
+      lock.lock()
+      defer { lock.unlock() }
+      return storage
+    }
+    set {
+      lock.lock()
+      storage = newValue
+      lock.unlock()
+    }
   }
 }
 

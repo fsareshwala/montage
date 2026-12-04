@@ -942,10 +942,7 @@ public actor VideoMergeEngine {
     creationDate: Date?,
     location: CLLocation?
   ) async throws -> String? {
-    final class IdentifierBox: @unchecked Sendable {
-      var value: String?
-    }
-    let identifierBox = IdentifierBox()
+    let savedIdentifier = LockedValue<String?>(nil)
 
     try await PHPhotoLibrary.shared().performChanges {
       let creationRequest = PHAssetCreationRequest.forAsset()
@@ -963,10 +960,10 @@ public actor VideoMergeEngine {
         }
       }
 
-      identifierBox.value = creationRequest.placeholderForCreatedAsset?.localIdentifier
+      savedIdentifier.value = creationRequest.placeholderForCreatedAsset?.localIdentifier
     }
 
-    return identifierBox.value
+    return savedIdentifier.value
   }
 
   /// Matches shared video files back to their `PHAsset`s in the Photo Library using capture timestamp,
