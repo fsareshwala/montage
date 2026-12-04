@@ -219,6 +219,178 @@ struct VideoMergeEngineTests {
     #expect(phases.contains(.merging(1.0)))
   }
 
+  @Test("Passthrough fast path activates for homogeneous clips and preserves rotated portrait output")
+  func passthroughEligibilityAndRotatedPortraitMerge() async throws {
+    let dir = try makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let portraitTransform = CGAffineTransform(rotationAngle: .pi / 2)
+    let portrait1 = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "p1.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 2.0,
+      color: .red,
+      transform: portraitTransform,
+      includeAudio: true
+    )
+    let portrait2 = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "p2.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 2.0,
+      color: .blue,
+      transform: portraitTransform,
+      includeAudio: true
+    )
+    let landscape = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "l1.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 2.0,
+      color: .green,
+      transform: .identity,
+      includeAudio: true
+    )
+    let smallerPortrait = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "p_small.mov",
+      size: CGSize(width: 96, height: 64),
+      duration: 2.0,
+      color: .red,
+      transform: portraitTransform,
+      includeAudio: true
+    )
+    let silentPortrait = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "p_silent.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 2.0,
+      color: .blue,
+      transform: portraitTransform,
+      includeAudio: false
+    )
+
+    let p1Clip = makeClipItem(
+      from: portrait1,
+      duration: 2.0,
+      size: CGSize(width: 160, height: 90),
+      transform: portraitTransform
+    )
+    let p2Clip = makeClipItem(
+      from: portrait2,
+      duration: 2.0,
+      size: CGSize(width: 160, height: 90),
+      transform: portraitTransform
+    )
+    let landscapeClip = makeClipItem(
+      from: landscape,
+      duration: 2.0,
+      size: CGSize(width: 160, height: 90),
+      transform: .identity
+    )
+    let smallerClip = makeClipItem(
+      from: smallerPortrait,
+      duration: 2.0,
+      size: CGSize(width: 96, height: 64),
+      transform: portraitTransform
+    )
+    let silentClip = makeClipItem(
+      from: silentPortrait,
+      duration: 2.0,
+      size: CGSize(width: 160, height: 90),
+      transform: portraitTransform
+    )
+
+    let engine = VideoMergeEngine()
+    let instantConfig = MergeConfiguration()
+
+    // Homogeneous portrait clips with instant cut and no trim -> passthrough eligible.
+    #expect(
+      try await engine.canUsePassthroughExport(
+        clips: [p1Clip, p2Clip],
+        configuration: instantConfig
+      ) == true
+    )
+
+    // Animated transitions -> requires video composition re-encode.
+    #expect(
+      try await engine.canUsePassthroughExport(
+        clips: [p1Clip, p2Clip],
+        configuration: MergeConfiguration(transitionStyle: .crossDissolve)
+      ) == false
+    )
+
+    // Mixed orientations -> requires orientation normalization re-encode.
+    #expect(
+      try await engine.canUsePassthroughExport(
+        clips: [p1Clip, landscapeClip],
+        configuration: instantConfig
+      ) == false
+    )
+
+    // Mismatched dimensions -> requires scaling re-encode.
+    #expect(
+      try await engine.canUsePassthroughExport(
+        clips: [p1Clip, smallerClip],
+        configuration: instantConfig
+      ) == false
+    )
+
+    // Mixed audio presence -> requires re-encode for uniform audio track layout.
+    #expect(
+      try await engine.canUsePassthroughExport(
+        clips: [p1Clip, silentClip],
+        configuration: instantConfig
+      ) == false
+    )
+
+    // Auto-trim cut -> requires re-encode for frame-accurate cut and audio fade-out.
+    let long1 = try await TestVideoFixtureFactory.makeVideo(
+      in: dir, filename: "long_p1.mov", size: CGSize(width: 96, height: 64),
+      duration: 9.0, fps: 10, color: .red, includeAudio: true
+    )
+    let long2 = try await TestVideoFixtureFactory.makeVideo(
+      in: dir, filename: "long_p2.mov", size: CGSize(width: 96, height: 64),
+      duration: 9.0, fps: 10, color: .blue, includeAudio: true
+    )
+    #expect(
+      try await engine.canUsePassthroughExport(
+        clips: [
+          makeClipItem(from: long1, duration: 9.0, size: CGSize(width: 96, height: 64)),
+          makeClipItem(from: long2, duration: 9.0, size: CGSize(width: 96, height: 64)),
+        ],
+        configuration: MergeConfiguration(autoTrimEnabled: true, autoTrimInterval: .fifteenSeconds)
+      ) == false
+    )
+
+    // Export the homogeneous rotated portrait clips and verify oriented size stays portrait.
+    let outputURL = dir.appendingPathComponent("passthrough_portrait.mov")
+    let reportedDuration = try await engine.mergeToFile(
+      clips: [p1Clip, p2Clip],
+      configuration: instantConfig,
+      outputURL: outputURL
+    )
+    #expect(abs(reportedDuration - 4.0) < 0.25)
+
+    let exportedAsset = AVURLAsset(url: outputURL)
+    let exportedDuration = try await exportedAsset.load(.duration).seconds
+    let videoTrack = try #require(try await exportedAsset.loadTracks(withMediaType: .video).first)
+    let audioTracks = try await exportedAsset.loadTracks(withMediaType: .audio)
+    let naturalSize = try await videoTrack.load(.naturalSize)
+    let preferredTransform = try await videoTrack.load(.preferredTransform)
+    let orientedSize = ClipItem.orientedSize(
+      naturalSize: naturalSize,
+      preferredTransform: preferredTransform
+    )
+
+    #expect(abs(exportedDuration - 4.0) < 0.25)
+    #expect(audioTracks.count == 1)
+    #expect(orientedSize.height > orientedSize.width)
+    #expect(abs(orientedSize.width - 90) < 1)
+    #expect(abs(orientedSize.height - 160) < 1)
+  }
+
   @Test(
     "All animated transition styles export with overlapped duration and audio crossfade",
     arguments: [TransitionStyle.crossDissolve, .dipToBlack, .slide]

@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreGraphics
 import CoreLocation
+import CoreMedia
 import Foundation
 import Photos
 import UIKit
@@ -312,7 +313,7 @@ public actor VideoMergeEngine {
       try? FileManager.default.removeItem(at: outputURL)
     }
 
-    // 2. Build composition and export using highest quality with 1080p fallback.
+    // 2. Build composition and export using passthrough when eligible, falling back to re-encode.
     let outputDuration = try await exportMergedClips(
       clips: clips,
       configuration: configuration,
@@ -362,6 +363,19 @@ public actor VideoMergeEngine {
     )
   }
 
+  /// Returns `true` when the clips and configuration qualify for lossless passthrough export.
+  func canUsePassthroughExport(
+    clips: [ClipItem],
+    configuration: MergeConfiguration
+  ) async throws -> Bool {
+    guard configuration.canProcess(clipDurations: clips.map(\.duration)) else {
+      return false
+    }
+
+    let prepared = try await buildComposition(clips: clips, configuration: configuration)
+    return prepared.canUsePassthrough
+  }
+
   private func exportMergedClips(
     clips: [ClipItem],
     configuration: MergeConfiguration,
@@ -378,6 +392,7 @@ public actor VideoMergeEngine {
       videoComposition: prepared.videoComposition,
       audioMix: prepared.audioMix,
       timeRange: prepared.exportTimeRange,
+      canUsePassthrough: prepared.canUsePassthrough,
       to: outputURL,
       onProgress: { progress in
         onPhaseChange?(.merging(progress))
@@ -461,6 +476,8 @@ public actor VideoMergeEngine {
     let naturalSize: CGSize
     let preferredTransform: CGAffineTransform
     let nominalFrameRate: Float
+    let videoCodecType: FourCharCode?
+    let audioCodecType: FourCharCode?
   }
 
   private struct PreparedComposition {
@@ -469,6 +486,13 @@ public actor VideoMergeEngine {
     let audioMix: AVMutableAudioMix?
     let exportTimeRange: CMTimeRange?
     let outputDuration: TimeInterval
+    let canUsePassthrough: Bool
+  }
+
+  private struct ExportAttempt {
+    let preset: String
+    let videoComposition: AVVideoComposition?
+    let audioMix: AVAudioMix?
   }
 
   private func buildComposition(
@@ -536,12 +560,20 @@ public actor VideoMergeEngine {
       audioMix = nil
     }
 
+    let canUsePassthrough = isPassthroughEligible(
+      trackInfos: trackInfos,
+      configuration: configuration,
+      exportTimeRange: trimResult.exportTimeRange,
+      needsAudioMix: needsAudioMix
+    )
+
     return PreparedComposition(
       composition: composition,
       videoComposition: videoComposition,
       audioMix: audioMix,
       exportTimeRange: trimResult.exportTimeRange,
-      outputDuration: trimResult.outputDuration
+      outputDuration: trimResult.outputDuration,
+      canUsePassthrough: canUsePassthrough
     )
   }
 
@@ -563,6 +595,7 @@ public actor VideoMergeEngine {
       async let naturalSizeTask = videoTrack.load(.naturalSize)
       async let preferredTransformTask = videoTrack.load(.preferredTransform)
       async let frameRateTask = videoTrack.load(.nominalFrameRate)
+      async let videoFormatsTask = videoTrack.load(.formatDescriptions)
 
       let audioTrack = try await audioTracksTask.first
       let trackTimeRange = try await trackTimeRangeTask
@@ -570,6 +603,15 @@ public actor VideoMergeEngine {
       let naturalSize = try await naturalSizeTask
       let preferredTransform = try await preferredTransformTask
       let frameRate = try await frameRateTask
+      let videoFormats = try await videoFormatsTask
+
+      let audioCodecType: FourCharCode?
+      if let audioTrack {
+        let audioFormats = try? await audioTrack.load(.formatDescriptions)
+        audioCodecType = singleMediaSubType(from: audioFormats ?? [])
+      } else {
+        audioCodecType = nil
+      }
 
       // Prefer the video track's valid duration when available to avoid trailing blank frames.
       let duration: CMTime
@@ -591,12 +633,94 @@ public actor VideoMergeEngine {
           duration: duration,
           naturalSize: naturalSize,
           preferredTransform: preferredTransform,
-          nominalFrameRate: frameRate
+          nominalFrameRate: frameRate,
+          videoCodecType: singleMediaSubType(from: videoFormats),
+          audioCodecType: audioCodecType
         )
       )
     }
 
     return trackInfos
+  }
+
+  private func singleMediaSubType(from descriptions: [CMFormatDescription]) -> FourCharCode? {
+    guard descriptions.count == 1, let description = descriptions.first else {
+      return nil
+    }
+
+    return CMFormatDescriptionGetMediaSubType(description)
+  }
+
+  private func isPassthroughEligible(
+    trackInfos: [LoadedTrackInfo],
+    configuration: MergeConfiguration,
+    exportTimeRange: CMTimeRange?,
+    needsAudioMix: Bool
+  ) -> Bool {
+    guard
+      configuration.transitionStyle == .none,
+      exportTimeRange == nil,
+      !needsAudioMix,
+      trackInfos.count >= 2,
+      let first = trackInfos.first,
+      let firstVideoCodec = first.videoCodecType
+    else {
+      return false
+    }
+
+    let roundedWidth = Int(first.naturalSize.width.rounded())
+    let roundedHeight = Int(first.naturalSize.height.rounded())
+    guard roundedWidth >= 2, roundedHeight >= 2, roundedWidth % 2 == 0, roundedHeight % 2 == 0
+    else {
+      return false
+    }
+
+    let firstHasAudio = first.audioTrack != nil
+    if firstHasAudio, first.audioCodecType == nil {
+      return false
+    }
+
+    for info in trackInfos.dropFirst() {
+      let widthMatches = abs(info.naturalSize.width - first.naturalSize.width) <= 1.0
+      let heightMatches = abs(info.naturalSize.height - first.naturalSize.height) <= 1.0
+      guard widthMatches, heightMatches else {
+        return false
+      }
+
+      guard transformsApproximatelyEqual(info.preferredTransform, first.preferredTransform) else {
+        return false
+      }
+
+      guard info.videoCodecType == firstVideoCodec else {
+        return false
+      }
+
+      let hasAudio = info.audioTrack != nil
+      guard hasAudio == firstHasAudio else {
+        return false
+      }
+
+      if firstHasAudio, info.audioCodecType != first.audioCodecType {
+        return false
+      }
+    }
+
+    return true
+  }
+
+  private func transformsApproximatelyEqual(
+    _ lhs: CGAffineTransform,
+    _ rhs: CGAffineTransform
+  ) -> Bool {
+    let tolerance: CGFloat = 0.001
+    let matches =
+      abs(lhs.a - rhs.a) <= tolerance
+      && abs(lhs.b - rhs.b) <= tolerance
+      && abs(lhs.c - rhs.c) <= tolerance
+      && abs(lhs.d - rhs.d) <= tolerance
+      && abs(lhs.tx - rhs.tx) <= tolerance
+      && abs(lhs.ty - rhs.ty) <= tolerance
+    return matches
   }
 
   private func addTracks(
@@ -643,6 +767,11 @@ public actor VideoMergeEngine {
   ) async throws -> ([AVVideoCompositionInstruction], [AVMutableAudioMixInputParameters]) {
     guard let compVideoTrack = addTracks(to: composition, mediaType: .video, count: 1).first else {
       throw VideoMergeError.compositionFailed("Unable to create video track.")
+    }
+
+    // Preserve the source track transform so passthrough export keeps portrait/rotated clips upright.
+    if let firstTransform = trackInfos.first?.preferredTransform {
+      compVideoTrack.preferredTransform = firstTransform
     }
 
     let hasAnyAudio = trackInfos.contains { $0.audioTrack != nil }
@@ -967,22 +1096,48 @@ public actor VideoMergeEngine {
     videoComposition: AVVideoComposition,
     audioMix: AVAudioMix?,
     timeRange: CMTimeRange?,
+    canUsePassthrough: Bool,
     to outputURL: URL,
     onProgress: @escaping @Sendable (Double) -> Void
   ) async throws {
-    let presets = [AVAssetExportPresetHighestQuality, AVAssetExportPreset1920x1080]
+    var attempts: [ExportAttempt] = []
+    if canUsePassthrough {
+      attempts.append(
+        ExportAttempt(
+          preset: AVAssetExportPresetPassthrough,
+          videoComposition: nil,
+          audioMix: nil
+        )
+      )
+    }
+
+    attempts.append(
+      ExportAttempt(
+        preset: AVAssetExportPresetHighestQuality,
+        videoComposition: videoComposition,
+        audioMix: audioMix
+      )
+    )
+    attempts.append(
+      ExportAttempt(
+        preset: AVAssetExportPreset1920x1080,
+        videoComposition: videoComposition,
+        audioMix: audioMix
+      )
+    )
+
     var lastError: Error?
 
-    for (attemptIndex, preset) in presets.enumerated() {
+    for (attemptIndex, attempt) in attempts.enumerated() {
       try Task.checkCancellation()
       try? FileManager.default.removeItem(at: outputURL)
 
       do {
         try await assetExporter.export(
           composition: composition,
-          presetName: preset,
-          videoComposition: videoComposition,
-          audioMix: audioMix,
+          presetName: attempt.preset,
+          videoComposition: attempt.videoComposition,
+          audioMix: attempt.audioMix,
           timeRange: timeRange,
           outputURL: outputURL,
           fileType: .mov,
@@ -993,8 +1148,8 @@ public actor VideoMergeEngine {
         throw VideoMergeError.cancelled
       } catch {
         lastError = error
-        // Retry with the lighter 1080p preset if the first high-quality attempt failed.
-        if attemptIndex == presets.count - 1 {
+        // Fall through to the next preset (passthrough -> highest quality -> 1080p).
+        if attemptIndex == attempts.count - 1 {
           break
         }
       }
