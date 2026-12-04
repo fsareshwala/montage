@@ -46,6 +46,31 @@ struct CompatibilityLayerTests {
     try await TaskSleepCompatibility.shared.sleep(milliseconds: 10)
   }
 
+  @Test("UncheckedSendableBox and LockedValue safely store and mutate values concurrently")
+  func concurrencyWrappersStoreAndMutateSafely() async {
+    let boxedObject = UncheckedSendableBox(NSObject())
+    let transferred = await Task.detached {
+      ObjectIdentifier(boxedObject.value)
+    }.value
+    #expect(transferred == ObjectIdentifier(boxedObject.value))
+
+    let lockedString = LockedValue<String?>("initial")
+    #expect(lockedString.value == "initial")
+    lockedString.value = "updated"
+    #expect(lockedString.value == "updated")
+
+    let counter = LockedValue<Int>(0)
+    await withTaskGroup(of: Void.self) { group in
+      for value in 1...50 {
+        group.addTask {
+          counter.value = value
+          _ = counter.value
+        }
+      }
+    }
+    #expect(counter.value >= 1 && counter.value <= 50)
+  }
+
   @Test("VideoCompositionBuilder creates valid instructions and video composition")
   func videoCompositionBuilderCreatesValidComposition() async throws {
     let dir = try TestVideoFixtureFactory.makeTempDirectory(named: "CompatibilityLayerTests")
@@ -246,5 +271,180 @@ struct CompatibilityLayerTests {
     #expect((rowView?.orientationStack.frame.height ?? 0) > 0)
     #expect(rowView?.trimStack.isHidden == false)
     #expect((rowView?.trimStack.frame.height ?? 0) > 0)
+  }
+
+  @Test("ClipRowContentConfiguration equality and ClipRowContentView cover thumbnail and reference badges")
+  @MainActor
+  func clipRowConfigurationAndViewBranches() {
+    let renderer = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20))
+    let thumbnail = renderer.image { context in
+      UIColor.systemBlue.setFill()
+      context.fill(CGRect(x: 0, y: 0, width: 20, height: 20))
+    }
+
+    let clipWithThumbnail = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/thumb_clip.mov"),
+      duration: 8.0,
+      thumbnail: thumbnail,
+      naturalSize: CGSize(width: 1920, height: 1080),
+      preferredTransform: .identity,
+      creationDate: nil
+    )
+    let baselineConfig = ClipRowContentConfiguration(
+      orderIndex: 1,
+      clip: clipWithThumbnail,
+      isOrientationMismatched: false,
+      showsReferenceOrientation: true,
+      trimImpact: nil
+    )
+    let identicalConfig = ClipRowContentConfiguration(
+      orderIndex: 1,
+      clip: clipWithThumbnail,
+      isOrientationMismatched: false,
+      showsReferenceOrientation: true,
+      trimImpact: nil
+    )
+    let reindexedConfig = ClipRowContentConfiguration(
+      orderIndex: 2,
+      clip: clipWithThumbnail,
+      isOrientationMismatched: false,
+      showsReferenceOrientation: false,
+      trimImpact: nil
+    )
+
+    #expect(baselineConfig == identicalConfig)
+    #expect(baselineConfig != reindexedConfig)
+    #expect(baselineConfig.hasWarningHighlight == false)
+
+    let contentView = baselineConfig.makeContentView() as? ClipRowContentView
+    #expect(contentView != nil)
+    contentView?.layoutIfNeeded()
+    #expect(contentView?.thumbnailImageView.isHidden == false)
+    #expect(contentView?.placeholderIconView.isHidden == true)
+    #expect(contentView?.captureTimeLabel.isHidden == true)
+    #expect(contentView?.orientationStack.isHidden == false)
+    #expect(contentView?.trimStack.isHidden == true)
+    #expect(contentView?.accessibilityLabel?.contains("sets output orientation") == true)
+
+    // Reconfigure without thumbnail or orientation badge and verify state updates cleanly.
+    let plainClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/plain.mov"),
+      duration: 4.0,
+      thumbnail: nil,
+      naturalSize: CGSize(width: 1920, height: 1080)
+    )
+    contentView?.configuration = ClipRowContentConfiguration(
+      orderIndex: 2,
+      clip: plainClip,
+      isOrientationMismatched: false,
+      showsReferenceOrientation: false,
+      trimImpact: nil
+    )
+    contentView?.layoutIfNeeded()
+    #expect(contentView?.thumbnailImageView.isHidden == true)
+    #expect(contentView?.placeholderIconView.isHidden == false)
+    #expect(contentView?.orientationStack.isHidden == true)
+  }
+
+  @Test("BannerContentView renders title/message variants, pill actions, and accessibility layout")
+  @MainActor
+  func bannerContentViewVariantsAndActions() throws {
+    var prominentTapped = 0
+    var secondaryTapped = 0
+
+    let withActionsConfig = BannerContentConfiguration(
+      symbolName: "exclamationmark.triangle.fill",
+      iconColor: .systemOrange,
+      title: "Heavy Auto-Trim",
+      message: "Auto-Trim will trim 60% of Clip 2.",
+      actions: [
+        BannerAction(
+          title: "Add Video",
+          systemImage: "plus",
+          isProminent: true,
+          showsActivityIndicator: false,
+          isEnabled: true
+        ) {
+          prominentTapped += 1
+        },
+        BannerAction(
+          title: "Skip Auto-Trim",
+          systemImage: "scissors",
+          isProminent: false,
+          showsActivityIndicator: true,
+          isEnabled: false
+        ) {
+          secondaryTapped += 1
+        },
+      ]
+    )
+
+    let updated = withActionsConfig.updated(for: UICellConfigurationState(traitCollection: .current))
+    let bannerView = try #require(updated.makeContentView() as? BannerContentView)
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 360, height: 240))
+    bannerView.frame = CGRect(x: 0, y: 0, width: 360, height: 140)
+    window.addSubview(bannerView)
+    window.makeKeyAndVisible()
+    bannerView.layoutIfNeeded()
+
+    #expect(bannerView.titleLabel.isHidden == false)
+    #expect(bannerView.titleLabel.text == "Heavy Auto-Trim")
+    #expect(bannerView.messageLabel.text == "Auto-Trim will trim 60% of Clip 2.")
+    #expect(bannerView.actionsStack.isHidden == false)
+    #expect(bannerView.actionsStack.arrangedSubviews.count == 2)
+    #expect(bannerView.isAccessibilityElement == false)
+    #expect(bannerView.accessibilityLabel == nil)
+
+    if #available(iOS 17, *) {
+      bannerView.traitOverrides.preferredContentSizeCategory = .accessibilityLarge
+      bannerView.updateTraitsIfNeeded()
+      bannerView.setNeedsLayout()
+      bannerView.layoutIfNeeded()
+      #expect(bannerView.actionsStack.axis == .vertical)
+      #expect(bannerView.actionsStack.alignment == .leading)
+
+      bannerView.traitOverrides.preferredContentSizeCategory = .large
+      bannerView.updateTraitsIfNeeded()
+      bannerView.setNeedsLayout()
+      bannerView.layoutIfNeeded()
+      #expect(bannerView.actionsStack.axis == .horizontal)
+      #expect(bannerView.actionsStack.alignment == .center)
+    }
+
+    let buttons = bannerView.actionsStack.arrangedSubviews.compactMap { $0 as? UIButton }
+    #expect(buttons.count == 2)
+    #expect(buttons[0].isEnabled == true)
+    #expect(buttons[1].isEnabled == false)
+    buttons[0].sendActions(for: .primaryActionTriggered)
+    #expect(prominentTapped == 1)
+    #expect(secondaryTapped == 0)
+
+    // Reconfigure to a titled banner with no actions.
+    bannerView.configuration = BannerContentConfiguration(
+      symbolName: "exclamationmark.triangle.fill",
+      iconColor: .systemOrange,
+      title: "Incompatible Orientations",
+      message: "1 clip has a different orientation.",
+      actions: []
+    )
+    #expect(bannerView.actionsStack.isHidden == true)
+    #expect(bannerView.isAccessibilityElement == true)
+    #expect(
+      bannerView.accessibilityLabel
+        == "Incompatible Orientations. 1 clip has a different orientation."
+    )
+
+    // Reconfigure to a message-only error banner (no title, no actions).
+    bannerView.configuration = BannerContentConfiguration(
+      symbolName: "exclamationmark.triangle.fill",
+      iconColor: .systemOrange,
+      title: nil,
+      message: "Select at least 2 videos to merge.",
+      actions: []
+    )
+    #expect(bannerView.titleLabel.isHidden == true)
+    #expect(bannerView.actionsStack.isHidden == true)
+    #expect(bannerView.isAccessibilityElement == true)
+    #expect(bannerView.accessibilityLabel == "Select at least 2 videos to merge.")
   }
 }

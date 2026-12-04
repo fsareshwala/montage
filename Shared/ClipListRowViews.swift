@@ -119,10 +119,10 @@ final class ClipRowContentView: UIView, UIContentView {
   private var currentConfig: ClipRowContentConfiguration
 
   private let thumbnailContainer = UIView()
-  private let thumbnailImageView = UIImageView()
-  private let placeholderIconView = UIImageView()
+  let thumbnailImageView = UIImageView()
+  let placeholderIconView = UIImageView()
   private let durationLabel = UILabel()
-  private let captureTimeLabel = UILabel()
+  let captureTimeLabel = UILabel()
   let orientationStack = UIStackView()
   private let orientationIconView = UIImageView()
   private let orientationLabel = UILabel()
@@ -407,9 +407,9 @@ final class BannerContentView: UIView, UIContentView {
   }
 
   private let iconView = UIImageView()
-  private let titleLabel = UILabel()
-  private let messageLabel = UILabel()
-  private let actionsStack = UIStackView()
+  let titleLabel = UILabel()
+  let messageLabel = UILabel()
+  let actionsStack = UIStackView()
   private let mainStack = UIStackView()
 
   init(configuration: BannerContentConfiguration) {

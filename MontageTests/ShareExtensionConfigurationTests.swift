@@ -50,6 +50,7 @@ struct ShareExtensionConfigurationTests {
     #expect(activationRule["NSExtensionActivationSupportsAttachmentsWithMinCount"] == nil)
     #expect(ShareExtensionLimits.maxClipCount(in: extensionBundle) == maxMovieCount)
     #expect(ShareExtensionLimits.defaultMaxClipCount == maxMovieCount)
+    #expect(ShareExtensionLimits.maxClipCount(in: Bundle.main) == ShareExtensionLimits.defaultMaxClipCount)
   }
 
   @Test("Both host app and ShareExtension bundle a valid PrivacyInfo.xcprivacy manifest")
