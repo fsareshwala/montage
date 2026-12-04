@@ -114,6 +114,11 @@ public actor VideoMergeEngine {
   /// Brief fade-out applied at the cut point when auto-trim shortens the output.
   private static let autoTrimFadeOutSeconds: TimeInterval = 0.3
 
+  /// Compiled ISO 6709 coordinate regex reused across clip metadata extractions.
+  private nonisolated static let iso6709Regex = try? NSRegularExpression(
+    pattern: #"([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)?"#
+  )
+
   private let assetExporter = VideoAssetExporter.shared
   private let thumbnailGenerator = VideoThumbnailGenerator.shared
   private let compositionBuilder = VideoCompositionBuilder.shared
@@ -251,7 +256,7 @@ public actor VideoMergeEngine {
     }
 
     // 2. Build composition and export using highest quality with 1080p fallback.
-    let outputDuration = try await mergeToFile(
+    let outputDuration = try await exportMergedClips(
       clips: clips,
       configuration: configuration,
       outputURL: outputURL,
@@ -292,7 +297,20 @@ public actor VideoMergeEngine {
     }
 
     onPhaseChange?(.preparing)
+    return try await exportMergedClips(
+      clips: clips,
+      configuration: configuration,
+      outputURL: outputURL,
+      onPhaseChange: onPhaseChange
+    )
+  }
 
+  private func exportMergedClips(
+    clips: [ClipItem],
+    configuration: MergeConfiguration,
+    outputURL: URL,
+    onPhaseChange: (@Sendable (MergePhase) -> Void)? = nil
+  ) async throws -> TimeInterval {
     let prepared = try await buildComposition(clips: clips, configuration: configuration)
 
     try Task.checkCancellation()
@@ -482,12 +500,19 @@ public actor VideoMergeEngine {
         throw VideoMergeError.unreadableVideo
       }
 
-      let audioTrack = try await asset.loadTracks(withMediaType: .audio).first
-      let trackTimeRange = try await videoTrack.load(.timeRange)
-      let assetDuration = try await asset.load(.duration)
-      let naturalSize = try await videoTrack.load(.naturalSize)
-      let preferredTransform = try await videoTrack.load(.preferredTransform)
-      let frameRate = try await videoTrack.load(.nominalFrameRate)
+      async let audioTracksTask = asset.loadTracks(withMediaType: .audio)
+      async let trackTimeRangeTask = videoTrack.load(.timeRange)
+      async let assetDurationTask = asset.load(.duration)
+      async let naturalSizeTask = videoTrack.load(.naturalSize)
+      async let preferredTransformTask = videoTrack.load(.preferredTransform)
+      async let frameRateTask = videoTrack.load(.nominalFrameRate)
+
+      let audioTrack = try await audioTracksTask.first
+      let trackTimeRange = try await trackTimeRangeTask
+      let assetDuration = try await assetDurationTask
+      let naturalSize = try await naturalSizeTask
+      let preferredTransform = try await preferredTransformTask
+      let frameRate = try await frameRateTask
 
       // Prefer the video track's valid duration when available to avoid trailing blank frames.
       let duration: CMTime
@@ -973,58 +998,63 @@ public actor VideoMergeEngine {
       return clips
     }
 
-    let fetchOptions = PHFetchOptions()
-    fetchOptions.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-
-    // Scope the PhotoKit query around the clips' capture dates when all clips have timestamps
-    // so lookup remains instantaneous even on huge libraries.
-    let clipDates = clips.compactMap(\.creationDate)
-    if clipDates.count == clips.count, let minDate = clipDates.min(), let maxDate = clipDates.max()
-    {
-      let startBound = minDate.addingTimeInterval(-30) as NSDate
-      let endBound = maxDate.addingTimeInterval(30) as NSDate
-      fetchOptions.predicate = NSPredicate(
-        format: "mediaType == %d AND creationDate >= %@ AND creationDate <= %@",
-        PHAssetMediaType.video.rawValue,
-        startBound,
-        endBound
-      )
-    } else {
-      fetchOptions.fetchLimit = 250
-      fetchOptions.predicate = NSPredicate(
-        format: "mediaType == %d", PHAssetMediaType.video.rawValue)
+    // Batch-fetch assets whose local identifiers are already known (e.g. from PHPickerViewController).
+    let knownIdentifiers = clips.compactMap(\.assetLocalIdentifier)
+    var directAssetsByID: [String: PHAsset] = [:]
+    if !knownIdentifiers.isEmpty {
+      let directResult = PHAsset.fetchAssets(withLocalIdentifiers: knownIdentifiers, options: nil)
+      directAssetsByID.reserveCapacity(directResult.count)
+      directResult.enumerateObjects { asset, _, _ in
+        directAssetsByID[asset.localIdentifier] = asset
+      }
     }
 
-    let fetchResult = PHAsset.fetchAssets(with: .video, options: fetchOptions)
-    guard fetchResult.count > 0 else {
-      return clips
-    }
-
+    // Only scan the Photo Library for clips that do not already carry a local identifier.
+    let unresolvedClips = clips.filter { $0.assetLocalIdentifier == nil }
     var candidateAssets: [PHAsset] = []
-    candidateAssets.reserveCapacity(fetchResult.count)
-    fetchResult.enumerateObjects { asset, _, _ in
-      candidateAssets.append(asset)
+    if !unresolvedClips.isEmpty {
+      let fetchOptions = PHFetchOptions()
+      fetchOptions.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+
+      // Scope the PhotoKit query around unresolved clips' capture dates when all have timestamps
+      // so lookup remains instantaneous even on huge libraries.
+      let clipDates = unresolvedClips.compactMap(\.creationDate)
+      if clipDates.count == unresolvedClips.count,
+        let minDate = clipDates.min(),
+        let maxDate = clipDates.max()
+      {
+        let startBound = minDate.addingTimeInterval(-30) as NSDate
+        let endBound = maxDate.addingTimeInterval(30) as NSDate
+        fetchOptions.predicate = NSPredicate(
+          format: "mediaType == %d AND creationDate >= %@ AND creationDate <= %@",
+          PHAssetMediaType.video.rawValue,
+          startBound,
+          endBound
+        )
+      } else {
+        fetchOptions.fetchLimit = 250
+        fetchOptions.predicate = NSPredicate(
+          format: "mediaType == %d",
+          PHAssetMediaType.video.rawValue
+        )
+      }
+
+      let fetchResult = PHAsset.fetchAssets(with: .video, options: fetchOptions)
+      candidateAssets.reserveCapacity(fetchResult.count)
+      fetchResult.enumerateObjects { asset, _, _ in
+        candidateAssets.append(asset)
+      }
     }
 
-    var claimedIdentifiers: Set<String> = []
+    var claimedIdentifiers = Set(knownIdentifiers)
 
     return clips.map { clip in
       if let existingID = clip.assetLocalIdentifier {
-        claimedIdentifiers.insert(existingID)
-        if let directAsset = PHAsset.fetchAssets(withLocalIdentifiers: [existingID], options: nil)
-          .firstObject
-        {
-          return ClipItem(
-            id: clip.id,
-            fileURL: clip.fileURL,
-            assetLocalIdentifier: existingID,
-            duration: clip.duration,
-            thumbnail: clip.thumbnail,
-            naturalSize: clip.naturalSize,
-            preferredTransform: clip.preferredTransform,
-            creationDate: directAsset.creationDate ?? clip.creationDate,
-            location: directAsset.location ?? clip.location,
-            filename: clip.filename
+        if let directAsset = directAssetsByID[existingID] {
+          return clip.updatingPhotoAsset(
+            localIdentifier: existingID,
+            creationDate: directAsset.creationDate,
+            location: directAsset.location
           )
         }
 
@@ -1042,18 +1072,10 @@ public actor VideoMergeEngine {
       }
 
       claimedIdentifiers.insert(matched.localIdentifier)
-
-      return ClipItem(
-        id: clip.id,
-        fileURL: clip.fileURL,
-        assetLocalIdentifier: matched.localIdentifier,
-        duration: clip.duration,
-        thumbnail: clip.thumbnail,
-        naturalSize: clip.naturalSize,
-        preferredTransform: clip.preferredTransform,
-        creationDate: matched.creationDate ?? clip.creationDate,
-        location: matched.location ?? clip.location,
-        filename: clip.filename
+      return clip.updatingPhotoAsset(
+        localIdentifier: matched.localIdentifier,
+        creationDate: matched.creationDate,
+        location: matched.location
       )
     }
   }
@@ -1185,18 +1207,25 @@ public actor VideoMergeEngine {
     )
 
     let asset = AVURLAsset(url: copiedURL)
-    let duration = try await asset.load(.duration)
     let videoTracks = try await asset.loadTracks(withMediaType: .video)
     guard let videoTrack = videoTracks.first else {
       try? FileManager.default.removeItem(at: copiedURL)
       return nil
     }
 
-    let naturalSize = try await videoTrack.load(.naturalSize)
-    let preferredTransform = try await videoTrack.load(.preferredTransform)
-    let creationDate = try? await asset.load(.creationDate)?.load(.dateValue)
-    let location = await extractLocation(from: asset)
-    let thumbnail = await generateThumbnail(for: asset)
+    async let durationTask = asset.load(.duration)
+    async let naturalSizeTask = videoTrack.load(.naturalSize)
+    async let preferredTransformTask = videoTrack.load(.preferredTransform)
+    async let creationDateTask = loadCreationDate(from: asset)
+    async let locationTask = extractLocation(from: asset)
+    async let thumbnailTask = generateThumbnail(for: asset)
+
+    let duration = try await durationTask
+    let naturalSize = try await naturalSizeTask
+    let preferredTransform = try await preferredTransformTask
+    let creationDate = await creationDateTask
+    let location = await locationTask
+    let thumbnail = await thumbnailTask
 
     return ClipItem(
       fileURL: copiedURL,
@@ -1263,6 +1292,10 @@ public actor VideoMergeEngine {
     )
   }
 
+  private func loadCreationDate(from asset: AVURLAsset) async -> Date? {
+    try? await asset.load(.creationDate)?.load(.dateValue)
+  }
+
   private func extractLocation(from asset: AVURLAsset) async -> CLLocation? {
     guard let metadata = try? await asset.load(.commonMetadata) else {
       return nil
@@ -1282,8 +1315,7 @@ public actor VideoMergeEngine {
   /// Parses QuickTime ISO 6709 GPS coordinates such as `+37.7749-122.4194+015.000/`.
   nonisolated static func parseISO6709Location(_ isoString: String) -> CLLocation? {
     let trimmed = isoString.trimmingCharacters(in: CharacterSet(charactersIn: "/ \n\t"))
-    let pattern = #"([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)?"#
-    guard let regex = try? NSRegularExpression(pattern: pattern),
+    guard let regex = Self.iso6709Regex,
       let match = regex.firstMatch(
         in: trimmed,
         range: NSRange(trimmed.startIndex..., in: trimmed)
