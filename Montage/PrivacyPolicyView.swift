@@ -17,7 +17,7 @@ struct PrivacyPolicyView: View {
     Photo Library access is used solely to read capture dates and GPS locations from your selected clips, save merged videos back to your library, and optionally prompt you to clean up the original source clips when enabled.
 
     **3. Open Source**
-    To ensure total transparency, this app is fully open source. You can review its source code to verify these privacy claims and see exactly how your data is handled at: https://github.com/fsareshwala/montage.
+    To ensure total transparency, this app is fully open source. You can review its source code to verify these privacy claims and see exactly how your data is handled at https://github.com/fsareshwala/montage.
 
     **4. No Data Collection or Third-Party Tracking**
     Montage does not collect personal information, usage analytics, or crash telemetry, and does not include third-party analytics or advertising SDKs.
