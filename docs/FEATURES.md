@@ -10,19 +10,25 @@ agents must keep this file synchronized with code changes.
 
 ### 1. Share Sheet Clip Ordering, Removal, Merging, and Single-Clip Trimming (`com.sareshwala.faraaz.montage.share`)
 
-- **Behavior:** Accepts 1–30 videos from the iOS Photos Share Sheet, displays a compact reorderable
-  list (`UICollectionView` inset-grouped list with `UICellAccessory.reorder(displayed: .always)` for
-  2+ clips) with immediate trailing drag handles, standard iOS trailing swipe-left-to-remove actions
-  (supporting partial swipe + **Remove** tap, full-swipe removal, and a VoiceOver **Remove** custom
-  action), thumbnail previews, clip durations, live summary pill updates, and a floating bottom
-  action bar (**Merge and Save** for 2+ clips, or **Trim and Save** for an eligible single clip).
-  Removing a clip deletes its temporary input copy immediately without affecting sibling clips,
-  recalculates orientation mismatch and heavy-trim highlights live, and displays a **No Clips
-  Remaining** empty state with a **Close** action if all clips are removed. When 1 clip is selected
-  (or remains after removal) and **Auto-Trim to Fixed Intervals** is enabled with excess footage
-  past the last completed interval, Montage displays a prominent amber **Single Clip Trim** warning
-  banner explaining that extra footage past the configured interval will be trimmed off (showing
-  exact before/after durations when they differ), hides drag handles, updates the section header to
+- **Behavior:** Loaded directly via `NSExtensionPrincipalClass` (`ShareViewController`, without a
+  storyboard) and coordinated by `ShareExtensionViewModel` (with token-guarded merge progress
+  callbacks so late export updates cannot overwrite completion or cancellation states). Accepts
+  1–30 videos from the iOS Photos Share Sheet (reading the maximum count from
+  `ShareExtension/Info.plist`), displays a compact reorderable list (`UICollectionView`
+  inset-grouped list with `UICellAccessory.reorder(displayed: .always)` for 2+ clips) with immediate
+  trailing drag handles, standard iOS trailing swipe-left-to-remove actions (supporting partial
+  swipe + **Remove** tap, full-swipe removal, and a VoiceOver **Remove** custom action), thumbnail
+  previews, clip durations, live summary pill updates, and a floating bottom action bar (**Merge and
+  Save** for 2+ clips, or **Trim and Save** for an eligible single clip). Removing a clip deletes
+  its temporary input copy immediately without affecting sibling clips, recalculates orientation
+  mismatch and heavy-trim highlights live, and displays a **No Clips Remaining** empty state with a
+  **Close** action if all clips are removed. Stale temporary exports and Share Sheet staging
+  directories left behind by abrupt extension termination are swept automatically on load and host
+  app launch (`VideoMergeEngine.cleanupStaleTemporaryFiles`). When 1 clip is selected (or remains
+  after removal) and **Auto-Trim to Fixed Intervals** is enabled with excess footage past the last
+  completed interval, Montage displays a prominent amber **Single Clip Trim** warning banner
+  explaining that extra footage past the configured interval will be trimmed off (showing exact
+  before/after durations when they differ), hides drag handles, updates the section header to
   **Selected Clip**, and enables **Trim and Save**. When 1 clip cannot be trimmed (Auto-Trim is
   disabled, the clip is shorter than one interval, or it already matches an interval mark), the
   action button stays disabled with an explanatory notice.
@@ -34,36 +40,46 @@ agents must keep this file synchronized with code changes.
   always-visible trailing drag handles without entering edit mode or re-selecting videos in Photos.
   Global settings remain omitted from the Share Sheet to keep the export flow fast and
   distraction-free.
-- **Key Files:** `ShareExtension/ShareViewController.swift`,
+- **Key Files:** `ShareExtension/Info.plist`, `ShareExtension/ShareViewController.swift`,
   `ShareExtension/ShareExtensionView.swift`, `ShareExtension/ClipListCollectionView.swift`,
-  `ShareExtension/VideoLibraryPickerView.swift`, `Shared/AppSettings.swift`, `Shared/ClipItem.swift`,
-  `Shared/VideoMergeEngine.swift`, `Shared/UICompatibility.swift`.
+  `ShareExtension/VideoLibraryPickerView.swift`, `Shared/ShareExtensionViewModel.swift`,
+  `Shared/ClipListRowViews.swift`, `Shared/AppSettings.swift`, `Shared/ClipItem.swift`,
+  `Shared/VideoMergeEngine.swift`, `Shared/MediaCompatibility.swift`, `Shared/UICompatibility.swift`,
+  `ios-shared` (`UICompatibility` Swift Package), `MontageTests/ShareExtensionViewModelTests.swift`.
 
-### 2. Mixed Orientation Normalization & Share Sheet Mismatch Warning (`VideoMergeEngine`, `ShareExtensionView`)
+### 2. Mixed Orientation Normalization, Passthrough Fast Path, & Share Sheet Mismatch Warning (`VideoMergeEngine`, `ShareExtensionView`)
 
-- **Behavior:** Reads `preferredTransform` and `naturalSize` from each `AVAsset`, locks composition
-  `renderSize` to the first clip's oriented dimensions, and scales/centers subsequent clips to fit
-  without cropping or sideways rotation. On the Share Sheet reordering screen, `ClipOrientationAudit`
-  evaluates all clips against the first clip's orientation (`portrait`, `landscape`, or `square`).
-  When any subsequent clip does not match the first clip, a non-blocking **Incompatible
-  Orientations** warning banner explains the output orientation and black-bar impact, Clip 1 displays
-  its reference orientation, and each mismatched row is highlighted with a subtle amber tint, orange
-  thumbnail border, and warning orientation label. Highlights and banner copy update live as clips
-  are reordered or removed, stack alongside any Auto-Trim warning banners, and **Merge and Save**
-  remains enabled. `ClipListCollectionViewController` enables constraint-aware self-sizing
-  invalidation (`UICollectionView.selfSizingInvalidation = .enabledIncludingConstraints` on iOS 16+,
-  layout invalidation fallback on iOS 15) and `.required` vertical label/icon priorities so stacked
-  orientation and trim badges always re-measure immediately after diffable `reconfigureItems` updates
-  without needing a drag lift.
+- **Behavior:** Reads `preferredTransform`, `naturalSize`, and track format descriptions from each
+  `AVAsset`, locks composition `renderSize` to the first clip's oriented dimensions, and
+  scales/centers subsequent clips to fit without cropping or sideways rotation. When all clips share
+  matching dimensions, `preferredTransform`, video codec, and audio presence/codec with instant cuts
+  (`TransitionStyle.none`) and no Auto-Trim cut, `VideoMergeEngine` preserves the source track
+  transform and attempts a lossless `AVAssetExportPresetPassthrough` export first for near-instant,
+  low-memory merging, automatically falling back to `AVAssetExportPresetHighestQuality` and
+  `AVAssetExportPreset1920x1080` with the normalized `AVVideoComposition` on any failure. On the
+  Share Sheet reordering screen, `ClipOrientationAudit` evaluates all clips against the first clip's
+  orientation (`portrait`, `landscape`, or `square`). When any subsequent clip does not match the
+  first clip, a non-blocking **Incompatible Orientations** warning banner explains the output
+  orientation and black-bar impact, Clip 1 displays its reference orientation, and each mismatched row
+  is highlighted with a subtle amber tint, orange thumbnail border, and warning orientation label.
+  Highlights and banner copy update live as clips are reordered or removed, stack alongside any
+  Auto-Trim warning banners, and **Merge and Save** remains enabled.
+  `ClipListCollectionViewController` enables constraint-aware self-sizing invalidation
+  (`UICollectionView.selfSizingInvalidation = .enabledIncludingConstraints` on iOS 16+, layout
+  invalidation fallback on iOS 15), scopes `reconfigureItems` to rows whose rendered display state
+  changed, and uses `.required` vertical label/icon priorities on `ClipRowContentView` so stacked
+  orientation and trim badges always re-measure immediately after diffable updates without needing a
+  drag lift.
 - **Provenance & Rationale:** Merging portrait and landscape clips together produces letterboxing or
-  pillarboxing that looks jarring, even when aspect-normalized. Rather than blocking users from
-  merging mixed orientations, surfacing a clear live warning and highlighting the offending clips
-  relative to Clip 1 helps users notice accidental selections, remove offending clips, or reorder
-  clips before saving.
-- **Key Files:** `Shared/VideoMergeEngine.swift`, `Shared/ClipItem.swift`,
-  `Shared/UICompatibility.swift`, `ShareExtension/ShareExtensionView.swift`,
-  `ShareExtension/ClipListCollectionView.swift`, `MontageTests/CompatibilityLayerTests.swift`,
-  `MontageTests/MergeConfigurationAndClipTests.swift`, `MontageTests/VideoMergeEngineTests.swift`.
+  pillarboxing that looks jarring, even when aspect-normalized, whereas homogeneous camera clips
+  with instant cuts do not need a full video re-encode. Combining a lossless passthrough fast path
+  with live mismatch warnings keeps typical merges instantaneous and well inside Share Extension
+  memory limits while helping users notice accidental orientation mismatches before saving.
+- **Key Files:** `Shared/VideoMergeEngine.swift`, `Shared/MediaCompatibility.swift`,
+  `Shared/ClipItem.swift`, `Shared/ClipListRowViews.swift`, `ShareExtension/ShareExtensionView.swift`,
+  `ShareExtension/ClipListCollectionView.swift`, `ios-shared` (`UICompatibility`),
+  `MontageTests/CompatibilityLayerTests.swift`, `MontageTests/MergeConfigurationAndClipTests.swift`,
+  `MontageTests/VideoMergeEngineTests.swift`.
 
 ### 3. Configurable Clip Transitions (Host App Setting)
 
@@ -112,8 +128,8 @@ agents must keep this file synchronized with code changes.
   per-clip heavy-trim/removal safeguards so trailing clips are never silently cut out without giving
   the user a one-tap way to add filler footage, reorder clips, or skip Auto-Trim for that merge.
 - **Key Files:** `Shared/AppSettings.swift`, `Shared/ClipItem.swift`, `Shared/VideoMergeEngine.swift`,
-  `ShareExtension/ShareExtensionView.swift`, `ShareExtension/ClipListCollectionView.swift`,
-  `ShareExtension/VideoLibraryPickerView.swift`.
+  `Shared/ShareExtensionViewModel.swift`, `ShareExtension/ShareExtensionView.swift`,
+  `ShareExtension/ClipListCollectionView.swift`, `ShareExtension/VideoLibraryPickerView.swift`.
 
 ### 7. Host App Privacy-Compliant Photo Access Status, About, and Other Apps Sections
 
@@ -123,15 +139,16 @@ agents must keep this file synchronized with code changes.
   Settings** for `.limited` / `.denied`) when access is limited, denied, or restricted. Directly
   underneath `Uniform Video Length`, the host app `Form` displays inline `About` (`Privacy Policy`,
   `Share Montage`, `Report a Bug`, and `Source Code`) and `Other Apps from the Developer`
-  (`Forecash` and `Clean Dial`) sections.
+  (`Forecash` and `Clean Dial`) sections. `HostAppPresentationTests` verifies that
+  `PrivacyPolicyView.policyText` stays verbatim in sync with `PRIVACY.md`.
 - **Provenance & Rationale:** Satisfies App Store Review Guideline 5.1.1(iv) by deferring the system
   Photo Library permission prompt to the moment of saving in the Share Extension and never
   pressuring users who choose Limited Access to upgrade. Inline About and Other Apps sections mirror
   the developer's other open-source iOS apps for transparency, easy issue reporting, and cross-app
   discovery without requiring a separate modal sheet.
-- **Key Files:** `Montage/ContentView.swift`, `Montage/PrivacyPolicyView.swift`,
+- **Key Files:** `Montage/ContentView.swift`, `Montage/PrivacyPolicyView.swift`, `PRIVACY.md`,
   `Shared/UICompatibility.swift`, `MontageTests/HostAppPresentationTests.swift`,
-  `ios-shared` (`OtherApps` Swift Package).
+  `ios-shared` (`OtherApps` and `UICompatibility` Swift Package libraries).
 
 ### 8. Automated Release Versioning & App Store Connect Submission
 

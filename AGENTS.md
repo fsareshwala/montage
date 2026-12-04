@@ -28,24 +28,31 @@ Sheet—without opening a timeline editor like iMovie.
 
 - **Shared Code & Persistence:** Both `com.sareshwala.faraaz.montage` and
   `com.sareshwala.faraaz.montage.share` share code via `Shared/` (`AppSettings.swift`,
-  `VideoMergeEngine.swift`, `ClipItem.swift`) and read/write settings through
-  `UserDefaults(suiteName: "group.com.sareshwala.faraaz.montage")`.
+  `ClipItem.swift`, `ClipListRowViews.swift`, `MediaCompatibility.swift`,
+  `ShareExtensionViewModel.swift`, `UICompatibility.swift`, `VideoMergeEngine.swift`), consume the
+  shared `ios-shared` Swift Package (`OtherApps` and `UICompatibility` libraries), and read/write
+  settings through `UserDefaults(suiteName: "group.com.sareshwala.faraaz.montage")`.
 - **Strict Separation of UI:**
-  - **Share Extension (`com.sareshwala.faraaz.montage.share`):** Focused on reordering clips,
-    swiping left to remove clips, handling contextual warning actions (such as adding extra video
-    clips or skipping Auto-Trim for that merge only), and tapping **Merge and Save** / **Trim and
-    Save**. Never add persistent global settings toggles, gear icons, or configuration menus to the
-    Share Sheet.
+  - **Share Extension (`com.sareshwala.faraaz.montage.share`):** Loaded directly via
+    `NSExtensionPrincipalClass` (`ShareViewController`, no storyboard) and driven by
+    `ShareExtensionViewModel`. Focused on reordering clips, swiping left to remove clips, handling
+    contextual warning actions (such as adding extra video clips or skipping Auto-Trim for that
+    merge only), and tapping **Merge and Save** / **Trim and Save**. Never add persistent global
+    settings toggles, gear icons, or configuration menus to the Share Sheet.
   - **Host App (`com.sareshwala.faraaz.montage`):** All persistent user preferences live exclusively
     in the main app's `.insetGrouped` settings screen.
-- **Share Extension Memory Safety:** iOS enforces a strict ~120 MB memory ceiling on Share
-  Extensions. Generate thumbnails at low resolution (`maxSize <= 240x240`), stage temporary exports
-  inside
+- **Share Extension Memory Safety & Export Performance:** iOS enforces a strict ~120 MB memory
+  ceiling on Share Extensions. Generate thumbnails at low resolution (`maxSize <= 240x240`), use
+  lossless `AVAssetExportPresetPassthrough` when homogeneous clips merge with instant cuts and no
+  Auto-Trim cut (with automatic fallback to `AVAssetExportPresetHighestQuality` and
+  `AVAssetExportPreset1920x1080`), stage temporary exports inside
   `FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.com.sareshwala.faraaz.montage")`,
-  and delete temporary files in a `defer` block immediately after saving to `PHPhotoLibrary`.
+  delete temporary files in a `defer` block immediately after saving to `PHPhotoLibrary`, and sweep
+  orphaned temp files older than 1 hour via `VideoMergeEngine.cleanupStaleTemporaryFiles(...)`.
 - **Design Language:** Follow Apple Human Interface Guidelines (HIG) and iOS 26+ Liquid Glass
-  conventions (`.glassEffect()` with `.ultraThinMaterial` fallback), native semantic colors, Dynamic
-  Type, `.monospacedDigit()` on all timers/counters, and `44x44pt` minimum touch targets.
+  conventions (`.glassEffect()` with `.ultraThinMaterial` fallback via `UICompatibility`), native
+  semantic colors, Dynamic Type, `.monospacedDigit()` on all timers/counters, and `44x44pt` minimum
+  touch targets.
 
 ## 4. Feature Provenance & Living Documentation Rule (MANDATORY)
 
