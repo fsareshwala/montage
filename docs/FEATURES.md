@@ -90,13 +90,17 @@ agents must keep this file synchronized with code changes.
   (no duration knob) and defaulting to instant cuts for fastest export speed.
 - **Key Files:** `Shared/AppSettings.swift`, `Shared/VideoMergeEngine.swift`.
 
-### 4. Preserve Metadata (Host App Setting — Default: ON)
+### 4. Automatic Date and Location Preservation (Always On)
 
-- **Behavior:** Copies `creationDate` and `location` from the first clip's `PHAsset` onto the newly
-  created `PHAssetCreationRequest`.
+- **Behavior:** Always copies `creationDate` and `location` from the first clip onto the newly
+  created `PHAssetCreationRequest` when saving to Photos. Explained succinctly in the
+  **Photo Library Hygiene** section footer in the host app rather than exposed as a toggle.
 - **Provenance & Rationale:** Merging clips days later normally stamps the montage with "today's"
-  date, breaking chronological order in the Photos library.
-- **Key Files:** `Shared/AppSettings.swift`, `Shared/VideoMergeEngine.swift`.
+  date and drops GPS coordinates, breaking chronological order in Photos. Because users almost
+  always want original date and location preserved—and iOS Photos already lets users strip location
+  when sharing or edit date/location in Info—removing the toggle keeps the host app settings screen
+  focused on genuinely personal preferences.
+- **Key Files:** `Shared/VideoMergeEngine.swift`, `Montage/ContentView.swift`.
 
 ### 5. Post-Merge Source Clip Cleanup (Host App Setting — Default: OFF)
 

@@ -51,7 +51,7 @@ based on your saved preferences.
 | **Distraction-Free Share Sheet** | Reorder clips by dragging, swipe left to remove, check total length, and save in one tap.                            |
 | **Mixed Orientation Support**    | Matches the first clip's orientation, centers mismatched clips cleanly, and warns you before saving.                 |
 | **Configurable Transitions**     | Use instant cuts (`None`) or `0.5s` transitions (`Cross Dissolve`, `Dip to Black`, `Slide`) with audio crossfades.   |
-| **Preserve Metadata**            | Keeps the first clip's original date, time, and GPS location on the saved video.                                     |
+| **Automatic Metadata**           | Automatically keeps the first clip's original date, time, and GPS location on the saved video.                       |
 | **Post-Merge Source Cleanup**    | Optionally prompts to delete the original clips only after the combined video is saved.                              |
 | **Auto-Trim to Fixed Intervals** | Trims extra tail footage to `5s`, `15s`, or `30s` intervals with an audio fade-out, and warns before heavy trims.    |
 | **Native Apple Design**          | Built for iOS 15+ with Dynamic Type, haptic feedback, and Liquid Glass styling on iOS 26+.                           |
@@ -82,8 +82,8 @@ other editing clutter. There are no ads, watermarks, or subscriptions.
 5. If Post-Merge Source Cleanup is enabled, confirm the prompt to move the original clips to
    Recently Deleted.
 
-You can open the Montage app anytime to change your default transition style, metadata preservation,
-source clip cleanup, and auto-trim interval. Your choices apply automatically in the Share Sheet.
+You can open the Montage app anytime to change your default transition style, source clip cleanup,
+and auto-trim interval. Your choices apply automatically in the Share Sheet.
 
 ## Privacy
 

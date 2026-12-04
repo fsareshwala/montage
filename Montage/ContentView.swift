@@ -138,9 +138,8 @@ enum HostAppContent {
   static let transitionStyleTitle = "Transition Style"
 
   static let hygieneSectionTitle = "Photo Library Hygiene"
-  static let preserveMetadataTitle = "Preserve Metadata"
-  static let preserveMetadataDescription =
-    "Copy the capture date, time, and GPS location from the first clip onto the merged video."
+  static let hygieneSectionFooter =
+    "Montage automatically copies the capture date, time, and GPS location from the first clip onto the saved video."
   static let sourceCleanupTitle = "Post-Merge Source Cleanup"
   static let sourceCleanupDescription =
     "Prompt to delete the individual source clips from Photos after the merged montage is saved."
@@ -177,8 +176,7 @@ enum HostAppContent {
       transitionsSectionTitle,
       transitionStyleTitle,
       hygieneSectionTitle,
-      preserveMetadataTitle,
-      preserveMetadataDescription,
+      hygieneSectionFooter,
       sourceCleanupTitle,
       sourceCleanupDescription,
       uniformLengthSectionTitle,
@@ -353,15 +351,7 @@ struct ContentView: View {
   // MARK: - Section 4: Photo Library Hygiene
 
   private var hygieneSection: some View {
-    Section(HostAppContent.hygieneSectionTitle) {
-      SettingToggleRow(
-        title: HostAppContent.preserveMetadataTitle,
-        description: HostAppContent.preserveMetadataDescription,
-        systemImage: "calendar.badge.clock",
-        color: .accentColor,
-        isOn: $settings.preserveMetadata
-      )
-
+    Section {
       SettingToggleRow(
         title: HostAppContent.sourceCleanupTitle,
         description: HostAppContent.sourceCleanupDescription,
@@ -369,6 +359,10 @@ struct ContentView: View {
         color: .red,
         isOn: $settings.deleteSourceClipsAfterMerge
       )
+    } header: {
+      Text(HostAppContent.hygieneSectionTitle)
+    } footer: {
+      Text(HostAppContent.hygieneSectionFooter)
     }
   }
 

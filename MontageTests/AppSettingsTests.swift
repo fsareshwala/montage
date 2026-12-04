@@ -21,7 +21,6 @@ struct AppSettingsTests {
     let settings = AppSettings(defaults: defaults)
 
     #expect(settings.transitionStyle == .none)
-    #expect(settings.preserveMetadata == true)
     #expect(settings.deleteSourceClipsAfterMerge == false)
     #expect(settings.autoTrimEnabled == false)
     #expect(settings.autoTrimInterval == .thirtySeconds)
@@ -34,7 +33,6 @@ struct AppSettingsTests {
 
     let hostSettings = AppSettings(defaults: defaults)
     hostSettings.transitionStyle = .crossDissolve
-    hostSettings.preserveMetadata = false
     hostSettings.deleteSourceClipsAfterMerge = true
     hostSettings.autoTrimEnabled = true
     hostSettings.autoTrimInterval = .fiveSeconds
@@ -43,7 +41,6 @@ struct AppSettingsTests {
     let extensionSettings = AppSettings(defaults: defaults)
 
     #expect(extensionSettings.transitionStyle == .crossDissolve)
-    #expect(extensionSettings.preserveMetadata == false)
     #expect(extensionSettings.deleteSourceClipsAfterMerge == true)
     #expect(extensionSettings.autoTrimEnabled == true)
     #expect(extensionSettings.autoTrimInterval == .fiveSeconds)
@@ -58,7 +55,6 @@ struct AppSettingsTests {
     #expect(settings.transitionStyle == .none)
 
     defaults.set(TransitionStyle.slide.rawValue, forKey: "transitionStyle")
-    defaults.set(false, forKey: "preserveMetadata")
     defaults.set(true, forKey: "deleteSourceClipsAfterMerge")
     defaults.set(true, forKey: "autoTrimEnabled")
     defaults.set(TrimInterval.fiveSeconds.rawValue, forKey: "autoTrimInterval")
@@ -66,7 +62,6 @@ struct AppSettingsTests {
     settings.reload()
 
     #expect(settings.transitionStyle == .slide)
-    #expect(settings.preserveMetadata == false)
     #expect(settings.deleteSourceClipsAfterMerge == true)
     #expect(settings.autoTrimEnabled == true)
     #expect(settings.autoTrimInterval == .fiveSeconds)
@@ -79,17 +74,17 @@ struct AppSettingsTests {
 
     let settings = AppSettings(defaults: defaults)
     settings.transitionStyle = .dipToBlack
-    settings.preserveMetadata = false
+    settings.deleteSourceClipsAfterMerge = true
     settings.autoTrimInterval = .fiveSeconds
 
     defaults.set("unknown_style", forKey: "transitionStyle")
-    defaults.removeObject(forKey: "preserveMetadata")
+    defaults.removeObject(forKey: "deleteSourceClipsAfterMerge")
     defaults.set(60, forKey: "autoTrimInterval")
 
     settings.reload()
 
     #expect(settings.transitionStyle == .none)
-    #expect(settings.preserveMetadata == true)
+    #expect(settings.deleteSourceClipsAfterMerge == false)
     #expect(settings.autoTrimInterval == .thirtySeconds)
   }
 
@@ -100,7 +95,6 @@ struct AppSettingsTests {
 
     let settings = AppSettings(defaults: defaults)
     settings.transitionStyle = .dipToBlack
-    settings.preserveMetadata = true
     settings.deleteSourceClipsAfterMerge = true
     settings.autoTrimEnabled = true
     settings.autoTrimInterval = .fiveSeconds
@@ -113,7 +107,6 @@ struct AppSettingsTests {
 
     #expect(MergeConfiguration.transitionDuration == 0.5)
     #expect(snapshot.transitionStyle == .dipToBlack)
-    #expect(snapshot.preserveMetadata == true)
     #expect(snapshot.deleteSourceClipsAfterMerge == true)
     #expect(snapshot.autoTrimEnabled == true)
     #expect(snapshot.autoTrimInterval == .fiveSeconds)

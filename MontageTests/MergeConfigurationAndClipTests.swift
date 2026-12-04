@@ -788,7 +788,6 @@ struct MergeConfigurationAndClipTests {
   func timelineSpansAndWithAutoTrimEnabled() {
     let config = MergeConfiguration(
       transitionStyle: .crossDissolve,
-      preserveMetadata: false,
       deleteSourceClipsAfterMerge: true,
       autoTrimEnabled: true,
       autoTrimInterval: .fifteenSeconds
@@ -796,7 +795,6 @@ struct MergeConfigurationAndClipTests {
 
     let overridden = config.withAutoTrimEnabled(false)
     #expect(overridden.transitionStyle == .crossDissolve)
-    #expect(overridden.preserveMetadata == false)
     #expect(overridden.deleteSourceClipsAfterMerge == true)
     #expect(overridden.autoTrimEnabled == false)
     #expect(overridden.autoTrimInterval == .fifteenSeconds)

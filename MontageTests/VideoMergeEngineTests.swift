@@ -448,7 +448,7 @@ struct VideoMergeEngineTests {
       makeClipItem(from: url2, duration: 2.0),
       makeClipItem(from: url3, duration: 2.0),
     ]
-    let config = MergeConfiguration(transitionStyle: .crossDissolve, preserveMetadata: false)
+    let config = MergeConfiguration(transitionStyle: .crossDissolve)
 
     let outputURL = dir.appendingPathComponent("merged_3clips.mov")
     let reportedDuration = try await engine.mergeToFile(
