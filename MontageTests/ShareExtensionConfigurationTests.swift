@@ -32,6 +32,8 @@ struct ShareExtensionConfigurationTests {
 
     let nsExtension = try #require(info["NSExtension"] as? [String: Any])
     #expect(nsExtension["NSExtensionPointIdentifier"] as? String == "com.apple.share-services")
+    #expect(nsExtension["NSExtensionPrincipalClass"] as? String == "ShareViewController")
+    #expect(nsExtension["NSExtensionMainStoryboard"] == nil)
 
     let attributes = try #require(nsExtension["NSExtensionAttributes"] as? [String: Any])
 
