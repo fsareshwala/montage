@@ -29,6 +29,174 @@ enum ClipListStyle {
   static let warningTintColor = UIColor.systemOrange.withAlphaComponent(0.10)
 }
 
+// MARK: - Collection View Snapshot & Scoped Reconfigure Diffing
+
+enum ClipListSectionID: Hashable, Sendable {
+  case error
+  case warning
+  case clips
+}
+
+enum ClipListRowID: Hashable, Sendable {
+  case error
+  case warning(ShareSheetWarningBanner.Kind)
+  case autoTrimOverride
+  case clip(UUID)
+}
+
+struct ClipRowDisplayState: Equatable {
+  let configuration: ClipRowContentConfiguration
+  let showsReorderAccessory: Bool
+  let isInteractionDisabled: Bool
+}
+
+struct WarningBannerDisplayState: Equatable {
+  let banner: ShareSheetWarningBanner
+  let isInteractionDisabled: Bool
+  let isAddingClips: Bool
+  let canAddMoreClips: Bool
+}
+
+struct AutoTrimOverrideDisplayState: Equatable {
+  let interval: TrimInterval
+  let isInteractionDisabled: Bool
+  let isAddingClips: Bool
+}
+
+struct ClipListSnapshotState: Equatable {
+  var clips: [ClipItem] = []
+  var errorMessage: String?
+  var warningBanners: [ShareSheetWarningBanner] = []
+  var autoTrimOverrideInterval: TrimInterval?
+  var orientationAudit: ClipOrientationAudit?
+  var trimAudit: ClipTrimAudit?
+  var sectionHeaderTitle = "Drag to Reorder"
+  var isInteractionDisabled = false
+  var isAddingClips = false
+  var canAddMoreClips = true
+
+  init() {}
+
+  init(
+    clipState: ShareClipListState,
+    configuration: MergeConfiguration,
+    autoTrimOverrideInterval: TrimInterval?,
+    errorMessage: String?,
+    isInteractionDisabled: Bool,
+    isAddingClips: Bool,
+    canAddMoreClips: Bool
+  ) {
+    self.clips = clipState.clips
+    self.errorMessage = errorMessage
+    self.warningBanners = clipState.warningBanners(for: configuration)
+    self.autoTrimOverrideInterval = autoTrimOverrideInterval
+    self.orientationAudit = clipState.orientationAudit
+    self.trimAudit = clipState.trimAudit(for: configuration)
+    self.sectionHeaderTitle = clipState.sectionHeaderTitle
+    self.isInteractionDisabled = isInteractionDisabled
+    self.isAddingClips = isAddingClips
+    self.canAddMoreClips = canAddMoreClips
+  }
+
+  var rowIdentifiers: [ClipListRowID] {
+    var rows: [ClipListRowID] = []
+    if errorMessage != nil {
+      rows.append(.error)
+    }
+
+    rows.append(contentsOf: warningBanners.map { ClipListRowID.warning($0.kind) })
+    if autoTrimOverrideInterval != nil {
+      rows.append(.autoTrimOverride)
+    }
+
+    rows.append(contentsOf: clips.map { ClipListRowID.clip($0.id) })
+    return rows
+  }
+
+  func reconfiguredRows(
+    comparedTo previousState: ClipListSnapshotState?,
+    previousRowIDs: Set<ClipListRowID>
+  ) -> [ClipListRowID] {
+    return rowIdentifiers.filter { row in
+      guard previousRowIDs.contains(row) else {
+        return false
+      }
+
+      return shouldReconfigureRow(row, comparedTo: previousState)
+    }
+  }
+
+  func shouldReconfigureRow(
+    _ row: ClipListRowID,
+    comparedTo previousState: ClipListSnapshotState?
+  ) -> Bool {
+    guard let previousState else {
+      return true
+    }
+
+    switch row {
+    case .error:
+      return previousState.errorMessage != errorMessage
+    case .warning(let kind):
+      return previousState.warningDisplayState(for: kind) != warningDisplayState(for: kind)
+    case .autoTrimOverride:
+      return previousState.autoTrimOverrideDisplayState() != autoTrimOverrideDisplayState()
+    case .clip(let clipID):
+      return previousState.clipDisplayState(for: clipID) != clipDisplayState(for: clipID)
+    }
+  }
+
+  func clipDisplayState(for clipID: UUID) -> ClipRowDisplayState? {
+    guard let index = clips.firstIndex(where: { $0.id == clipID }) else {
+      return nil
+    }
+
+    let clip = clips[index]
+    let isMismatched = orientationAudit?.isMismatched(clip) ?? false
+    let hasMismatches = orientationAudit?.hasMismatches ?? false
+    let showsReferenceOrientation = index == 0 && hasMismatches
+    let trimImpact = trimAudit?.impact(for: clip)
+
+    let configuration = ClipRowContentConfiguration(
+      orderIndex: index + 1,
+      clip: clip,
+      isOrientationMismatched: isMismatched,
+      showsReferenceOrientation: showsReferenceOrientation,
+      trimImpact: trimImpact
+    )
+    return ClipRowDisplayState(
+      configuration: configuration,
+      showsReorderAccessory: clips.count >= 2,
+      isInteractionDisabled: isInteractionDisabled
+    )
+  }
+
+  func warningDisplayState(for kind: ShareSheetWarningBanner.Kind) -> WarningBannerDisplayState? {
+    guard let banner = warningBanners.first(where: { $0.kind == kind }) else {
+      return nil
+    }
+
+    return WarningBannerDisplayState(
+      banner: banner,
+      isInteractionDisabled: isInteractionDisabled,
+      isAddingClips: isAddingClips,
+      canAddMoreClips: canAddMoreClips
+    )
+  }
+
+  func autoTrimOverrideDisplayState() -> AutoTrimOverrideDisplayState? {
+    guard let interval = autoTrimOverrideInterval else {
+      return nil
+    }
+
+    return AutoTrimOverrideDisplayState(
+      interval: interval,
+      isInteractionDisabled: isInteractionDisabled,
+      isAddingClips: isAddingClips
+    )
+  }
+}
+
 extension UIFont {
   static func monospacedHeadlineFont() -> UIFont {
     let baseFont = UIFont.preferredFont(forTextStyle: .headline)
