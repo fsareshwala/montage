@@ -783,4 +783,67 @@ struct MergeConfigurationAndClipTests {
       expectValidUserFacingCopy(error.errorDescription ?? "")
     }
   }
+
+  @Test("timelineSpans and withAutoTrimEnabled preserve all settings and overlap timing")
+  func timelineSpansAndWithAutoTrimEnabled() {
+    let config = MergeConfiguration(
+      transitionStyle: .crossDissolve,
+      preserveMetadata: false,
+      deleteSourceClipsAfterMerge: true,
+      autoTrimEnabled: true,
+      autoTrimInterval: .fifteenSeconds
+    )
+
+    let overridden = config.withAutoTrimEnabled(false)
+    #expect(overridden.transitionStyle == .crossDissolve)
+    #expect(overridden.preserveMetadata == false)
+    #expect(overridden.deleteSourceClipsAfterMerge == true)
+    #expect(overridden.autoTrimEnabled == false)
+    #expect(overridden.autoTrimInterval == .fifteenSeconds)
+
+    let (spans, fullDuration) = config.timelineSpans(for: [4.0, 1.0, 5.0])
+    #expect(spans.count == 3)
+    #expect(abs(spans[0].start - 0.0) < 0.0001)
+    #expect(abs(spans[0].end - 4.0) < 0.0001)
+    #expect(abs(spans[1].start - 3.55) < 0.0001)
+    #expect(abs(spans[1].end - 4.55) < 0.0001)
+    #expect(abs(spans[2].start - 4.10) < 0.0001)
+    #expect(abs(spans[2].end - 9.10) < 0.0001)
+    #expect(abs(fullDuration - 9.10) < 0.0001)
+
+    let emptyResult = config.timelineSpans(for: [])
+    #expect(emptyResult.spans.isEmpty)
+    #expect(emptyResult.fullDuration == 0)
+  }
+
+  @Test("ClipItem.updatingPhotoAsset enriches asset ID and falls back to existing metadata")
+  func clipItemUpdatingPhotoAsset() {
+    let existingDate = Date(timeIntervalSince1970: 1_700_000_000)
+    let resolvedDate = Date(timeIntervalSince1970: 1_710_000_000)
+    let original = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/clip.mov"),
+      duration: 5.0,
+      naturalSize: CGSize(width: 1920, height: 1080),
+      creationDate: existingDate,
+      filename: "IMG_0001.MOV"
+    )
+
+    let updated = original.updatingPhotoAsset(
+      localIdentifier: "ASSET-1",
+      creationDate: resolvedDate,
+      location: nil
+    )
+    #expect(updated.id == original.id)
+    #expect(updated.assetLocalIdentifier == "ASSET-1")
+    #expect(updated.creationDate == resolvedDate)
+    #expect(updated.filename == "IMG_0001.MOV")
+
+    let fallback = original.updatingPhotoAsset(
+      localIdentifier: "ASSET-2",
+      creationDate: nil,
+      location: nil
+    )
+    #expect(fallback.assetLocalIdentifier == "ASSET-2")
+    #expect(fallback.creationDate == existingDate)
+  }
 }
