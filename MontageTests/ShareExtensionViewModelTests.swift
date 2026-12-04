@@ -1,4 +1,6 @@
+import CoreGraphics
 import Foundation
+import PhotosUI
 import Testing
 
 @testable import Montage
@@ -32,13 +34,14 @@ struct ShareExtensionViewModelTests {
   private func makeClip(
     name: String,
     duration: TimeInterval = 5.0,
+    size: CGSize = CGSize(width: 1080, height: 1920),
     assetID: String? = nil
   ) -> ClipItem {
     ClipItem(
       fileURL: URL(fileURLWithPath: "/tmp/MontageInput/session/\(name).mov"),
       assetLocalIdentifier: assetID,
       duration: duration,
-      naturalSize: CGSize(width: 1080, height: 1920)
+      naturalSize: size
     )
   }
 
@@ -61,6 +64,9 @@ struct ShareExtensionViewModelTests {
     )
 
     #expect(viewModel.isLoadingClips == true)
+    #expect(viewModel.loadingProgressTitle == "Loading Clips…")
+    #expect(viewModel.loadingProgressSubtitle == "Preparing videos for quick reordering…")
+
     await viewModel.loadSharedClips()
     await Task.yield()
 
@@ -68,10 +74,61 @@ struct ShareExtensionViewModelTests {
     #expect(viewModel.clipState.clips == [clip1, clip2])
     #expect(viewModel.loadedCount == 2)
     #expect(viewModel.totalToLoad == 2)
+    #expect(viewModel.loadingProgressTitle == "Loading Clip 2 of 2…")
+    #expect(viewModel.loadingProgressSubtitle == "Preparing videos for quick reordering…")
     #expect(viewModel.errorMessage == nil)
+    #expect(viewModel.displayedErrorMessage == nil)
+    #expect(viewModel.estimatedOutputDuration == 14.0)
+    #expect(viewModel.canSave == true)
+
+    viewModel.totalToLoad = 1
+    #expect(viewModel.loadingProgressSubtitle == "Preparing video…")
   }
 
-  @Test("reorderClips and removeClip update state and clean up only removed clip file")
+  @Test("loadSharedClips surfaces errors and exits cleanly on cancellation")
+  func loadSharedClipsErrorAndCancellation() async {
+    let (settings, cleanup) = makeIsolatedSettings()
+    defer { cleanup() }
+
+    let failingEngine = MockVideoMergeEngine(
+      initialClips: [],
+      initialLoadError: VideoMergeError.unreadableVideo
+    )
+    let failingViewModel = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: failingEngine,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+
+    await failingViewModel.loadSharedClips()
+    #expect(failingViewModel.isLoadingClips == false)
+    #expect(failingViewModel.errorMessage == VideoMergeError.unreadableVideo.errorDescription)
+    #expect(
+      failingViewModel.displayedErrorMessage == VideoMergeError.unreadableVideo.errorDescription
+    )
+
+    let cancelledEngine = MockVideoMergeEngine(
+      initialClips: [],
+      initialLoadError: CancellationError()
+    )
+    let cancelledViewModel = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: cancelledEngine,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+
+    await cancelledViewModel.loadSharedClips()
+    #expect(cancelledViewModel.isLoadingClips == true)
+    #expect(cancelledViewModel.errorMessage == nil)
+  }
+
+  @Test("reorderClips and removeClip update state, ignore unknown IDs, and clean up removed file")
   func reorderAndRemoveClip() async {
     let (settings, cleanup) = makeIsolatedSettings()
     defer { cleanup() }
@@ -97,11 +154,90 @@ struct ShareExtensionViewModelTests {
     #expect(viewModel.errorMessage == nil)
     #expect(viewModel.selectionFeedbackTrigger == 1)
 
+    // Unknown clip ID is a safe no-op.
+    viewModel.removeClip(withID: UUID())
+    #expect(viewModel.clipState.clips.count == 2)
+    #expect(viewModel.selectionFeedbackTrigger == 1)
+    #expect(mockEngine.cleanedSingleClipIDs.isEmpty)
+
     viewModel.removeClip(withID: clip2.id)
     #expect(viewModel.clipState.clips.map(\.id) == [clip1.id])
     #expect(viewModel.selectionFeedbackTrigger == 2)
     #expect(mockEngine.cleanedSingleClipIDs == [clip2.id])
     #expect(viewModel.clipState.allLoadedClips.map(\.id) == [clip1.id, clip2.id])
+    #expect(viewModel.displayedErrorMessage == viewModel.clipState.noticeMessage(for: viewModel.configuration))
+    #expect(viewModel.canSave == false)
+  }
+
+  @Test("Derived interaction, picker, and Auto-Trim toggle guards respect active states")
+  func derivedFlagsAndInteractionGuards() async {
+    let (settings, cleanup) = makeIsolatedSettings(
+      autoTrimEnabled: true,
+      autoTrimInterval: .fifteenSeconds
+    )
+    defer { cleanup() }
+
+    let mockEngine = MockVideoMergeEngine(initialClips: [
+      makeClip(name: "c1", duration: 10.0),
+      makeClip(name: "c2", duration: 10.0),
+    ])
+    let viewModel = ShareExtensionViewModel(
+      extensionItems: [],
+      settings: settings,
+      engine: mockEngine,
+      maxClipCount: 3,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+
+    await viewModel.loadSharedClips()
+
+    #expect(viewModel.isMerging == false)
+    #expect(viewModel.isCompleted == false)
+    #expect(viewModel.isInteractionDisabled == false)
+    #expect(viewModel.estimatedOutputDuration == 15.0)
+
+    viewModel.presentVideoPicker()
+    #expect(viewModel.isShowingVideoPicker == true)
+
+    // Empty picker result dismisses the sheet without starting an add operation.
+    viewModel.handlePickedVideos([])
+    #expect(viewModel.isShowingVideoPicker == false)
+    #expect(viewModel.isAddingClips == false)
+
+    // While adding clips, interaction, Save, picker, merge, and Auto-Trim toggle are blocked.
+    viewModel.isAddingClips = true
+    #expect(viewModel.isInteractionDisabled == true)
+    #expect(viewModel.canSave == false)
+    viewModel.presentVideoPicker()
+    #expect(viewModel.isShowingVideoPicker == false)
+    viewModel.toggleAutoTrimForMerge()
+    #expect(viewModel.isAutoTrimDisabledForMerge == false)
+    #expect(viewModel.startMerge() == nil)
+    viewModel.isAddingClips = false
+
+    // While actively merging, interaction, picker, toggle, and re-entrant merge are blocked.
+    viewModel.mergePhase = .merging(0.4)
+    #expect(viewModel.isMerging == true)
+    #expect(viewModel.isCompleted == false)
+    #expect(viewModel.isInteractionDisabled == true)
+    viewModel.presentVideoPicker()
+    #expect(viewModel.isShowingVideoPicker == false)
+    viewModel.toggleAutoTrimForMerge()
+    #expect(viewModel.isAutoTrimDisabledForMerge == false)
+    #expect(viewModel.startMerge() == nil)
+
+    // Once completed, isMerging is false but interaction remains disabled.
+    viewModel.mergePhase = .completed
+    #expect(viewModel.isMerging == false)
+    #expect(viewModel.isCompleted == true)
+    #expect(viewModel.isInteractionDisabled == true)
+    viewModel.presentVideoPicker()
+    #expect(viewModel.isShowingVideoPicker == false)
+    viewModel.toggleAutoTrimForMerge()
+    #expect(viewModel.isAutoTrimDisabledForMerge == false)
+    #expect(viewModel.startMerge() == nil)
   }
 
   @Test("toggleAutoTrimForMerge overrides effective configuration without mutating AppSettings")
@@ -128,20 +264,23 @@ struct ShareExtensionViewModelTests {
     await viewModel.loadSharedClips()
     #expect(viewModel.configuration.autoTrimEnabled == true)
     #expect(viewModel.autoTrimOverrideInterval == nil)
+    #expect(viewModel.estimatedOutputDuration == 15.0)
 
     viewModel.toggleAutoTrimForMerge()
     #expect(viewModel.configuration.autoTrimEnabled == false)
     #expect(viewModel.autoTrimOverrideInterval == .fifteenSeconds)
+    #expect(viewModel.estimatedOutputDuration == 20.0)
     #expect(settings.autoTrimEnabled == true)
 
     viewModel.toggleAutoTrimForMerge()
     #expect(viewModel.configuration.autoTrimEnabled == true)
     #expect(viewModel.autoTrimOverrideInterval == nil)
+    #expect(viewModel.estimatedOutputDuration == 15.0)
     #expect(settings.autoTrimEnabled == true)
   }
 
-  @Test("addClips clamps incoming providers to remaining clip capacity and appends loaded clips")
-  func addClipsRespectsMaxClipCapacity() async {
+  @Test("addClips clamps incoming providers, ignores empty/full states, and handles errors")
+  func addClipsCapacityAndErrorHandling() async {
     let (settings, cleanup) = makeIsolatedSettings()
     defer { cleanup() }
 
@@ -167,6 +306,20 @@ struct ShareExtensionViewModelTests {
     #expect(viewModel.remainingClipCapacity == 1)
     #expect(viewModel.canAddMoreClips == true)
 
+    // Empty provider array returns nil without mutating state.
+    #expect(viewModel.addClips(from: []) == nil)
+    #expect(viewModel.isAddingClips == false)
+
+    // Non-cancellation error surfaces cleanly and clears isAddingClips.
+    await mockEngine.setAddClipsError(VideoMergeError.unreadableVideo)
+    let failedTask = viewModel.addClips(from: [NSItemProvider()])
+    await failedTask?.value
+    #expect(viewModel.isAddingClips == false)
+    #expect(viewModel.errorMessage == VideoMergeError.unreadableVideo.errorDescription)
+    #expect(viewModel.clipState.clips.count == 2)
+
+    // Successful add clamps providers to remaining capacity (1).
+    await mockEngine.setAddClipsError(nil)
     let task = viewModel.addClips(
       from: [NSItemProvider(), NSItemProvider()],
       assetIdentifiers: ["ID-1", "ID-2"]
@@ -179,6 +332,68 @@ struct ShareExtensionViewModelTests {
     #expect(viewModel.remainingClipCapacity == 0)
     #expect(viewModel.canAddMoreClips == false)
     #expect(viewModel.isAddingClips == false)
+
+    // At capacity, picker and addClips are both blocked.
+    viewModel.presentVideoPicker()
+    #expect(viewModel.isShowingVideoPicker == false)
+    #expect(viewModel.addClips(from: [NSItemProvider()]) == nil)
+  }
+
+  @Test("Overlapping and cancelled addClips tasks preserve latest token state cleanly")
+  func addClipsCancellationAndOverlapRace() async {
+    let (settings, cleanup) = makeIsolatedSettings()
+    defer { cleanup() }
+
+    let existing = makeClip(name: "e1", duration: 5.0)
+    let staleClip = makeClip(name: "stale", duration: 4.0)
+    let latestClip = makeClip(name: "latest", duration: 6.0)
+    let mockEngine = MockVideoMergeEngine(initialClips: [existing])
+
+    let viewModel = ShareExtensionViewModel(
+      extensionItems: [],
+      settings: settings,
+      engine: mockEngine,
+      maxClipCount: 5,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+    await viewModel.loadSharedClips()
+
+    // Case 1: Single cancelled addClips task clears isAddingClips without setting an error.
+    await mockEngine.setAddClipsError(CancellationError())
+    let cancelledTask = viewModel.addClips(from: [NSItemProvider()])
+    await cancelledTask?.value
+    #expect(viewModel.isAddingClips == false)
+    #expect(viewModel.errorMessage == nil)
+    #expect(viewModel.clipState.clips.count == 1)
+
+    // Case 2: Overlapping addClips calls — first is cancelled when second starts.
+    await mockEngine.setAddClipsError(nil)
+    await mockEngine.enqueueAddClipsStep(.suspendThenReturn([staleClip]))
+    await mockEngine.enqueueAddClipsStep(.suspendThenReturn([latestClip]))
+
+    let firstTask = viewModel.addClips(from: [NSItemProvider()])
+    await mockEngine.waitForSuspendedAddCount(1)
+    #expect(viewModel.isAddingClips == true)
+
+    let secondTask = viewModel.addClips(from: [NSItemProvider()])
+    await mockEngine.waitForSuspendedAddCount(2)
+
+    // Resume the first (stale) call while the second call is still in flight.
+    await mockEngine.resumeOldestSuspendedAdd()
+    await firstTask?.value
+
+    // Stale task must NOT clear isAddingClips or append staleClip.
+    #expect(viewModel.isAddingClips == true)
+    #expect(viewModel.clipState.clips.map(\.id) == [existing.id])
+
+    // Resume the latest call and verify only latestClip is appended.
+    await mockEngine.resumeOldestSuspendedAdd()
+    await secondTask?.value
+
+    #expect(viewModel.isAddingClips == false)
+    #expect(viewModel.clipState.clips.map(\.id) == [existing.id, latestClip.id])
   }
 
   @Test("startMerge completes, deletes source assets when enabled, cleans temp files, and ignores late phase updates")
@@ -200,7 +415,7 @@ struct ShareExtensionViewModelTests {
       extensionItems: [],
       settings: settings,
       engine: mockEngine,
-      completionDismissDelayMilliseconds: 0,
+      completionDismissDelayMilliseconds: 10,
       onCancel: {},
       onComplete: {
         didComplete = true
@@ -232,7 +447,7 @@ struct ShareExtensionViewModelTests {
     #expect(viewModel.mergePhase == .completed)
   }
 
-  @Test("startMerge surfaces errors cleanly and cancelAndDismiss cleans up and ignores late callbacks")
+  @Test("startMerge guards insufficient clips, clears phase on cancellation, and surfaces errors")
   func mergeErrorAndCancelHandling() async {
     let (settings, cleanup) = makeIsolatedSettings()
     defer { cleanup() }
@@ -240,8 +455,8 @@ struct ShareExtensionViewModelTests {
     let clip1 = makeClip(name: "c1", duration: 5.0)
     let clip2 = makeClip(name: "c2", duration: 5.0)
     let mockEngine = MockVideoMergeEngine(
-      initialClips: [clip1, clip2],
-      mergeError: VideoMergeError.exportFailed("Disk full")
+      initialClips: [clip1],
+      mergeError: nil
     )
 
     var cancelCount = 0
@@ -259,10 +474,32 @@ struct ShareExtensionViewModelTests {
       }
     )
 
+    // With only 1 clip and Auto-Trim OFF, startMerge returns nil.
     await viewModel.loadSharedClips()
+    #expect(viewModel.startMerge() == nil)
+    #expect(viewModel.mergePhase == nil)
+
+    // Load 2 clips and verify CancellationError clears mergePhase without setting errorMessage.
+    viewModel.clipState.load([clip1, clip2])
+    await mockEngine.setMergeError(CancellationError())
+    let cancelledBySwiftTask = viewModel.startMerge()
+    await cancelledBySwiftTask?.value
+    #expect(viewModel.mergePhase == nil)
+    #expect(viewModel.errorMessage == nil)
+    #expect(completeCount == 0)
+
+    // Verify VideoMergeError.cancelled clears mergePhase without setting errorMessage.
+    await mockEngine.setMergeError(VideoMergeError.cancelled)
+    let cancelledByEngineTask = viewModel.startMerge()
+    await cancelledByEngineTask?.value
+    #expect(viewModel.mergePhase == nil)
+    #expect(viewModel.errorMessage == nil)
+    #expect(completeCount == 0)
+
+    // Verify real export error surfaces errorMessage.
+    await mockEngine.setMergeError(VideoMergeError.exportFailed("Disk full"))
     let failedTask = viewModel.startMerge()
     await failedTask?.value
-
     #expect(viewModel.mergePhase == nil)
     #expect(viewModel.errorMessage == VideoMergeError.exportFailed("Disk full").errorDescription)
     #expect(completeCount == 0)
@@ -281,12 +518,207 @@ struct ShareExtensionViewModelTests {
   }
 }
 
+// MARK: - Scoped Reconfigure Diffing Tests
+
+@Suite("ClipListSnapshotState")
+@MainActor
+struct ClipListSnapshotStateTests {
+
+  private func makeClip(
+    name: String,
+    duration: TimeInterval,
+    size: CGSize
+  ) -> ClipItem {
+    ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/\(name).mov"),
+      duration: duration,
+      naturalSize: size
+    )
+  }
+
+  @Test("Scoped reconfigure only refreshes rows whose display state actually changed")
+  func scopedReconfigureDiffsOnlyChangedRows() {
+    let portrait1 = makeClip(name: "p1", duration: 6.0, size: CGSize(width: 1080, height: 1920))
+    let portrait2 = makeClip(name: "p2", duration: 6.0, size: CGSize(width: 1080, height: 1920))
+    let portrait3 = makeClip(name: "p3", duration: 6.0, size: CGSize(width: 1080, height: 1920))
+
+    var clipState = ShareClipListState()
+    clipState.load([portrait1, portrait2, portrait3])
+    let config = MergeConfiguration()
+
+    let initialState = ClipListSnapshotState(
+      clipState: clipState,
+      configuration: config,
+      autoTrimOverrideInterval: nil,
+      errorMessage: "Initial error",
+      isInteractionDisabled: false,
+      isAddingClips: false,
+      canAddMoreClips: true
+    )
+
+    // First application with nil previousState reconfigures surviving items.
+    let initialSurviving = Set(initialState.rowIdentifiers)
+    #expect(
+      initialState.reconfiguredRows(comparedTo: nil, previousRowIDs: initialSurviving)
+        == initialState.rowIdentifiers
+    )
+
+    // Identical state reconfigures nothing.
+    #expect(
+      initialState.reconfiguredRows(comparedTo: initialState, previousRowIDs: initialSurviving)
+        .isEmpty
+    )
+
+    // Changing only errorMessage reconfigures ONLY `.error`, touching zero clip rows.
+    let updatedErrorState = ClipListSnapshotState(
+      clipState: clipState,
+      configuration: config,
+      autoTrimOverrideInterval: nil,
+      errorMessage: "Updated error",
+      isInteractionDisabled: false,
+      isAddingClips: false,
+      canAddMoreClips: true
+    )
+    #expect(
+      updatedErrorState.reconfiguredRows(
+        comparedTo: initialState,
+        previousRowIDs: Set(initialState.rowIdentifiers)
+      ) == [.error]
+    )
+
+    // Removing the trailing clip leaves surviving clips at identical indices & badges -> zero reconfigured.
+    _ = clipState.removeClip(withID: portrait3.id)
+    let afterTrailingRemoval = ClipListSnapshotState(
+      clipState: clipState,
+      configuration: config,
+      autoTrimOverrideInterval: nil,
+      errorMessage: "Updated error",
+      isInteractionDisabled: false,
+      isAddingClips: false,
+      canAddMoreClips: true
+    )
+    #expect(
+      afterTrailingRemoval.reconfiguredRows(
+        comparedTo: updatedErrorState,
+        previousRowIDs: Set(updatedErrorState.rowIdentifiers)
+      ).isEmpty
+    )
+  }
+
+  @Test("Reordering and banner state toggles reconfigure only affected clips and banners")
+  func reorderAndBannerStateReconfigureScope() {
+    let portrait = makeClip(name: "p1", duration: 10.0, size: CGSize(width: 1080, height: 1920))
+    let landscape = makeClip(name: "l1", duration: 10.0, size: CGSize(width: 1920, height: 1080))
+    let untouched = makeClip(name: "p2", duration: 5.0, size: CGSize(width: 1080, height: 1920))
+
+    var clipState = ShareClipListState()
+    clipState.load([portrait, landscape, untouched])
+    let autoTrimConfig = MergeConfiguration(
+      autoTrimEnabled: true,
+      autoTrimInterval: .fifteenSeconds
+    )
+
+    let beforeReorder = ClipListSnapshotState(
+      clipState: clipState,
+      configuration: autoTrimConfig,
+      autoTrimOverrideInterval: nil,
+      errorMessage: nil,
+      isInteractionDisabled: false,
+      isAddingClips: false,
+      canAddMoreClips: true
+    )
+
+    // Toggle isAddingClips -> only the warning banners (heavyTrim/orientation) reconfigure, NOT clip rows.
+    let whileAdding = ClipListSnapshotState(
+      clipState: clipState,
+      configuration: autoTrimConfig,
+      autoTrimOverrideInterval: nil,
+      errorMessage: nil,
+      isInteractionDisabled: false,
+      isAddingClips: true,
+      canAddMoreClips: true
+    )
+    let addingChanged = whileAdding.reconfiguredRows(
+      comparedTo: beforeReorder,
+      previousRowIDs: Set(beforeReorder.rowIdentifiers)
+    )
+    #expect(addingChanged.contains(.warning(.heavyTrim)))
+    #expect(!addingChanged.contains(.clip(portrait.id)))
+    #expect(!addingChanged.contains(.clip(landscape.id)))
+    #expect(!addingChanged.contains(.clip(untouched.id)))
+
+    // Swap first two clips -> portrait & landscape swap orderIndex and orientation reference/mismatch,
+    // and untouched changes orientation mismatch status because reference flipped to landscape.
+    clipState.reorder(to: [landscape.id, portrait.id, untouched.id])
+    let afterReorder = ClipListSnapshotState(
+      clipState: clipState,
+      configuration: autoTrimConfig,
+      autoTrimOverrideInterval: nil,
+      errorMessage: nil,
+      isInteractionDisabled: false,
+      isAddingClips: false,
+      canAddMoreClips: true
+    )
+    let reorderChanged = afterReorder.reconfiguredRows(
+      comparedTo: beforeReorder,
+      previousRowIDs: Set(beforeReorder.rowIdentifiers)
+    )
+    #expect(reorderChanged.contains(.clip(landscape.id)))
+    #expect(reorderChanged.contains(.clip(portrait.id)))
+    #expect(reorderChanged.contains(.clip(untouched.id)))
+
+    // Auto-Trim override banner reconfigures when interaction state changes without touching clips
+    // when only isAddingClips toggles.
+    let overrideBefore = ClipListSnapshotState(
+      clipState: clipState,
+      configuration: autoTrimConfig.withAutoTrimEnabled(false),
+      autoTrimOverrideInterval: .fifteenSeconds,
+      errorMessage: nil,
+      isInteractionDisabled: false,
+      isAddingClips: false,
+      canAddMoreClips: true
+    )
+    let overrideAdding = ClipListSnapshotState(
+      clipState: clipState,
+      configuration: autoTrimConfig.withAutoTrimEnabled(false),
+      autoTrimOverrideInterval: .fifteenSeconds,
+      errorMessage: nil,
+      isInteractionDisabled: false,
+      isAddingClips: true,
+      canAddMoreClips: true
+    )
+    let overrideChanged = overrideAdding.reconfiguredRows(
+      comparedTo: overrideBefore,
+      previousRowIDs: Set(overrideBefore.rowIdentifiers)
+    )
+    #expect(overrideChanged.contains(.autoTrimOverride))
+    #expect(!overrideChanged.contains(.clip(landscape.id)))
+    #expect(!overrideChanged.contains(.clip(portrait.id)))
+    #expect(!overrideChanged.contains(.clip(untouched.id)))
+
+    // Unknown clip ID returns nil display state.
+    #expect(overrideBefore.clipDisplayState(for: UUID()) == nil)
+  }
+}
+
 // MARK: - Deterministic Mock Engine
 
 private actor MockVideoMergeEngine: VideoMerging {
+  enum AddClipsStep: Sendable {
+    case suspendThenReturn([ClipItem])
+  }
+
   private let initialClips: [ClipItem]
   private let addedClips: [ClipItem]
-  private let mergeError: Error?
+  private let initialLoadError: (any Error)?
+  private var addClipsError: (any Error)?
+  private var mergeError: (any Error)?
+
+  private var queuedAddSteps: [AddClipsStep] = []
+  private var suspendedAddContinuations: [CheckedContinuation<Void, Never>] = []
+  private var suspendedAddWaiters: [(target: Int, continuation: CheckedContinuation<Void, Never>)] =
+    []
+  private var totalSuspendedAdds = 0
 
   private let singleCleanupRecorder = LockedRecorder<UUID>()
   private let allCleanupRecorder = LockedRecorder<[UUID]>()
@@ -300,11 +732,44 @@ private actor MockVideoMergeEngine: VideoMerging {
   init(
     initialClips: [ClipItem],
     addedClips: [ClipItem] = [],
-    mergeError: Error? = nil
+    initialLoadError: (any Error)? = nil,
+    mergeError: (any Error)? = nil
   ) {
     self.initialClips = initialClips
     self.addedClips = addedClips
+    self.initialLoadError = initialLoadError
     self.mergeError = mergeError
+  }
+
+  func setAddClipsError(_ error: (any Error)?) {
+    addClipsError = error
+  }
+
+  func setMergeError(_ error: (any Error)?) {
+    mergeError = error
+  }
+
+  func enqueueAddClipsStep(_ step: AddClipsStep) {
+    queuedAddSteps.append(step)
+  }
+
+  func waitForSuspendedAddCount(_ count: Int) async {
+    if totalSuspendedAdds >= count {
+      return
+    }
+
+    await withCheckedContinuation { continuation in
+      suspendedAddWaiters.append((count, continuation))
+    }
+  }
+
+  func resumeOldestSuspendedAdd() {
+    guard !suspendedAddContinuations.isEmpty else {
+      return
+    }
+
+    let continuation = suspendedAddContinuations.removeFirst()
+    continuation.resume()
   }
 
   nonisolated var cleanedSingleClipIDs: [UUID] {
@@ -319,6 +784,10 @@ private actor MockVideoMergeEngine: VideoMerging {
     from extensionItems: [NSExtensionItem],
     onProgress: (@Sendable (Int, Int) -> Void)?
   ) async throws -> [ClipItem] {
+    if let initialLoadError {
+      throw initialLoadError
+    }
+
     for index in initialClips.indices {
       onProgress?(index + 1, initialClips.count)
     }
@@ -333,6 +802,24 @@ private actor MockVideoMergeEngine: VideoMerging {
   ) async throws -> [ClipItem] {
     lastAddedProviderCount = providers.count
     lastAddedAssetIdentifiers = assetIdentifiers
+
+    if !queuedAddSteps.isEmpty {
+      let step = queuedAddSteps.removeFirst()
+      switch step {
+      case .suspendThenReturn(let clips):
+        await withCheckedContinuation { continuation in
+          suspendedAddContinuations.append(continuation)
+          totalSuspendedAdds += 1
+          notifySuspendedAddWaiters()
+        }
+        return clips
+      }
+    }
+
+    if let addClipsError {
+      throw addClipsError
+    }
+
     return addedClips
   }
 
@@ -370,5 +857,18 @@ private actor MockVideoMergeEngine: VideoMerging {
 
   nonisolated func cleanupTemporaryFiles(for clips: [ClipItem]) {
     allCleanupRecorder.record(clips.map(\.id))
+  }
+
+  private func notifySuspendedAddWaiters() {
+    var remaining: [(target: Int, continuation: CheckedContinuation<Void, Never>)] = []
+    for waiter in suspendedAddWaiters {
+      if totalSuspendedAdds >= waiter.target {
+        waiter.continuation.resume()
+      } else {
+        remaining.append(waiter)
+      }
+    }
+
+    suspendedAddWaiters = remaining
   }
 }

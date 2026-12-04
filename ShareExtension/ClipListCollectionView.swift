@@ -36,58 +36,13 @@ struct ClipListCollectionView: UIViewControllerRepresentable {
 // MARK: - Collection View Controller
 
 final class ClipListCollectionViewController: UIViewController, UICollectionViewDelegate {
-  private enum SectionID: Hashable, Sendable {
-    case error
-    case warning
-    case clips
-  }
-
-  private enum RowID: Hashable, Sendable {
-    case error
-    case warning(ShareSheetWarningBanner.Kind)
-    case autoTrimOverride
-    case clip(UUID)
-  }
-
-  private struct SnapshotState: Equatable {
-    var clips: [ClipItem] = []
-    var errorMessage: String?
-    var warningBanners: [ShareSheetWarningBanner] = []
-    var autoTrimOverrideInterval: TrimInterval?
-    var orientationAudit: ClipOrientationAudit?
-    var trimAudit: ClipTrimAudit?
-    var sectionHeaderTitle = "Drag to Reorder"
-    var isInteractionDisabled = false
-    var isAddingClips = false
-    var canAddMoreClips = true
-  }
-
-  private struct ClipRowDisplayState: Equatable {
-    let configuration: ClipRowContentConfiguration
-    let showsReorderAccessory: Bool
-    let isInteractionDisabled: Bool
-  }
-
-  private struct WarningBannerDisplayState: Equatable {
-    let banner: ShareSheetWarningBanner
-    let isInteractionDisabled: Bool
-    let isAddingClips: Bool
-    let canAddMoreClips: Bool
-  }
-
-  private struct AutoTrimOverrideDisplayState: Equatable {
-    let interval: TrimInterval
-    let isInteractionDisabled: Bool
-    let isAddingClips: Bool
-  }
-
   private var collectionView: UICollectionView!
-  private var dataSource: UICollectionViewDiffableDataSource<SectionID, RowID>!
+  private var dataSource: UICollectionViewDiffableDataSource<ClipListSectionID, ClipListRowID>!
 
   private var clipState = ShareClipListState()
   private var configuration = MergeConfiguration()
-  private var snapshotState = SnapshotState()
-  private var lastAppliedSnapshotState: SnapshotState?
+  private var snapshotState = ClipListSnapshotState()
+  private var lastAppliedSnapshotState: ClipListSnapshotState?
   private var onReorder: (([UUID]) -> Void)?
   private var onRemove: ((UUID) -> Void)?
   private var onAddClips: (() -> Void)?
@@ -124,8 +79,8 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     let previousState = snapshotState
     self.clipState = props.clipState
     self.configuration = props.configuration
-    self.snapshotState = makeSnapshotState(
-      from: props.clipState,
+    self.snapshotState = ClipListSnapshotState(
+      clipState: props.clipState,
       configuration: props.configuration,
       autoTrimOverrideInterval: props.autoTrimOverrideInterval,
       errorMessage: props.errorMessage,
@@ -148,29 +103,6 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       let shouldAnimate = lastAppliedSnapshotState != nil
       applySnapshot(animatingDifferences: shouldAnimate)
     }
-  }
-
-  private func makeSnapshotState(
-    from clipState: ShareClipListState,
-    configuration: MergeConfiguration,
-    autoTrimOverrideInterval: TrimInterval?,
-    errorMessage: String?,
-    isInteractionDisabled: Bool,
-    isAddingClips: Bool,
-    canAddMoreClips: Bool
-  ) -> SnapshotState {
-    SnapshotState(
-      clips: clipState.clips,
-      errorMessage: errorMessage,
-      warningBanners: clipState.warningBanners(for: configuration),
-      autoTrimOverrideInterval: autoTrimOverrideInterval,
-      orientationAudit: clipState.orientationAudit,
-      trimAudit: clipState.trimAudit(for: configuration),
-      sectionHeaderTitle: clipState.sectionHeaderTitle,
-      isInteractionDisabled: isInteractionDisabled,
-      isAddingClips: isAddingClips,
-      canAddMoreClips: canAddMoreClips
-    )
   }
 
   // MARK: - Layout and Swipe Actions
@@ -196,7 +128,7 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     }
   }
 
-  private func sectionID(at sectionIndex: Int) -> SectionID? {
+  private func sectionID(at sectionIndex: Int) -> ClipListSectionID? {
     guard let dataSource else {
       return nil
     }
@@ -249,8 +181,8 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       return
     }
 
-    snapshotState = makeSnapshotState(
-      from: clipState,
+    snapshotState = ClipListSnapshotState(
+      clipState: clipState,
       configuration: configuration,
       autoTrimOverrideInterval: snapshotState.autoTrimOverrideInterval,
       errorMessage: clipState.noticeMessage(for: configuration),
@@ -393,7 +325,7 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       [weak self] cell, _, clipID in
       guard
         let self,
-        let displayState = self.clipDisplayState(for: clipID, in: self.snapshotState)
+        let displayState = self.snapshotState.clipDisplayState(for: clipID)
       else {
         return
       }
@@ -437,7 +369,7 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       cell.invalidateIntrinsicContentSize()
     }
 
-    dataSource = UICollectionViewDiffableDataSource<SectionID, RowID>(
+    dataSource = UICollectionViewDiffableDataSource<ClipListSectionID, ClipListRowID>(
       collectionView: collectionView
     ) { collectionView, indexPath, row in
       switch row {
@@ -530,8 +462,8 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
         }
 
       self.clipState.reorder(to: orderedIDs)
-      self.snapshotState = self.makeSnapshotState(
-        from: self.clipState,
+      self.snapshotState = ClipListSnapshotState(
+        clipState: self.clipState,
         configuration: self.configuration,
         autoTrimOverrideInterval: self.snapshotState.autoTrimOverrideInterval,
         errorMessage: self.clipState.noticeMessage(for: self.configuration),
@@ -562,14 +494,16 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     let previousItemIDs = Set(dataSource.snapshot().itemIdentifiers)
     let previousState = lastAppliedSnapshotState
 
-    var snapshot = NSDiffableDataSourceSnapshot<SectionID, RowID>()
+    var snapshot = NSDiffableDataSourceSnapshot<ClipListSectionID, ClipListRowID>()
 
     if snapshotState.errorMessage != nil {
       snapshot.appendSections([.error])
       snapshot.appendItems([.error], toSection: .error)
     }
 
-    var warningRows: [RowID] = snapshotState.warningBanners.map { RowID.warning($0.kind) }
+    var warningRows: [ClipListRowID] = snapshotState.warningBanners.map {
+      ClipListRowID.warning($0.kind)
+    }
     if snapshotState.autoTrimOverrideInterval != nil {
       warningRows.append(.autoTrimOverride)
     }
@@ -581,16 +515,13 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
 
     if !snapshotState.clips.isEmpty {
       snapshot.appendSections([.clips])
-      snapshot.appendItems(snapshotState.clips.map { RowID.clip($0.id) }, toSection: .clips)
+      snapshot.appendItems(snapshotState.clips.map { ClipListRowID.clip($0.id) }, toSection: .clips)
     }
 
-    let changedItems = snapshot.itemIdentifiers.filter { row in
-      guard previousItemIDs.contains(row) else {
-        return false
-      }
-
-      return shouldReconfigureRow(row, from: previousState, to: snapshotState)
-    }
+    let changedItems = snapshotState.reconfiguredRows(
+      comparedTo: previousState,
+      previousRowIDs: previousItemIDs
+    )
     if !changedItems.isEmpty {
       snapshot.reconfigureItems(changedItems)
     }
@@ -606,88 +537,6 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       )
     }
     updateClipsSectionHeader()
-  }
-
-  private func shouldReconfigureRow(
-    _ row: RowID,
-    from previousState: SnapshotState?,
-    to currentState: SnapshotState
-  ) -> Bool {
-    guard let previousState else {
-      return true
-    }
-
-    switch row {
-    case .error:
-      return previousState.errorMessage != currentState.errorMessage
-    case .warning(let kind):
-      return warningDisplayState(for: kind, in: previousState)
-        != warningDisplayState(for: kind, in: currentState)
-    case .autoTrimOverride:
-      return autoTrimOverrideDisplayState(in: previousState)
-        != autoTrimOverrideDisplayState(in: currentState)
-    case .clip(let clipID):
-      return clipDisplayState(for: clipID, in: previousState)
-        != clipDisplayState(for: clipID, in: currentState)
-    }
-  }
-
-  private func clipDisplayState(
-    for clipID: UUID,
-    in state: SnapshotState
-  ) -> ClipRowDisplayState? {
-    guard let index = state.clips.firstIndex(where: { $0.id == clipID }) else {
-      return nil
-    }
-
-    let clip = state.clips[index]
-    let isMismatched = state.orientationAudit?.isMismatched(clip) ?? false
-    let hasMismatches = state.orientationAudit?.hasMismatches ?? false
-    let showsReferenceOrientation = index == 0 && hasMismatches
-    let trimImpact = state.trimAudit?.impact(for: clip)
-
-    let configuration = ClipRowContentConfiguration(
-      orderIndex: index + 1,
-      clip: clip,
-      isOrientationMismatched: isMismatched,
-      showsReferenceOrientation: showsReferenceOrientation,
-      trimImpact: trimImpact
-    )
-    return ClipRowDisplayState(
-      configuration: configuration,
-      showsReorderAccessory: state.clips.count >= 2,
-      isInteractionDisabled: state.isInteractionDisabled
-    )
-  }
-
-  private func warningDisplayState(
-    for kind: ShareSheetWarningBanner.Kind,
-    in state: SnapshotState
-  ) -> WarningBannerDisplayState? {
-    guard let banner = state.warningBanners.first(where: { $0.kind == kind }) else {
-      return nil
-    }
-
-    return WarningBannerDisplayState(
-      banner: banner,
-      isInteractionDisabled: state.isInteractionDisabled,
-      isAddingClips: state.isAddingClips,
-      canAddMoreClips: state.canAddMoreClips
-    )
-  }
-
-  private func autoTrimOverrideDisplayState(
-    in state: SnapshotState
-  ) -> AutoTrimOverrideDisplayState? {
-    guard let interval = state.autoTrimOverrideInterval else {
-      return nil
-    }
-
-    return AutoTrimOverrideDisplayState(
-      interval: interval,
-      isInteractionDisabled: state.isInteractionDisabled,
-      isAddingClips: state.isAddingClips
-    )
   }
 
   private func updateClipsSectionHeader() {
