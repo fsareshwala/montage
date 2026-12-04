@@ -289,20 +289,11 @@ struct ShareExtensionView: View {
 
   private func makeEffectiveConfiguration() -> MergeConfiguration {
     let base = settings.makeConfiguration()
-    let effectiveAutoTrimEnabled: Bool
     if isAutoTrimDisabledForMerge {
-      effectiveAutoTrimEnabled = false
+      return base.withAutoTrimEnabled(false)
     } else {
-      effectiveAutoTrimEnabled = base.autoTrimEnabled
+      return base
     }
-
-    return MergeConfiguration(
-      transitionStyle: base.transitionStyle,
-      preserveMetadata: base.preserveMetadata,
-      deleteSourceClipsAfterMerge: base.deleteSourceClipsAfterMerge,
-      autoTrimEnabled: effectiveAutoTrimEnabled,
-      autoTrimInterval: base.autoTrimInterval
-    )
   }
 
   private func presentVideoPicker() {

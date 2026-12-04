@@ -90,6 +90,17 @@ public nonisolated struct SingleClipTrimPlan: Sendable, Equatable {
   }
 }
 
+/// Start and end timestamps for a single clip within a merged timeline before auto-trimming.
+public nonisolated struct ClipTimelineSpan: Sendable, Equatable {
+  public let index: Int
+  public let start: TimeInterval
+  public let end: TimeInterval
+
+  public var duration: TimeInterval {
+    max(0, end - start)
+  }
+}
+
 /// Immutable, Sendable snapshot of merge preferences for off-main-actor video processing.
 public nonisolated struct MergeConfiguration: Sendable, Equatable {
   /// Fixed duration in seconds used for all animated transitions between clips.
@@ -179,30 +190,58 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
     }
   }
 
+  /// Returns a copy of this configuration with `autoTrimEnabled` overridden while preserving
+  /// all other preferences.
+  public func withAutoTrimEnabled(_ enabled: Bool) -> MergeConfiguration {
+    MergeConfiguration(
+      transitionStyle: transitionStyle,
+      preserveMetadata: preserveMetadata,
+      deleteSourceClipsAfterMerge: deleteSourceClipsAfterMerge,
+      autoTrimEnabled: enabled,
+      autoTrimInterval: autoTrimInterval
+    )
+  }
+
+  /// Computes contiguous timeline start/end spans for each clip after accounting for transition
+  /// overlaps, along with the pre-trim total duration.
+  public func timelineSpans(
+    for clipDurations: [TimeInterval]
+  ) -> (spans: [ClipTimelineSpan], fullDuration: TimeInterval) {
+    guard !clipDurations.isEmpty else {
+      return ([], 0)
+    }
+
+    var spans: [ClipTimelineSpan] = []
+    spans.reserveCapacity(clipDurations.count)
+    var cursor: TimeInterval = 0
+
+    for (index, rawDuration) in clipDurations.enumerated() {
+      let clipDuration = max(0, rawDuration)
+      if index > 0 {
+        cursor -= effectiveTransitionDuration(
+          between: max(0, clipDurations[index - 1]),
+          and: clipDuration
+        )
+        cursor = max(0, cursor)
+      }
+
+      let start = cursor
+      let end = start + clipDuration
+      spans.append(ClipTimelineSpan(index: index, start: start, end: end))
+      cursor = end
+    }
+
+    return (spans, max(0, cursor))
+  }
+
   /// Estimates the final output video duration given an ordered list of clip durations.
   public func estimatedOutputDuration(for clipDurations: [TimeInterval]) -> TimeInterval {
-    guard !clipDurations.isEmpty else {
-      return 0
+    let (_, fullDuration) = timelineSpans(for: clipDurations)
+    if let trimmed = trimmedDuration(for: fullDuration) {
+      return trimmed
     }
 
-    var total = clipDurations.reduce(0, +)
-
-    if transitionStyle != .none, clipDurations.count > 1 {
-      for index in 0..<(clipDurations.count - 1) {
-        total -= effectiveTransitionDuration(
-          between: clipDurations[index],
-          and: clipDurations[index + 1]
-        )
-      }
-    }
-
-    total = max(0, total)
-
-    if let trimmed = trimmedDuration(for: total) {
-      total = trimmed
-    }
-
-    return total
+    return fullDuration
   }
 }
 

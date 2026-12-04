@@ -205,26 +205,7 @@ public nonisolated struct ClipTrimAudit: Sendable, Equatable {
       return nil
     }
 
-    var spans: [(clip: ClipItem, position: Int, start: TimeInterval, end: TimeInterval)] = []
-    spans.reserveCapacity(clips.count)
-    var cursor: TimeInterval = 0
-
-    for (index, clip) in clips.enumerated() {
-      if index > 0 {
-        cursor -= configuration.effectiveTransitionDuration(
-          between: clips[index - 1].duration,
-          and: clip.duration
-        )
-        cursor = max(0, cursor)
-      }
-
-      let start = cursor
-      let end = start + max(0, clip.duration)
-      spans.append((clip: clip, position: index + 1, start: start, end: end))
-      cursor = end
-    }
-
-    let fullDuration = cursor
+    let (spans, fullDuration) = configuration.timelineSpans(for: clips.map(\.duration))
     guard
       let targetDuration = configuration.trimmedDuration(for: fullDuration),
       targetDuration > 0,
@@ -235,11 +216,12 @@ public nonisolated struct ClipTrimAudit: Sendable, Equatable {
 
     var heavilyTrimmed: [ClipTrimImpact] = []
     for span in spans {
-      let duration = span.end - span.start
+      let duration = span.duration
       guard duration > 0 else {
         continue
       }
 
+      let clip = clips[span.index]
       let keptEnd = min(span.end, targetDuration)
       let keptDuration = max(0, keptEnd - span.start)
       let trimmedDuration = max(0, duration - keptDuration)
@@ -258,8 +240,8 @@ public nonisolated struct ClipTrimAudit: Sendable, Equatable {
       if isCompletelyRemoved || fraction > Self.heavyTrimThreshold {
         heavilyTrimmed.append(
           ClipTrimImpact(
-            clipID: span.clip.id,
-            clipPosition: span.position,
+            clipID: clip.id,
+            clipPosition: span.index + 1,
             originalDuration: duration,
             trimmedDuration: trimmedDuration,
             trimmedFraction: fraction,
@@ -573,6 +555,27 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
   /// Short localized capture time string (e.g. `10:14 AM`), if available.
   public var formattedCaptureTime: String? {
     creationDate?.formatted(date: .omitted, time: .shortened)
+  }
+
+  /// Returns a copy of this clip enriched with resolved PhotoKit asset metadata while preserving
+  /// any existing creation date or location when PhotoKit values are absent.
+  public func updatingPhotoAsset(
+    localIdentifier: String,
+    creationDate resolvedDate: Date?,
+    location resolvedLocation: CLLocation?
+  ) -> ClipItem {
+    ClipItem(
+      id: id,
+      fileURL: fileURL,
+      assetLocalIdentifier: localIdentifier,
+      duration: duration,
+      thumbnail: thumbnail,
+      naturalSize: naturalSize,
+      preferredTransform: preferredTransform,
+      creationDate: resolvedDate ?? creationDate,
+      location: resolvedLocation ?? location,
+      filename: filename
+    )
   }
 }
 
