@@ -105,6 +105,15 @@ public actor VideoMergeEngine {
   /// Low-resolution thumbnail cap to keep Share Extension memory well under 120 MB.
   public nonisolated static let thumbnailMaxSize = CGSize(width: 240, height: 240)
 
+  /// Subdirectory under `temporaryDirectory` used to stage incoming Share Sheet clip copies.
+  nonisolated static let inputDirectoryName = "MontageInput"
+
+  /// Subdirectory under the shared App Group container used to stage temporary video exports.
+  nonisolated static let exportDirectoryName = "MontageExports"
+
+  /// Default age threshold (1 hour) after which abandoned temporary files are swept.
+  public nonisolated static let staleTemporaryFileAge: TimeInterval = 3600
+
   /// Standard 600 Hz timescale evenly divisible by 24, 25, 30, and 60 fps.
   private static let compositionTimescale: CMTimeScale = 600
 
@@ -169,8 +178,10 @@ public actor VideoMergeEngine {
       return []
     }
 
+    Self.cleanupStaleTemporaryFiles()
+
     let sessionDir = FileManager.default.temporaryDirectory
-      .appendingPathComponent("MontageInput", isDirectory: true)
+      .appendingPathComponent(Self.inputDirectoryName, isDirectory: true)
       .appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: sessionDir, withIntermediateDirectories: true)
 
@@ -203,7 +214,7 @@ public actor VideoMergeEngine {
   /// Removes the temporary input video file for a single removed clip without touching
   /// sibling files in the session directory.
   public nonisolated func cleanupTemporaryFile(for clip: ClipItem) {
-    guard clip.fileURL.deletingLastPathComponent().path.contains("MontageInput") else {
+    guard clip.fileURL.deletingLastPathComponent().path.contains(Self.inputDirectoryName) else {
       return
     }
 
@@ -218,8 +229,54 @@ public actor VideoMergeEngine {
       try? FileManager.default.removeItem(at: clip.fileURL)
     }
 
-    for dir in parentDirs where dir.path.contains("MontageInput") {
+    for dir in parentDirs where dir.path.contains(Self.inputDirectoryName) {
       try? FileManager.default.removeItem(at: dir)
+    }
+  }
+
+  /// Removes orphaned staging directories and temporary exports older than `olderThan` seconds
+  /// (for example, files left behind if iOS terminates the Share Extension mid-export).
+  public nonisolated static func cleanupStaleTemporaryFiles(
+    olderThan age: TimeInterval = staleTemporaryFileAge,
+    now: Date = Date(),
+    directories: [URL]? = nil
+  ) {
+    let targetDirectories =
+      directories ?? [
+        FileManager.default.temporaryDirectory.appendingPathComponent(
+          inputDirectoryName,
+          isDirectory: true
+        ),
+        AppSettings.sharedContainerURL.appendingPathComponent(
+          exportDirectoryName,
+          isDirectory: true
+        ),
+      ]
+
+    let cutoff = now.addingTimeInterval(-max(0, age))
+    let keys: Set<URLResourceKey> = [.contentModificationDateKey, .creationDateKey]
+
+    for directory in targetDirectories {
+      guard
+        let entries = try? FileManager.default.contentsOfDirectory(
+          at: directory,
+          includingPropertiesForKeys: Array(keys),
+          options: [.skipsHiddenFiles]
+        )
+      else {
+        continue
+      }
+
+      for entry in entries {
+        guard let values = try? entry.resourceValues(forKeys: keys) else {
+          continue
+        }
+
+        let timestamp = values.contentModificationDate ?? values.creationDate
+        if let timestamp, timestamp < cutoff {
+          try? FileManager.default.removeItem(at: entry)
+        }
+      }
     }
   }
 
@@ -247,7 +304,7 @@ public actor VideoMergeEngine {
 
     // 1. Prepare temporary export destination inside the shared App Group container.
     let exportDir = AppSettings.sharedContainerURL
-      .appendingPathComponent("MontageExports", isDirectory: true)
+      .appendingPathComponent(Self.exportDirectoryName, isDirectory: true)
     try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
 
     let outputURL = exportDir.appendingPathComponent("Montage-\(UUID().uuidString).mov")
