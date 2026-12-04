@@ -17,7 +17,7 @@ public nonisolated final class VideoAssetExporter: Sendable {
   public func export(
     composition: AVComposition,
     presetName: String,
-    videoComposition: AVVideoComposition,
+    videoComposition: AVVideoComposition?,
     audioMix: AVAudioMix?,
     timeRange: CMTimeRange?,
     outputURL: URL,
