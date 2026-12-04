@@ -1,5 +1,6 @@
 import Foundation
 import Photos
+import UICompatibility
 import XCTest
 
 /// End-to-end UI tests exercising the real iOS Photos Share Sheet to ensure Montage's
@@ -562,11 +563,7 @@ final class PhotosShareSheetUITests: XCTestCase {
         break
       }
 
-      if #available(iOS 16, *) {
-        try? await Task.sleep(for: .milliseconds(200))
-      } else {
-        try? await Task.sleep(nanoseconds: 200_000_000)
-      }
+      try? await TaskSleepCompatibility.shared.sleep(milliseconds: 200)
     }
 
     return await authTask.value

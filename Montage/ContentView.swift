@@ -1,6 +1,7 @@
 import OtherApps
 import Photos
 import SwiftUI
+import UICompatibility
 import UIKit
 
 /// A single step displayed in the host app's "How It Works" quick guide.

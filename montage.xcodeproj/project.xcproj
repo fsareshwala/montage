@@ -15,7 +15,7 @@
       "kind": "remote",
       "repository": "https://github.com/fsareshwala/ios-shared.git",
       "version": {
-        "version": "1.0.0",
+        "version": "1.1.0",
       },
     },
   ],
@@ -76,6 +76,11 @@
           "product-name": "OtherApps",
           "build-phase": { "build-phase": "frameworks" },
         },
+        {
+          "package": "ios-shared",
+          "product-name": "UICompatibility",
+          "build-phase": { "build-phase": "frameworks" },
+        },
       ],
       "build-settings": {
         "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
@@ -124,6 +129,13 @@
         "frameworks",
         "resources",
       ],
+      "package-product-members": [
+        {
+          "package": "ios-shared",
+          "product-name": "UICompatibility",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
       "build-settings": {
         "CODE_SIGN_ENTITLEMENTS": "ShareExtension/ShareExtension.entitlements",
         "CODE_SIGN_STYLE": "Automatic",
@@ -167,6 +179,13 @@
         "frameworks",
         "resources",
       ],
+      "package-product-members": [
+        {
+          "package": "ios-shared",
+          "product-name": "UICompatibility",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
       "build-settings": {
         "BUNDLE_LOADER": "$(TEST_HOST)",
         "CODE_SIGN_STYLE": "Automatic",
@@ -198,6 +217,13 @@
         "compile-sources",
         "frameworks",
         "resources",
+      ],
+      "package-product-members": [
+        {
+          "package": "ios-shared",
+          "product-name": "UICompatibility",
+          "build-phase": { "build-phase": "frameworks" },
+        },
       ],
       "build-settings": {
         "CODE_SIGN_STYLE": "Automatic",
