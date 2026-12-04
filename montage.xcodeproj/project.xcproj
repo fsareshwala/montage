@@ -50,6 +50,7 @@
     },
     { "kind": "folder", "path": "Shared", "target-membership": [ "Montage", "ShareExtension" ] },
     { "kind": "folder", "path": "TestSupport", "target-membership": [ "MontageTests", "MontageUITests" ] },
+    { "path": "PRIVACY.md", "target-membership": [ "MontageTests/resources" ] },
   ],
   "targets": [
     {

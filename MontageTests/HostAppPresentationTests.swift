@@ -130,10 +130,10 @@ struct HostAppPresentationTests {
 
   @Test("PrivacyPolicyView stays verbatim in sync with PRIVACY.md")
   func privacyPolicyMatchesMarkdownSource() throws {
-    let privacyURL = URL(fileURLWithPath: #filePath)
-      .deletingLastPathComponent()
-      .deletingLastPathComponent()
-      .appendingPathComponent("PRIVACY.md")
+    let privacyURL = try #require(
+      Bundle(for: BundleToken.self).url(forResource: "PRIVACY", withExtension: "md"),
+      "PRIVACY.md must be bundled as a resource in MontageTests"
+    )
     let markdown = try String(contentsOf: privacyURL, encoding: .utf8)
 
     let rawBlocks = markdown
@@ -201,3 +201,5 @@ struct HostAppPresentationTests {
     expectRendersSafely(Form { OtherAppsView() }, in: CGSize(width: 390, height: 400))
   }
 }
+
+private final class BundleToken {}
