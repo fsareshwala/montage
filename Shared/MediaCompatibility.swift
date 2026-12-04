@@ -7,9 +7,24 @@ import UIKit
 
 // MARK: - Video Asset Exporter Compatibility
 
+/// Protocol abstracting `VideoAssetExporter` so `VideoMergeEngine` export fallback
+/// and cancellation paths can be unit tested deterministically.
+public nonisolated protocol VideoAssetExporting: Sendable {
+  func export(
+    composition: AVComposition,
+    presetName: String,
+    videoComposition: AVVideoComposition?,
+    audioMix: AVAudioMix?,
+    timeRange: CMTimeRange?,
+    outputURL: URL,
+    fileType: AVFileType,
+    onProgress: @escaping @Sendable (Double) -> Void
+  ) async throws
+}
+
 /// Single-API exporter for `AVComposition` assets that hides the difference between
 /// iOS 18+'s `states(updateInterval:)` / `export(to:as:)` API and iOS 15–17's `export()` API.
-public nonisolated final class VideoAssetExporter: Sendable {
+public nonisolated final class VideoAssetExporter: VideoAssetExporting {
   public static let shared = VideoAssetExporter()
 
   public init() {}
