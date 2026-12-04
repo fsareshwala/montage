@@ -110,20 +110,17 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
   public static let autoTrimTolerance: TimeInterval = 0.01
 
   public let transitionStyle: TransitionStyle
-  public let preserveMetadata: Bool
   public let deleteSourceClipsAfterMerge: Bool
   public let autoTrimEnabled: Bool
   public let autoTrimInterval: TrimInterval
 
   public init(
     transitionStyle: TransitionStyle = .none,
-    preserveMetadata: Bool = true,
     deleteSourceClipsAfterMerge: Bool = false,
     autoTrimEnabled: Bool = false,
     autoTrimInterval: TrimInterval = .thirtySeconds
   ) {
     self.transitionStyle = transitionStyle
-    self.preserveMetadata = preserveMetadata
     self.deleteSourceClipsAfterMerge = deleteSourceClipsAfterMerge
     self.autoTrimEnabled = autoTrimEnabled
     self.autoTrimInterval = autoTrimInterval
@@ -195,7 +192,6 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
   public func withAutoTrimEnabled(_ enabled: Bool) -> MergeConfiguration {
     MergeConfiguration(
       transitionStyle: transitionStyle,
-      preserveMetadata: preserveMetadata,
       deleteSourceClipsAfterMerge: deleteSourceClipsAfterMerge,
       autoTrimEnabled: enabled,
       autoTrimInterval: autoTrimInterval
@@ -265,7 +261,6 @@ public final class AppSettings: ObservableObject {
 
   private enum Keys {
     static let transitionStyle = "transitionStyle"
-    static let preserveMetadata = "preserveMetadata"
     static let deleteSourceClipsAfterMerge = "deleteSourceClipsAfterMerge"
     static let autoTrimEnabled = "autoTrimEnabled"
     static let autoTrimInterval = "autoTrimInterval"
@@ -276,12 +271,6 @@ public final class AppSettings: ObservableObject {
   @Published public var transitionStyle: TransitionStyle {
     didSet {
       defaults.set(transitionStyle.rawValue, forKey: Keys.transitionStyle)
-    }
-  }
-
-  @Published public var preserveMetadata: Bool {
-    didSet {
-      defaults.set(preserveMetadata, forKey: Keys.preserveMetadata)
     }
   }
 
@@ -305,7 +294,6 @@ public final class AppSettings: ObservableObject {
 
   private struct StoredValues {
     let transitionStyle: TransitionStyle
-    let preserveMetadata: Bool
     let deleteSourceClipsAfterMerge: Bool
     let autoTrimEnabled: Bool
     let autoTrimInterval: TrimInterval
@@ -316,13 +304,6 @@ public final class AppSettings: ObservableObject {
       defaults.string(forKey: Keys.transitionStyle).flatMap(TransitionStyle.init(rawValue:))
       ?? .none
 
-    let preserveMetadata: Bool
-    if defaults.object(forKey: Keys.preserveMetadata) != nil {
-      preserveMetadata = defaults.bool(forKey: Keys.preserveMetadata)
-    } else {
-      preserveMetadata = true
-    }
-
     let deleteSourceClipsAfterMerge = defaults.bool(forKey: Keys.deleteSourceClipsAfterMerge)
     let autoTrimEnabled = defaults.bool(forKey: Keys.autoTrimEnabled)
     let autoTrimInterval =
@@ -330,7 +311,6 @@ public final class AppSettings: ObservableObject {
 
     return StoredValues(
       transitionStyle: transitionStyle,
-      preserveMetadata: preserveMetadata,
       deleteSourceClipsAfterMerge: deleteSourceClipsAfterMerge,
       autoTrimEnabled: autoTrimEnabled,
       autoTrimInterval: autoTrimInterval
@@ -351,7 +331,6 @@ public final class AppSettings: ObservableObject {
 
     let stored = Self.loadStoredValues(from: suite)
     self.transitionStyle = stored.transitionStyle
-    self.preserveMetadata = stored.preserveMetadata
     self.deleteSourceClipsAfterMerge = stored.deleteSourceClipsAfterMerge
     self.autoTrimEnabled = stored.autoTrimEnabled
     self.autoTrimInterval = stored.autoTrimInterval
@@ -362,10 +341,6 @@ public final class AppSettings: ObservableObject {
     let stored = Self.loadStoredValues(from: defaults)
     if transitionStyle != stored.transitionStyle {
       transitionStyle = stored.transitionStyle
-    }
-
-    if preserveMetadata != stored.preserveMetadata {
-      preserveMetadata = stored.preserveMetadata
     }
 
     if deleteSourceClipsAfterMerge != stored.deleteSourceClipsAfterMerge {
@@ -385,7 +360,6 @@ public final class AppSettings: ObservableObject {
   public func makeConfiguration() -> MergeConfiguration {
     MergeConfiguration(
       transitionStyle: transitionStyle,
-      preserveMetadata: preserveMetadata,
       deleteSourceClipsAfterMerge: deleteSourceClipsAfterMerge,
       autoTrimEnabled: autoTrimEnabled,
       autoTrimInterval: autoTrimInterval

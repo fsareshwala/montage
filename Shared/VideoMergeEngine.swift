@@ -329,12 +329,11 @@ public actor VideoMergeEngine {
 
     try Task.checkCancellation()
 
-    // 3. Save exported video to Photo Library and attach first clip's metadata if enabled.
+    // 3. Save exported video to Photo Library and copy the first clip's original date and location.
     onPhaseChange?(.saving)
     let firstClip = clips.first
     let savedID = try await saveVideoToPhotoLibrary(
       fileURL: outputURL,
-      preserveMetadata: configuration.preserveMetadata,
       creationDate: firstClip?.creationDate,
       location: firstClip?.location
     )
@@ -1181,7 +1180,6 @@ public actor VideoMergeEngine {
 
   private func saveVideoToPhotoLibrary(
     fileURL: URL,
-    preserveMetadata: Bool,
     creationDate: Date?,
     location: CLLocation?
   ) async throws -> String? {
@@ -1193,14 +1191,12 @@ public actor VideoMergeEngine {
       resourceOptions.shouldMoveFile = false
       creationRequest.addResource(with: .video, fileURL: fileURL, options: resourceOptions)
 
-      if preserveMetadata {
-        if let creationDate {
-          creationRequest.creationDate = creationDate
-        }
+      if let creationDate {
+        creationRequest.creationDate = creationDate
+      }
 
-        if let location {
-          creationRequest.location = location
-        }
+      if let location {
+        creationRequest.location = location
       }
 
       savedIdentifier.value = creationRequest.placeholderForCreatedAsset?.localIdentifier
