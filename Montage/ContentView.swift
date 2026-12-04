@@ -339,14 +339,6 @@ struct ContentView: View {
       )
 
       SettingToggleRow(
-        title: HostAppContent.sourceCleanupTitle,
-        description: HostAppContent.sourceCleanupDescription,
-        systemImage: "trash",
-        color: .red,
-        isOn: $settings.deleteSourceClipsAfterMerge
-      )
-
-      SettingToggleRow(
         title: HostAppContent.autoTrimTitle,
         description: HostAppContent.autoTrimDescription,
         systemImage: "scissors",
@@ -362,6 +354,14 @@ struct ContentView: View {
           selection: $settings.autoTrimInterval
         )
       }
+
+      SettingToggleRow(
+        title: HostAppContent.sourceCleanupTitle,
+        description: HostAppContent.sourceCleanupDescription,
+        systemImage: "trash",
+        color: .red,
+        isOn: $settings.deleteSourceClipsAfterMerge
+      )
     } header: {
       Text(HostAppContent.settingsSectionTitle)
     } footer: {
