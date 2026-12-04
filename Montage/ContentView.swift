@@ -134,17 +134,13 @@ enum HostAppContent {
     ]
   }
 
-  static let transitionsSectionTitle = "Transitions"
-  static let transitionStyleTitle = "Transition Style"
-
-  static let hygieneSectionTitle = "Photo Library Hygiene"
-  static let hygieneSectionFooter =
+  static let settingsSectionTitle = "Settings"
+  static let settingsSectionFooter =
     "Montage automatically copies the capture date, time, and GPS location from the first clip onto the saved video."
+  static let transitionStyleTitle = "Transition Style"
   static let sourceCleanupTitle = "Post-Merge Source Cleanup"
   static let sourceCleanupDescription =
     "Prompt to delete the individual source clips from Photos after the merged montage is saved."
-
-  static let uniformLengthSectionTitle = "Uniform Video Length"
   static let autoTrimTitle = "Auto-Trim to Fixed Intervals"
   static let autoTrimDescription =
     "Trim exported videos down to the nearest fixed interval. Also lets you share a single clip to trim off extra footage. Videos shorter than one interval are untouched."
@@ -173,13 +169,11 @@ enum HostAppContent {
       statusSectionTitle,
       openSettingsButtonTitle,
       howItWorksSectionTitle,
-      transitionsSectionTitle,
+      settingsSectionTitle,
+      settingsSectionFooter,
       transitionStyleTitle,
-      hygieneSectionTitle,
-      hygieneSectionFooter,
       sourceCleanupTitle,
       sourceCleanupDescription,
-      uniformLengthSectionTitle,
       autoTrimTitle,
       autoTrimDescription,
       trimIntervalTitle,
@@ -232,9 +226,7 @@ struct ContentView: View {
         }
 
         howItWorksSection
-        transitionsSection
-        hygieneSection
-        uniformLengthSection
+        settingsSection
         aboutSection
         otherAppsSection
       }
@@ -336,22 +328,16 @@ struct ContentView: View {
     }
   }
 
-  // MARK: - Section 3: Transitions
+  // MARK: - Section 3: Settings
 
-  private var transitionsSection: some View {
-    Section(HostAppContent.transitionsSectionTitle) {
+  private var settingsSection: some View {
+    Section {
       SettingPickerRow(
         title: HostAppContent.transitionStyleTitle,
         systemImage: "sparkles.rectangle.stack",
         selection: $settings.transitionStyle
       )
-    }
-  }
 
-  // MARK: - Section 4: Photo Library Hygiene
-
-  private var hygieneSection: some View {
-    Section {
       SettingToggleRow(
         title: HostAppContent.sourceCleanupTitle,
         description: HostAppContent.sourceCleanupDescription,
@@ -359,17 +345,7 @@ struct ContentView: View {
         color: .red,
         isOn: $settings.deleteSourceClipsAfterMerge
       )
-    } header: {
-      Text(HostAppContent.hygieneSectionTitle)
-    } footer: {
-      Text(HostAppContent.hygieneSectionFooter)
-    }
-  }
 
-  // MARK: - Section 5: Uniform Video Length
-
-  private var uniformLengthSection: some View {
-    Section(HostAppContent.uniformLengthSectionTitle) {
       SettingToggleRow(
         title: HostAppContent.autoTrimTitle,
         description: HostAppContent.autoTrimDescription,
@@ -386,10 +362,14 @@ struct ContentView: View {
           selection: $settings.autoTrimInterval
         )
       }
+    } header: {
+      Text(HostAppContent.settingsSectionTitle)
+    } footer: {
+      Text(HostAppContent.settingsSectionFooter)
     }
   }
 
-  // MARK: - Section 6: About
+  // MARK: - Section 4: About
 
   private var aboutSection: some View {
     Section(HostAppContent.aboutSectionTitle) {
@@ -441,7 +421,7 @@ struct ContentView: View {
     }
   }
 
-  // MARK: - Section 7: Other Apps from the Developer
+  // MARK: - Section 5: Other Apps from the Developer
 
   private var otherAppsSection: some View {
     Section(HostAppContent.otherAppsSectionTitle) {

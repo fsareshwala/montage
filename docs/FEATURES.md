@@ -94,7 +94,7 @@ agents must keep this file synchronized with code changes.
 
 - **Behavior:** Always copies `creationDate` and `location` from the first clip onto the newly
   created `PHAssetCreationRequest` when saving to Photos. Explained succinctly in the
-  **Photo Library Hygiene** section footer in the host app rather than exposed as a toggle.
+  **Settings** section footer in the host app rather than exposed as a toggle.
 - **Provenance & Rationale:** Merging clips days later normally stamps the montage with "today's"
   date and drops GPS coordinates, breaking chronological order in Photos. Because users almost
   always want original date and location preserved—and iOS Photos already lets users strip location
@@ -141,7 +141,7 @@ agents must keep this file synchronized with code changes.
   video. `PhotoAccessPresentation` hides the **Status** section when authorization is
   `.notDetermined` or `.authorized` and only surfaces neutral informational copy (with **Open
   Settings** for `.limited` / `.denied`) when access is limited, denied, or restricted. Directly
-  underneath `Uniform Video Length`, the host app `Form` displays inline `About` (`Privacy Policy`,
+  underneath `Settings`, the host app `Form` displays inline `About` (`Privacy Policy`,
   `Share Montage`, `Report a Bug`, and `Source Code`) and `Other Apps from the Developer`
   (`Forecash` and `Clean Dial`) sections. `HostAppPresentationTests` verifies that
   `PrivacyPolicyView.policyText` stays verbatim in sync with `PRIVACY.md`.
