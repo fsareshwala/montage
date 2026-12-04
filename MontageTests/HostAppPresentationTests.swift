@@ -128,6 +128,49 @@ struct HostAppPresentationTests {
     #expect(text.contains(HostAppContent.githubURL.absoluteString))
   }
 
+  @Test("PrivacyPolicyView stays verbatim in sync with PRIVACY.md")
+  func privacyPolicyMatchesMarkdownSource() throws {
+    let privacyURL = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent("PRIVACY.md")
+    let markdown = try String(contentsOf: privacyURL, encoding: .utf8)
+
+    let rawBlocks = markdown
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .components(separatedBy: "\n\n")
+    let titleBlock = try #require(rawBlocks.first)
+    #expect(titleBlock == "# \(PrivacyPolicyView.title)")
+
+    let linkRegex = try NSRegularExpression(pattern: #"\[([^\]]+)\]\([^)]+\)"#)
+    var renderedSections: [String] = []
+    var pendingHeading: String?
+
+    for block in rawBlocks.dropFirst() {
+      let unwrapped = block
+        .components(separatedBy: .newlines)
+        .map { $0.trimmingCharacters(in: .whitespaces) }
+        .joined(separator: " ")
+      let normalized = linkRegex.stringByReplacingMatches(
+        in: unwrapped,
+        range: NSRange(unwrapped.startIndex..., in: unwrapped),
+        withTemplate: "$1"
+      )
+
+      if normalized.hasPrefix("## ") {
+        pendingHeading = "**\(normalized.dropFirst(3))**"
+      } else if let heading = pendingHeading {
+        renderedSections.append("\(heading)\n\(normalized)")
+        pendingHeading = nil
+      } else {
+        renderedSections.append(normalized)
+      }
+    }
+
+    #expect(pendingHeading == nil)
+    #expect(renderedSections.joined(separator: "\n\n") == PrivacyPolicyView.policyText)
+  }
+
   @Test("All host app user-facing copy satisfies wording constraints")
   func userFacingCopySatisfiesConstraints() {
     var allCopy = HostAppContent.allUserFacingStrings
