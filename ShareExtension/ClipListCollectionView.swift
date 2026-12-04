@@ -1,4 +1,5 @@
 import SwiftUI
+import UICompatibility
 import UIKit
 
 /// Native `UICollectionView` list for the Montage Share Sheet that provides both

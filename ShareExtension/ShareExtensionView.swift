@@ -1,5 +1,6 @@
 import PhotosUI
 import SwiftUI
+import UICompatibility
 import UIKit
 
 /// Focused, distraction-free Share Sheet UI for reordering, removing, merging, and trimming

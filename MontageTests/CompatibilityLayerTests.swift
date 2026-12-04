@@ -4,6 +4,7 @@ import CoreMedia
 import Foundation
 import SwiftUI
 import Testing
+import UICompatibility
 import UIKit
 
 @testable import Montage

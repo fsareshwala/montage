@@ -1,4 +1,5 @@
 import SwiftUI
+import UICompatibility
 
 /// Displays the Montage privacy policy describing on-device processing and open-source transparency.
 struct PrivacyPolicyView: View {
