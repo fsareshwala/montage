@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 
+@testable import Montage
+
 @Suite("App and Share Extension Bundle Configuration")
 struct ShareExtensionConfigurationTests {
 
@@ -46,6 +48,8 @@ struct ShareExtensionConfigurationTests {
     )
     #expect(maxMovieCount >= 2)
     #expect(activationRule["NSExtensionActivationSupportsAttachmentsWithMinCount"] == nil)
+    #expect(ShareExtensionLimits.maxClipCount(in: extensionBundle) == maxMovieCount)
+    #expect(ShareExtensionLimits.defaultMaxClipCount == maxMovieCount)
   }
 
   @Test("Both host app and ShareExtension bundle a valid PrivacyInfo.xcprivacy manifest")

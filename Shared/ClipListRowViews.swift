@@ -1,0 +1,581 @@
+import Foundation
+import UIKit
+
+// MARK: - Shared Constants and Styling Helpers
+
+enum ShareExtensionLimits {
+  static let defaultMaxClipCount = 30
+
+  static var maxClipCount: Int {
+    maxClipCount(in: .main)
+  }
+
+  static func maxClipCount(in bundle: Bundle) -> Int {
+    guard
+      let nsExtension = bundle.object(forInfoDictionaryKey: "NSExtension") as? [String: Any],
+      let attributes = nsExtension["NSExtensionAttributes"] as? [String: Any],
+      let activationRule = attributes["NSExtensionActivationRule"] as? [String: Any],
+      let configuredMax = activationRule["NSExtensionActivationSupportsMovieWithMaxCount"] as? Int,
+      configuredMax > 0
+    else {
+      return defaultMaxClipCount
+    }
+
+    return configuredMax
+  }
+}
+
+enum ClipListStyle {
+  static let warningTintColor = UIColor.systemOrange.withAlphaComponent(0.10)
+}
+
+extension UIFont {
+  static func monospacedHeadlineFont() -> UIFont {
+    let baseFont = UIFont.preferredFont(forTextStyle: .headline)
+    let descriptor = baseFont.fontDescriptor.addingAttributes([
+      .featureSettings: [
+        [
+          UIFontDescriptor.FeatureKey.type: kNumberSpacingType,
+          UIFontDescriptor.FeatureKey.selector: kMonospacedNumbersSelector,
+        ],
+      ],
+    ])
+    return UIFont(descriptor: descriptor, size: 0)
+  }
+
+  static func preferredFont(
+    forTextStyle textStyle: UIFont.TextStyle,
+    weight: UIFont.Weight
+  ) -> UIFont {
+    let descriptor = UIFontDescriptor.preferredFontDescriptor(withTextStyle: textStyle)
+      .addingAttributes([
+        .traits: [
+          UIFontDescriptor.TraitKey.weight: weight,
+        ],
+      ])
+    return UIFont(descriptor: descriptor, size: 0)
+  }
+}
+
+extension UIView {
+  /// Updates `isHidden` only when the value changes, avoiding `UIStackView` visibility-state
+  /// glitches when reconfiguring cells inside animated diffable snapshot updates.
+  func setHiddenIfNeeded(_ hidden: Bool) {
+    if isHidden != hidden {
+      isHidden = hidden
+    }
+  }
+
+  /// Locks vertical hugging and compression resistance so self-sizing cells never clip stacked rows.
+  func requireVerticalSizing() {
+    setContentCompressionResistancePriority(.required, for: .vertical)
+    setContentHuggingPriority(.required, for: .vertical)
+  }
+}
+
+// MARK: - Clip Row Content Configuration
+
+struct ClipRowContentConfiguration: UIContentConfiguration, Equatable {
+  let orderIndex: Int
+  let clip: ClipItem
+  let isOrientationMismatched: Bool
+  let showsReferenceOrientation: Bool
+  let trimImpact: ClipTrimImpact?
+
+  var hasWarningHighlight: Bool {
+    if isOrientationMismatched || trimImpact != nil {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  static func == (lhs: ClipRowContentConfiguration, rhs: ClipRowContentConfiguration) -> Bool {
+    return lhs.orderIndex == rhs.orderIndex
+      && lhs.clip == rhs.clip
+      && lhs.isOrientationMismatched == rhs.isOrientationMismatched
+      && lhs.showsReferenceOrientation == rhs.showsReferenceOrientation
+      && lhs.trimImpact == rhs.trimImpact
+  }
+
+  func makeContentView() -> UIView & UIContentView {
+    ClipRowContentView(configuration: self)
+  }
+
+  func updated(for state: UIConfigurationState) -> ClipRowContentConfiguration {
+    self
+  }
+}
+
+final class ClipRowContentView: UIView, UIContentView {
+  var configuration: UIContentConfiguration {
+    didSet {
+      if let config = configuration as? ClipRowContentConfiguration {
+        apply(config)
+      }
+    }
+  }
+
+  private var currentConfig: ClipRowContentConfiguration
+
+  private let thumbnailContainer = UIView()
+  private let thumbnailImageView = UIImageView()
+  private let placeholderIconView = UIImageView()
+  private let durationLabel = UILabel()
+  private let captureTimeLabel = UILabel()
+  let orientationStack = UIStackView()
+  private let orientationIconView = UIImageView()
+  private let orientationLabel = UILabel()
+  let trimStack = UIStackView()
+  private let trimIconView = UIImageView()
+  private let trimLabel = UILabel()
+
+  init(configuration: ClipRowContentConfiguration) {
+    self.configuration = configuration
+    self.currentConfig = configuration
+    super.init(frame: .zero)
+    setupViews()
+    apply(configuration)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    updateThumbnailBorderColor()
+  }
+
+  private func setupViews() {
+    directionalLayoutMargins = NSDirectionalEdgeInsets(
+      top: 10,
+      leading: 16,
+      bottom: 10,
+      trailing: 12
+    )
+
+    thumbnailContainer.translatesAutoresizingMaskIntoConstraints = false
+    thumbnailContainer.backgroundColor = .secondarySystemFill
+    thumbnailContainer.layer.cornerRadius = 8
+    thumbnailContainer.layer.cornerCurve = .continuous
+    thumbnailContainer.clipsToBounds = true
+
+    thumbnailImageView.translatesAutoresizingMaskIntoConstraints = false
+    thumbnailImageView.contentMode = .scaleAspectFill
+    thumbnailImageView.clipsToBounds = true
+    thumbnailContainer.addSubview(thumbnailImageView)
+
+    placeholderIconView.translatesAutoresizingMaskIntoConstraints = false
+    placeholderIconView.contentMode = .scaleAspectFit
+    placeholderIconView.tintColor = .secondaryLabel
+    placeholderIconView.image = UIImage(
+      systemName: "video.fill",
+      withConfiguration: UIImage.SymbolConfiguration(textStyle: .subheadline)
+    )
+    thumbnailContainer.addSubview(placeholderIconView)
+
+    durationLabel.font = .monospacedHeadlineFont()
+    durationLabel.adjustsFontForContentSizeCategory = true
+    durationLabel.textColor = .label
+    durationLabel.requireVerticalSizing()
+
+    captureTimeLabel.font = .preferredFont(forTextStyle: .footnote)
+    captureTimeLabel.adjustsFontForContentSizeCategory = true
+    captureTimeLabel.textColor = .secondaryLabel
+    captureTimeLabel.requireVerticalSizing()
+
+    orientationIconView.contentMode = .scaleAspectFit
+    orientationIconView.setContentHuggingPriority(.required, for: .horizontal)
+    orientationIconView.requireVerticalSizing()
+
+    orientationLabel.font = .preferredFont(forTextStyle: .caption1)
+    orientationLabel.adjustsFontForContentSizeCategory = true
+    orientationLabel.requireVerticalSizing()
+
+    orientationStack.axis = .horizontal
+    orientationStack.alignment = .center
+    orientationStack.spacing = 4
+    orientationStack.addArrangedSubview(orientationIconView)
+    orientationStack.addArrangedSubview(orientationLabel)
+
+    trimIconView.contentMode = .scaleAspectFit
+    trimIconView.setContentHuggingPriority(.required, for: .horizontal)
+    trimIconView.requireVerticalSizing()
+
+    trimLabel.font = .preferredFont(forTextStyle: .caption1)
+    trimLabel.adjustsFontForContentSizeCategory = true
+    trimLabel.requireVerticalSizing()
+
+    trimStack.axis = .horizontal
+    trimStack.alignment = .center
+    trimStack.spacing = 4
+    trimStack.addArrangedSubview(trimIconView)
+    trimStack.addArrangedSubview(trimLabel)
+
+    let textStack = UIStackView(arrangedSubviews: [
+      durationLabel,
+      captureTimeLabel,
+      orientationStack,
+      trimStack,
+    ])
+    textStack.axis = .vertical
+    textStack.alignment = .leading
+    textStack.spacing = 3
+
+    let mainStack = UIStackView(arrangedSubviews: [thumbnailContainer, textStack])
+    mainStack.translatesAutoresizingMaskIntoConstraints = false
+    mainStack.axis = .horizontal
+    mainStack.alignment = .center
+    mainStack.spacing = 12
+    addSubview(mainStack)
+
+    let minHeightConstraint = mainStack.heightAnchor.constraint(greaterThanOrEqualToConstant: 48)
+    minHeightConstraint.priority = UILayoutPriority(999)
+
+    let bottomConstraint = mainStack.bottomAnchor.constraint(
+      equalTo: layoutMarginsGuide.bottomAnchor
+    )
+    bottomConstraint.priority = UILayoutPriority(999)
+
+    NSLayoutConstraint.activate([
+      thumbnailContainer.widthAnchor.constraint(equalToConstant: 80),
+      thumbnailContainer.heightAnchor.constraint(equalToConstant: 45),
+
+      thumbnailImageView.topAnchor.constraint(equalTo: thumbnailContainer.topAnchor),
+      thumbnailImageView.bottomAnchor.constraint(equalTo: thumbnailContainer.bottomAnchor),
+      thumbnailImageView.leadingAnchor.constraint(equalTo: thumbnailContainer.leadingAnchor),
+      thumbnailImageView.trailingAnchor.constraint(equalTo: thumbnailContainer.trailingAnchor),
+
+      placeholderIconView.centerXAnchor.constraint(equalTo: thumbnailContainer.centerXAnchor),
+      placeholderIconView.centerYAnchor.constraint(equalTo: thumbnailContainer.centerYAnchor),
+
+      mainStack.topAnchor.constraint(equalTo: layoutMarginsGuide.topAnchor),
+      bottomConstraint,
+      mainStack.leadingAnchor.constraint(equalTo: layoutMarginsGuide.leadingAnchor),
+      mainStack.trailingAnchor.constraint(equalTo: layoutMarginsGuide.trailingAnchor),
+      minHeightConstraint,
+    ])
+
+    isAccessibilityElement = true
+  }
+
+  private func apply(_ config: ClipRowContentConfiguration) {
+    currentConfig = config
+
+    if let image = config.clip.thumbnail {
+      thumbnailImageView.image = image
+      thumbnailImageView.setHiddenIfNeeded(false)
+      placeholderIconView.setHiddenIfNeeded(true)
+    } else {
+      thumbnailImageView.image = nil
+      thumbnailImageView.setHiddenIfNeeded(true)
+      placeholderIconView.setHiddenIfNeeded(false)
+    }
+
+    if config.hasWarningHighlight {
+      thumbnailContainer.layer.borderWidth = 1.5
+    } else {
+      thumbnailContainer.layer.borderWidth = 0.5
+    }
+
+    updateThumbnailBorderColor()
+
+    durationLabel.text = config.clip.formattedDuration
+
+    if let captureTime = config.clip.formattedCaptureTime {
+      captureTimeLabel.text = captureTime
+      captureTimeLabel.setHiddenIfNeeded(false)
+    } else {
+      captureTimeLabel.text = nil
+      captureTimeLabel.setHiddenIfNeeded(true)
+    }
+
+    if config.isOrientationMismatched, let orientation = config.clip.orientation {
+      orientationIconView.image = UIImage(
+        systemName: "exclamationmark.triangle.fill",
+        withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption2)
+      )
+      orientationIconView.tintColor = .systemOrange
+      orientationLabel.text = orientation.displayName
+      orientationLabel.font = .preferredFont(forTextStyle: .caption1, weight: .semibold)
+      orientationLabel.textColor = .systemOrange
+      orientationStack.setHiddenIfNeeded(false)
+    } else if config.showsReferenceOrientation, let orientation = config.clip.orientation {
+      orientationIconView.image = UIImage(
+        systemName: orientation.symbolName,
+        withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption2)
+      )
+      orientationIconView.tintColor = .secondaryLabel
+      orientationLabel.text = orientation.displayName
+      orientationLabel.font = .preferredFont(forTextStyle: .caption1)
+      orientationLabel.textColor = .secondaryLabel
+      orientationStack.setHiddenIfNeeded(false)
+    } else {
+      orientationStack.setHiddenIfNeeded(true)
+    }
+
+    if let trimImpact = config.trimImpact {
+      trimIconView.image = UIImage(
+        systemName: "scissors",
+        withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption2)
+      )
+      trimIconView.tintColor = .systemOrange
+      trimLabel.text = trimImpact.rowBadgeText
+      trimLabel.font = .preferredFont(forTextStyle: .caption1, weight: .semibold)
+      trimLabel.textColor = .systemOrange
+      trimStack.setHiddenIfNeeded(false)
+    } else {
+      trimStack.setHiddenIfNeeded(true)
+    }
+
+    accessibilityLabel = Self.makeAccessibilityLabel(for: config)
+    invalidateIntrinsicContentSize()
+    setNeedsLayout()
+  }
+
+  private func updateThumbnailBorderColor() {
+    let resolvedColor: UIColor
+    if currentConfig.hasWarningHighlight {
+      resolvedColor = UIColor.systemOrange.withAlphaComponent(0.85)
+    } else {
+      resolvedColor = UIColor.separator.withAlphaComponent(0.35)
+    }
+
+    thumbnailContainer.layer.borderColor = resolvedColor.resolvedColor(with: traitCollection).cgColor
+  }
+
+  private static func makeAccessibilityLabel(for config: ClipRowContentConfiguration) -> String {
+    var parts = [
+      "Clip \(config.orderIndex)",
+      "duration \(config.clip.formattedDuration)",
+    ]
+
+    if let captureTime = config.clip.formattedCaptureTime {
+      parts.append("recorded at \(captureTime)")
+    }
+
+    if config.isOrientationMismatched, let orientation = config.clip.orientation {
+      parts.append("\(orientation.displayName), different orientation from first clip")
+    } else if config.showsReferenceOrientation, let orientation = config.clip.orientation {
+      parts.append("\(orientation.displayName), sets output orientation")
+    }
+
+    if let trimImpact = config.trimImpact {
+      parts.append(trimImpact.rowBadgeText)
+    }
+
+    return parts.joined(separator: ", ")
+  }
+}
+
+// MARK: - Banner Content Configuration
+
+struct BannerAction {
+  let title: String
+  let systemImage: String
+  let isProminent: Bool
+  let showsActivityIndicator: Bool
+  let isEnabled: Bool
+  let handler: () -> Void
+}
+
+struct BannerContentConfiguration: UIContentConfiguration {
+  let symbolName: String
+  let iconColor: UIColor
+  let title: String?
+  let message: String
+  let actions: [BannerAction]
+
+  func makeContentView() -> UIView & UIContentView {
+    BannerContentView(configuration: self)
+  }
+
+  func updated(for state: UIConfigurationState) -> BannerContentConfiguration {
+    self
+  }
+}
+
+final class BannerContentView: UIView, UIContentView {
+  var configuration: UIContentConfiguration {
+    didSet {
+      if let config = configuration as? BannerContentConfiguration {
+        apply(config)
+      }
+    }
+  }
+
+  private let iconView = UIImageView()
+  private let titleLabel = UILabel()
+  private let messageLabel = UILabel()
+  private let actionsStack = UIStackView()
+  private let mainStack = UIStackView()
+
+  init(configuration: BannerContentConfiguration) {
+    self.configuration = configuration
+    super.init(frame: .zero)
+    setupViews()
+    apply(configuration)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    if traitCollection.preferredContentSizeCategory.isAccessibilityCategory {
+      actionsStack.axis = .vertical
+      actionsStack.alignment = .leading
+    } else {
+      actionsStack.axis = .horizontal
+      actionsStack.alignment = .center
+    }
+  }
+
+  private func setupViews() {
+    directionalLayoutMargins = NSDirectionalEdgeInsets(
+      top: 12,
+      leading: 16,
+      bottom: 12,
+      trailing: 16
+    )
+
+    iconView.contentMode = .scaleAspectFit
+    iconView.setContentHuggingPriority(.required, for: .horizontal)
+    iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
+    iconView.isAccessibilityElement = false
+
+    titleLabel.font = .preferredFont(forTextStyle: .subheadline, weight: .semibold)
+    titleLabel.adjustsFontForContentSizeCategory = true
+    titleLabel.textColor = .label
+    titleLabel.requireVerticalSizing()
+
+    messageLabel.font = .preferredFont(forTextStyle: .footnote)
+    messageLabel.adjustsFontForContentSizeCategory = true
+    messageLabel.numberOfLines = 0
+    messageLabel.requireVerticalSizing()
+
+    actionsStack.axis = .horizontal
+    actionsStack.alignment = .center
+    actionsStack.spacing = 8
+
+    let textStack = UIStackView(arrangedSubviews: [titleLabel, messageLabel, actionsStack])
+    textStack.axis = .vertical
+    textStack.alignment = .leading
+    textStack.spacing = 3
+    textStack.setCustomSpacing(10, after: messageLabel)
+
+    mainStack.translatesAutoresizingMaskIntoConstraints = false
+    mainStack.axis = .horizontal
+    mainStack.spacing = 10
+    mainStack.addArrangedSubview(iconView)
+    mainStack.addArrangedSubview(textStack)
+    addSubview(mainStack)
+
+    let bottomConstraint = mainStack.bottomAnchor.constraint(
+      equalTo: layoutMarginsGuide.bottomAnchor
+    )
+    bottomConstraint.priority = UILayoutPriority(999)
+
+    NSLayoutConstraint.activate([
+      mainStack.topAnchor.constraint(equalTo: layoutMarginsGuide.topAnchor),
+      bottomConstraint,
+      mainStack.leadingAnchor.constraint(equalTo: layoutMarginsGuide.leadingAnchor),
+      mainStack.trailingAnchor.constraint(equalTo: layoutMarginsGuide.trailingAnchor),
+    ])
+  }
+
+  private func apply(_ config: BannerContentConfiguration) {
+    iconView.tintColor = config.iconColor
+    messageLabel.text = config.message
+
+    if let title = config.title {
+      iconView.image = UIImage(
+        systemName: config.symbolName,
+        withConfiguration: UIImage.SymbolConfiguration(textStyle: .callout)
+      )
+      titleLabel.text = title
+      titleLabel.setHiddenIfNeeded(false)
+      messageLabel.textColor = .secondaryLabel
+      mainStack.alignment = .top
+    } else {
+      iconView.image = UIImage(
+        systemName: config.symbolName,
+        withConfiguration: UIImage.SymbolConfiguration(textStyle: .body)
+      )
+      titleLabel.text = nil
+      titleLabel.setHiddenIfNeeded(true)
+      messageLabel.textColor = .label
+      mainStack.alignment = .center
+    }
+
+    for arrangedView in actionsStack.arrangedSubviews {
+      actionsStack.removeArrangedSubview(arrangedView)
+      arrangedView.removeFromSuperview()
+    }
+
+    if config.actions.isEmpty {
+      actionsStack.setHiddenIfNeeded(true)
+      isAccessibilityElement = true
+      if let title = config.title {
+        accessibilityLabel = "\(title). \(config.message)"
+      } else {
+        accessibilityLabel = config.message
+      }
+    } else {
+      actionsStack.setHiddenIfNeeded(false)
+      isAccessibilityElement = false
+      accessibilityLabel = nil
+
+      for action in config.actions {
+        actionsStack.addArrangedSubview(makePillButton(for: action))
+      }
+    }
+
+    invalidateIntrinsicContentSize()
+    setNeedsLayout()
+  }
+
+  private func makePillButton(for action: BannerAction) -> UIButton {
+    var buttonConfig: UIButton.Configuration
+    if action.isProminent {
+      buttonConfig = .tinted()
+    } else {
+      buttonConfig = .gray()
+    }
+
+    buttonConfig.cornerStyle = .capsule
+    buttonConfig.buttonSize = .small
+    buttonConfig.imagePadding = 5
+    buttonConfig.contentInsets = NSDirectionalEdgeInsets(
+      top: 6,
+      leading: 10,
+      bottom: 6,
+      trailing: 10
+    )
+    buttonConfig.showsActivityIndicator = action.showsActivityIndicator
+
+    var titleAttributes = AttributeContainer()
+    titleAttributes.font = UIFont.preferredFont(forTextStyle: .footnote, weight: .semibold)
+    buttonConfig.attributedTitle = AttributedString(action.title, attributes: titleAttributes)
+
+    if !action.showsActivityIndicator {
+      buttonConfig.image = UIImage(
+        systemName: action.systemImage,
+        withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption1)
+      )
+    }
+
+    let button = UIButton(
+      configuration: buttonConfig,
+      primaryAction: UIAction { _ in
+        action.handler()
+      }
+    )
+    button.isEnabled = action.isEnabled
+    return button
+  }
+}

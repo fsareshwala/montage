@@ -163,9 +163,9 @@ struct CompatibilityLayerTests {
     #expect(cell.backgroundConfiguration != nil)
   }
 
-  @Test("Self-sizing collection view cell grows when reconfigure unhides a stacked warning label")
+  @Test("Real ClipRowContentView grows when reconfigure unhides an orientation warning badge")
   @MainActor
-  func selfSizingCellGrowsWhenReconfigureUnhidesStackedLabel() async {
+  func realClipRowCellGrowsWhenReconfigureUnhidesOrientationBadge() async {
     let layout = UICollectionViewCompositionalLayout { _, layoutEnvironment in
       let config = UICollectionLayoutListConfiguration(appearance: .insetGrouped)
       return NSCollectionLayoutSection.list(using: config, layoutEnvironment: layoutEnvironment)
@@ -177,18 +177,37 @@ struct CompatibilityLayerTests {
     window.addSubview(collectionView)
     window.makeKeyAndVisible()
 
-    var showsOrientationBadge = false
+    let clip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/reconfigure_test.mov"),
+      duration: 6.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      preferredTransform: .identity,
+      creationDate: Date(timeIntervalSince1970: 1_735_689_600)
+    )
+    let trimImpact = ClipTrimImpact(
+      clipID: clip.id,
+      clipPosition: 1,
+      originalDuration: 6.0,
+      trimmedDuration: 5.2,
+      trimmedFraction: 0.87,
+      isCompletelyRemoved: false
+    )
 
-    let registration = UICollectionView.CellRegistration<UICollectionViewListCell, Int> {
+    var isOrientationMismatched = false
+
+    let registration = UICollectionView.CellRegistration<UICollectionViewListCell, UUID> {
       cell, _, _ in
-      cell.contentConfiguration = ReconfigureTestRowConfiguration(
-        showsOrientationBadge: showsOrientationBadge,
-        showsTrimBadge: true
+      cell.contentConfiguration = ClipRowContentConfiguration(
+        orderIndex: 1,
+        clip: clip,
+        isOrientationMismatched: isOrientationMismatched,
+        showsReferenceOrientation: false,
+        trimImpact: trimImpact
       )
       cell.invalidateIntrinsicContentSize()
     }
 
-    let dataSource = UICollectionViewDiffableDataSource<Int, Int>(
+    let dataSource = UICollectionViewDiffableDataSource<Int, UUID>(
       collectionView: collectionView
     ) { collectionView, indexPath, item in
       collectionView.dequeueConfiguredReusableCell(
@@ -198,9 +217,9 @@ struct CompatibilityLayerTests {
       )
     }
 
-    var initialSnapshot = NSDiffableDataSourceSnapshot<Int, Int>()
+    var initialSnapshot = NSDiffableDataSourceSnapshot<Int, UUID>()
     initialSnapshot.appendSections([0])
-    initialSnapshot.appendItems([1], toSection: 0)
+    initialSnapshot.appendItems([clip.id], toSection: 0)
     await dataSource.apply(initialSnapshot, animatingDifferences: false)
     collectionView.layoutIfNeeded()
 
@@ -209,9 +228,9 @@ struct CompatibilityLayerTests {
     let initialHeight = initialCell?.bounds.height ?? 0
     #expect(initialHeight > 0)
 
-    showsOrientationBadge = true
+    isOrientationMismatched = true
     var updatedSnapshot = dataSource.snapshot()
-    updatedSnapshot.reconfigureItems([1])
+    updatedSnapshot.reconfigureItems([clip.id])
     await dataSource.apply(updatedSnapshot, animatingDifferences: true)
     ListCellBackgroundCompatibility.shared.invalidateLayoutIfNeededAfterReconfigure(
       on: collectionView
@@ -220,153 +239,12 @@ struct CompatibilityLayerTests {
 
     let updatedCell = collectionView.cellForItem(at: indexPath)
     let updatedHeight = updatedCell?.bounds.height ?? 0
-    let orientationBadge = updatedCell?.contentView.viewWithTag(
-      ReconfigureTestRowContentView.orientationStackTag
-    )
-    let trimBadge = updatedCell?.contentView.viewWithTag(
-      ReconfigureTestRowContentView.trimStackTag
-    )
+    let rowView = updatedCell?.contentView as? ClipRowContentView
     #expect(updatedHeight > initialHeight)
-    #expect(orientationBadge?.isHidden == false)
-    #expect((orientationBadge?.frame.height ?? 0) > 0)
-    #expect(trimBadge?.isHidden == false)
-    #expect((trimBadge?.frame.height ?? 0) > 0)
-  }
-}
-
-private struct ReconfigureTestRowConfiguration: UIContentConfiguration {
-  let showsOrientationBadge: Bool
-  let showsTrimBadge: Bool
-
-  func makeContentView() -> UIView & UIContentView {
-    ReconfigureTestRowContentView(configuration: self)
-  }
-
-  func updated(for state: UIConfigurationState) -> ReconfigureTestRowConfiguration {
-    self
-  }
-}
-
-private final class ReconfigureTestRowContentView: UIView, UIContentView {
-  static let orientationStackTag = 101
-  static let trimStackTag = 102
-
-  var configuration: UIContentConfiguration {
-    didSet {
-      if let config = configuration as? ReconfigureTestRowConfiguration {
-        apply(config)
-      }
-    }
-  }
-
-  private let durationLabel = UILabel()
-  private let captureTimeLabel = UILabel()
-  private let orientationStack = UIStackView()
-  private let orientationLabel = UILabel()
-  private let trimStack = UIStackView()
-  private let trimLabel = UILabel()
-
-  init(configuration: ReconfigureTestRowConfiguration) {
-    self.configuration = configuration
-    super.init(frame: .zero)
-    setupViews()
-    apply(configuration)
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) {
-    fatalError("init(coder:) has not been implemented")
-  }
-
-  private func setupViews() {
-    directionalLayoutMargins = NSDirectionalEdgeInsets(
-      top: 10,
-      leading: 16,
-      bottom: 10,
-      trailing: 12
-    )
-
-    let thumbnail = UIView()
-    thumbnail.translatesAutoresizingMaskIntoConstraints = false
-
-    durationLabel.text = "0:06"
-    durationLabel.font = .preferredFont(forTextStyle: .headline)
-    durationLabel.setContentCompressionResistancePriority(.required, for: .vertical)
-    durationLabel.setContentHuggingPriority(.required, for: .vertical)
-
-    captureTimeLabel.text = "10:15 AM"
-    captureTimeLabel.font = .preferredFont(forTextStyle: .footnote)
-    captureTimeLabel.setContentCompressionResistancePriority(.required, for: .vertical)
-    captureTimeLabel.setContentHuggingPriority(.required, for: .vertical)
-
-    orientationLabel.text = "Portrait"
-    orientationLabel.font = .preferredFont(forTextStyle: .caption1)
-    orientationLabel.setContentCompressionResistancePriority(.required, for: .vertical)
-    orientationLabel.setContentHuggingPriority(.required, for: .vertical)
-
-    orientationStack.tag = Self.orientationStackTag
-    orientationStack.axis = .horizontal
-    orientationStack.alignment = .center
-    orientationStack.spacing = 4
-    orientationStack.addArrangedSubview(orientationLabel)
-
-    trimLabel.text = "87% trimmed"
-    trimLabel.font = .preferredFont(forTextStyle: .caption1)
-    trimLabel.setContentCompressionResistancePriority(.required, for: .vertical)
-    trimLabel.setContentHuggingPriority(.required, for: .vertical)
-
-    trimStack.tag = Self.trimStackTag
-    trimStack.axis = .horizontal
-    trimStack.alignment = .center
-    trimStack.spacing = 4
-    trimStack.addArrangedSubview(trimLabel)
-
-    let textStack = UIStackView(arrangedSubviews: [
-      durationLabel,
-      captureTimeLabel,
-      orientationStack,
-      trimStack,
-    ])
-    textStack.axis = .vertical
-    textStack.alignment = .leading
-    textStack.spacing = 3
-
-    let mainStack = UIStackView(arrangedSubviews: [thumbnail, textStack])
-    mainStack.translatesAutoresizingMaskIntoConstraints = false
-    mainStack.axis = .horizontal
-    mainStack.alignment = .center
-    mainStack.spacing = 12
-    addSubview(mainStack)
-
-    let minHeight = mainStack.heightAnchor.constraint(greaterThanOrEqualToConstant: 48)
-    minHeight.priority = UILayoutPriority(999)
-
-    let bottom = mainStack.bottomAnchor.constraint(equalTo: layoutMarginsGuide.bottomAnchor)
-    bottom.priority = UILayoutPriority(999)
-
-    NSLayoutConstraint.activate([
-      thumbnail.widthAnchor.constraint(equalToConstant: 80),
-      thumbnail.heightAnchor.constraint(equalToConstant: 45),
-      mainStack.topAnchor.constraint(equalTo: layoutMarginsGuide.topAnchor),
-      bottom,
-      mainStack.leadingAnchor.constraint(equalTo: layoutMarginsGuide.leadingAnchor),
-      mainStack.trailingAnchor.constraint(equalTo: layoutMarginsGuide.trailingAnchor),
-      minHeight,
-    ])
-  }
-
-  private func apply(_ config: ReconfigureTestRowConfiguration) {
-    let hideOrientation = !config.showsOrientationBadge
-    if orientationStack.isHidden != hideOrientation {
-      orientationStack.isHidden = hideOrientation
-    }
-
-    let hideTrim = !config.showsTrimBadge
-    if trimStack.isHidden != hideTrim {
-      trimStack.isHidden = hideTrim
-    }
-
-    invalidateIntrinsicContentSize()
-    setNeedsLayout()
+    #expect(rowView != nil)
+    #expect(rowView?.orientationStack.isHidden == false)
+    #expect((rowView?.orientationStack.frame.height ?? 0) > 0)
+    #expect(rowView?.trimStack.isHidden == false)
+    #expect((rowView?.trimStack.frame.height ?? 0) > 0)
   }
 }
