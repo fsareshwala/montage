@@ -757,4 +757,53 @@ struct VideoMergeEngineTests {
     #expect(!FileManager.default.fileExists(atPath: remainingURL.path))
     #expect(!FileManager.default.fileExists(atPath: sessionDir.path))
   }
+
+  @Test("cleanupStaleTemporaryFiles removes abandoned items older than cutoff and keeps fresh ones")
+  func cleanupStaleTemporaryFilesRemovesOnlyStaleItems() throws {
+    let dir = try makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let staleExport = dir.appendingPathComponent("Montage-stale.mov")
+    let freshExport = dir.appendingPathComponent("Montage-fresh.mov")
+    let staleSessionDir = dir.appendingPathComponent("stale-session", isDirectory: true)
+    let freshSessionDir = dir.appendingPathComponent("fresh-session", isDirectory: true)
+
+    try Data("old".utf8).write(to: staleExport)
+    try Data("new".utf8).write(to: freshExport)
+    try FileManager.default.createDirectory(at: staleSessionDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: freshSessionDir, withIntermediateDirectories: true)
+    try Data("nested".utf8).write(to: staleSessionDir.appendingPathComponent("clip.mov"))
+
+    let now = Date()
+    let twoHoursAgo = now.addingTimeInterval(-7200)
+    let fiveMinutesAgo = now.addingTimeInterval(-300)
+
+    try FileManager.default.setAttributes(
+      [.modificationDate: twoHoursAgo],
+      ofItemAtPath: staleExport.path
+    )
+    try FileManager.default.setAttributes(
+      [.modificationDate: twoHoursAgo],
+      ofItemAtPath: staleSessionDir.path
+    )
+    try FileManager.default.setAttributes(
+      [.modificationDate: fiveMinutesAgo],
+      ofItemAtPath: freshExport.path
+    )
+    try FileManager.default.setAttributes(
+      [.modificationDate: fiveMinutesAgo],
+      ofItemAtPath: freshSessionDir.path
+    )
+
+    VideoMergeEngine.cleanupStaleTemporaryFiles(
+      olderThan: 3600,
+      now: now,
+      directories: [dir]
+    )
+
+    #expect(!FileManager.default.fileExists(atPath: staleExport.path))
+    #expect(!FileManager.default.fileExists(atPath: staleSessionDir.path))
+    #expect(FileManager.default.fileExists(atPath: freshExport.path))
+    #expect(FileManager.default.fileExists(atPath: freshSessionDir.path))
+  }
 }

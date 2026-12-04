@@ -4,6 +4,15 @@ import SwiftUI
   var body: some Scene {
     WindowGroup {
       ContentView()
+        .task {
+          guard !AppSettings.isRunningInPreviews else {
+            return
+          }
+
+          await Task.detached(priority: .utility) {
+            VideoMergeEngine.cleanupStaleTemporaryFiles()
+          }.value
+        }
     }
   }
 }
