@@ -978,4 +978,281 @@ struct VideoMergeEngineTests {
     #expect(FileManager.default.fileExists(atPath: freshExport.path))
     #expect(FileManager.default.fileExists(atPath: freshSessionDir.path))
   }
+
+  // MARK: - Passthrough Priority, Re-encode Fallback, and Export Cancellation
+
+  @Test("Passthrough handles homogeneous silent clips and rejects fewer than 2 clips")
+  func passthroughSilentClipsAndMinimumCount() async throws {
+    let dir = try makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let silent1 = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "silent1.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 1.5,
+      color: .red,
+      includeAudio: false
+    )
+    let silent2 = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "silent2.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 1.5,
+      color: .blue,
+      includeAudio: false
+    )
+
+    let clip1 = makeClipItem(from: silent1, duration: 1.5)
+    let clip2 = makeClipItem(from: silent2, duration: 1.5)
+    let engine = VideoMergeEngine()
+    let config = MergeConfiguration()
+
+    #expect(try await engine.canUsePassthroughExport(clips: [], configuration: config) == false)
+    #expect(
+      try await engine.canUsePassthroughExport(clips: [clip1], configuration: config) == false
+    )
+    #expect(
+      try await engine.canUsePassthroughExport(clips: [clip1, clip2], configuration: config) == true
+    )
+
+    let outputURL = dir.appendingPathComponent("passthrough_silent.mov")
+    let reportedDuration = try await engine.mergeToFile(
+      clips: [clip1, clip2],
+      configuration: config,
+      outputURL: outputURL
+    )
+    #expect(abs(reportedDuration - 3.0) < 0.25)
+
+    let exportedAsset = AVURLAsset(url: outputURL)
+    #expect(try await exportedAsset.loadTracks(withMediaType: .video).count == 1)
+    #expect(try await exportedAsset.loadTracks(withMediaType: .audio).isEmpty)
+  }
+
+  @Test("exportComposition prioritizes passthrough, falls back through re-encode presets, and surfaces final error")
+  func exportPresetPriorityAndFallbackChain() async throws {
+    let dir = try makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let url1 = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "h1.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 1.5,
+      color: .red,
+      includeAudio: true
+    )
+    let url2 = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "h2.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 1.5,
+      color: .blue,
+      includeAudio: true
+    )
+    let clips = [makeClipItem(from: url1, duration: 1.5), makeClipItem(from: url2, duration: 1.5)]
+    let instantConfig = MergeConfiguration()
+    let outputURL = dir.appendingPathComponent("mock_out.mov")
+
+    // Case 1: Homogeneous merge tries passthrough first with nil videoComposition & nil audioMix.
+    let passthroughExporter = MockVideoAssetExporter(results: [.success])
+    let passthroughEngine = VideoMergeEngine(assetExporter: passthroughExporter)
+    _ = try await passthroughEngine.mergeToFile(
+      clips: clips,
+      configuration: instantConfig,
+      outputURL: outputURL
+    )
+
+    let passthroughAttempts = passthroughExporter.recordedAttempts
+    #expect(passthroughAttempts.count == 1)
+    #expect(passthroughAttempts[0].presetName == AVAssetExportPresetPassthrough)
+    #expect(passthroughAttempts[0].hasVideoComposition == false)
+    #expect(passthroughAttempts[0].hasAudioMix == false)
+
+    // Case 2: Passthrough fails -> falls back to HighestQuality (with videoComposition) and succeeds.
+    let fallbackToHighestExporter = MockVideoAssetExporter(results: [
+      .failure(VideoMergeError.exportFailed("Passthrough unsupported")),
+      .success,
+    ])
+    let fallbackToHighestEngine = VideoMergeEngine(assetExporter: fallbackToHighestExporter)
+    _ = try await fallbackToHighestEngine.mergeToFile(
+      clips: clips,
+      configuration: instantConfig,
+      outputURL: outputURL
+    )
+
+    let highestFallbackAttempts = fallbackToHighestExporter.recordedAttempts
+    #expect(highestFallbackAttempts.map(\.presetName) == [
+      AVAssetExportPresetPassthrough,
+      AVAssetExportPresetHighestQuality,
+    ])
+    #expect(highestFallbackAttempts[0].hasVideoComposition == false)
+    #expect(highestFallbackAttempts[1].hasVideoComposition == true)
+
+    // Case 3: Passthrough + HighestQuality fail -> falls back to 1080p and succeeds.
+    let fallbackTo1080Exporter = MockVideoAssetExporter(results: [
+      .failure(VideoMergeError.exportFailed("Passthrough unsupported")),
+      .failure(VideoMergeError.exportFailed("Highest quality OOM")),
+      .success,
+    ])
+    let fallbackTo1080Engine = VideoMergeEngine(assetExporter: fallbackTo1080Exporter)
+    _ = try await fallbackTo1080Engine.mergeToFile(
+      clips: clips,
+      configuration: instantConfig,
+      outputURL: outputURL
+    )
+
+    let fallback1080Attempts = fallbackTo1080Exporter.recordedAttempts
+    #expect(fallback1080Attempts.map(\.presetName) == [
+      AVAssetExportPresetPassthrough,
+      AVAssetExportPresetHighestQuality,
+      AVAssetExportPreset1920x1080,
+    ])
+    #expect(fallback1080Attempts[2].hasVideoComposition == true)
+
+    // Case 4: All presets fail -> throws VideoMergeError.exportFailed with last failure reason.
+    let allFailExporter = MockVideoAssetExporter(results: [
+      .failure(VideoMergeError.exportFailed("Passthrough failed")),
+      .failure(VideoMergeError.exportFailed("Highest failed")),
+      .failure(VideoMergeError.exportFailed("1080p failed")),
+    ])
+    let allFailEngine = VideoMergeEngine(assetExporter: allFailExporter)
+    do {
+      _ = try await allFailEngine.mergeToFile(
+        clips: clips,
+        configuration: instantConfig,
+        outputURL: outputURL
+      )
+      Issue.record("Expected VideoMergeError.exportFailed when every preset fails")
+    } catch VideoMergeError.exportFailed(let reason) {
+      #expect(reason.contains("1080p failed"))
+    }
+
+    // Case 5: Animated transitions skip passthrough and start directly with HighestQuality + audioMix.
+    let transitionExporter = MockVideoAssetExporter(results: [.success])
+    let transitionEngine = VideoMergeEngine(assetExporter: transitionExporter)
+    _ = try await transitionEngine.mergeToFile(
+      clips: clips,
+      configuration: MergeConfiguration(transitionStyle: .crossDissolve),
+      outputURL: outputURL
+    )
+
+    let transitionAttempts = transitionExporter.recordedAttempts
+    #expect(transitionAttempts.count == 1)
+    #expect(transitionAttempts[0].presetName == AVAssetExportPresetHighestQuality)
+    #expect(transitionAttempts[0].hasVideoComposition == true)
+    #expect(transitionAttempts[0].hasAudioMix == true)
+  }
+
+  @Test("exportComposition maps CancellationError to VideoMergeError.cancelled without retrying fallbacks")
+  func exportCancellationStopsImmediately() async throws {
+    let dir = try makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let url1 = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "c1.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 1.5,
+      color: .red,
+      includeAudio: true
+    )
+    let url2 = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "c2.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 1.5,
+      color: .blue,
+      includeAudio: true
+    )
+    let clips = [makeClipItem(from: url1, duration: 1.5), makeClipItem(from: url2, duration: 1.5)]
+    let outputURL = dir.appendingPathComponent("cancelled_out.mov")
+
+    let cancellingExporter = MockVideoAssetExporter(results: [
+      .failure(CancellationError()),
+      .success,
+    ])
+    let engine = VideoMergeEngine(assetExporter: cancellingExporter)
+
+    do {
+      _ = try await engine.mergeToFile(
+        clips: clips,
+        configuration: MergeConfiguration(),
+        outputURL: outputURL
+      )
+      Issue.record("Expected VideoMergeError.cancelled")
+    } catch VideoMergeError.cancelled {
+      // Expected
+    }
+
+    // Must not fall back to HighestQuality after CancellationError.
+    #expect(cancellingExporter.recordedAttempts.count == 1)
+    #expect(cancellingExporter.recordedAttempts[0].presetName == AVAssetExportPresetPassthrough)
+  }
+}
+
+// MARK: - Deterministic Mock Exporter
+
+private nonisolated final class MockVideoAssetExporter: VideoAssetExporting, @unchecked Sendable {
+  struct RecordedAttempt: Sendable {
+    let presetName: String
+    let hasVideoComposition: Bool
+    let hasAudioMix: Bool
+    let hasTimeRange: Bool
+  }
+
+  enum Outcome: Sendable {
+    case success
+    case failure(any Error)
+  }
+
+  private let lock = NSLock()
+  private var remainingResults: [Outcome]
+  private var attempts: [RecordedAttempt] = []
+
+  init(results: [Outcome]) {
+    self.remainingResults = results
+  }
+
+  var recordedAttempts: [RecordedAttempt] {
+    lock.lock()
+    defer { lock.unlock() }
+    return attempts
+  }
+
+  func export(
+    composition: AVComposition,
+    presetName: String,
+    videoComposition: AVVideoComposition?,
+    audioMix: AVAudioMix?,
+    timeRange: CMTimeRange?,
+    outputURL: URL,
+    fileType: AVFileType,
+    onProgress: @escaping @Sendable (Double) -> Void
+  ) async throws {
+    let outcome: Outcome = lock.withLock {
+      attempts.append(
+        RecordedAttempt(
+          presetName: presetName,
+          hasVideoComposition: videoComposition != nil,
+          hasAudioMix: audioMix != nil,
+          hasTimeRange: timeRange != nil
+        )
+      )
+      if remainingResults.isEmpty {
+        return .success
+      } else {
+        return remainingResults.removeFirst()
+      }
+    }
+
+    onProgress(0.5)
+
+    switch outcome {
+    case .success:
+      onProgress(1.0)
+    case .failure(let error):
+      throw error
+    }
+  }
 }

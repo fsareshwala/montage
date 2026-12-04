@@ -129,12 +129,18 @@ public actor VideoMergeEngine {
     pattern: #"([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)?"#
   )
 
-  private let assetExporter = VideoAssetExporter.shared
+  private let assetExporter: any VideoAssetExporting
   private let thumbnailGenerator = VideoThumbnailGenerator.shared
   private let compositionBuilder = VideoCompositionBuilder.shared
   private let resourceCompatibility = PhotoAssetResourceCompatibility.shared
 
-  public init() {}
+  public init() {
+    self.assetExporter = VideoAssetExporter.shared
+  }
+
+  init(assetExporter: any VideoAssetExporting) {
+    self.assetExporter = assetExporter
+  }
 
   // MARK: - Loading Shared Clips
 
