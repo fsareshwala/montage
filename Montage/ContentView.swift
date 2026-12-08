@@ -201,9 +201,23 @@ enum HostAppContent {
 struct ContentView: View {
   @StateObject private var settings = AppSettings()
   @State private var photoAuthStatus: PHAuthorizationStatus = Self.initialPhotoAuthStatus()
+  @State private var hasLoggedScreenView = false
+  @State private var lastLoggedBannerStatus: PHAuthorizationStatus?
 
   @Environment(\.scenePhase) private var scenePhase
   @Environment(\.openURL) private var openURL
+
+  private let analytics: any AnalyticsLogging
+
+  init(analytics: (any AnalyticsLogging)? = nil) {
+    if let analytics {
+      self.analytics = analytics
+    } else if AppSettings.isRunningInTests || AppSettings.isRunningInPreviews {
+      self.analytics = NoOpAnalyticsLogger()
+    } else {
+      self.analytics = FirebaseAnalyticsLogger.shared
+    }
+  }
 
   private static func initialPhotoAuthStatus() -> PHAuthorizationStatus {
     if AppSettings.isRunningInPreviews {
@@ -335,7 +349,7 @@ struct ContentView: View {
       SettingPickerRow(
         title: HostAppContent.transitionStyleTitle,
         systemImage: "sparkles.rectangle.stack",
-        selection: $settings.transitionStyle
+        selection: transitionStyleBinding
       )
 
       SettingToggleRow(
@@ -343,7 +357,7 @@ struct ContentView: View {
         description: HostAppContent.autoTrimDescription,
         systemImage: "scissors",
         color: .accentColor,
-        isOn: $settings.autoTrimEnabled
+        isOn: autoTrimEnabledBinding
       )
 
       if settings.autoTrimEnabled {
@@ -351,7 +365,7 @@ struct ContentView: View {
           title: HostAppContent.trimIntervalTitle,
           systemImage: "clock.arrow.2.circlepath",
           monospacedDigit: true,
-          selection: $settings.autoTrimInterval
+          selection: autoTrimIntervalBinding
         )
       }
 
@@ -360,7 +374,7 @@ struct ContentView: View {
         description: HostAppContent.sourceCleanupDescription,
         systemImage: "trash",
         color: .red,
-        isOn: $settings.deleteSourceClipsAfterMerge
+        isOn: sourceCleanupBinding
       )
     } header: {
       Text(HostAppContent.settingsSectionTitle)
@@ -374,7 +388,7 @@ struct ContentView: View {
   private var aboutSection: some View {
     Section(HostAppContent.aboutSectionTitle) {
       NavigationLink {
-        PrivacyPolicyView()
+        PrivacyPolicyView(analytics: analytics)
       } label: {
         SettingActionLabel(
           title: HostAppContent.privacyPolicyTitle,
@@ -391,8 +405,16 @@ struct ContentView: View {
           systemImage: "square.and.arrow.up"
         )
       }
+      .simultaneousGesture(
+        TapGesture().onEnded {
+          analytics.log(.aboutActionTapped(.shareMontage))
+        }
+      )
 
-      Link(destination: HostAppContent.issuesURL) {
+      Button {
+        analytics.log(.aboutActionTapped(.reportBug))
+        openURL(HostAppContent.issuesURL)
+      } label: {
         SettingActionLabel(
           title: HostAppContent.reportBugTitle,
           systemImage: "exclamationmark.circle"
@@ -400,6 +422,7 @@ struct ContentView: View {
       }
 
       Button {
+        analytics.log(.aboutActionTapped(.sourceCode))
         openURL(HostAppContent.githubURL)
       } label: {
         Label {
@@ -425,22 +448,191 @@ struct ContentView: View {
 
   private var otherAppsSection: some View {
     Section(HostAppContent.otherAppsSectionTitle) {
-      OtherAppsView()
+      OtherAppsView { app in
+        analytics.log(.otherAppTapped(appName: app.appName))
+      }
     }
   }
 
-  // MARK: - Actions
+  // MARK: - Settings Bindings & Actions
+
+  private var transitionStyleBinding: Binding<TransitionStyle> {
+    Binding(
+      get: { settings.transitionStyle },
+      set: { newValue in
+        Self.applyTransitionStyle(newValue, to: settings, analytics: analytics)
+      }
+    )
+  }
+
+  private var autoTrimEnabledBinding: Binding<Bool> {
+    Binding(
+      get: { settings.autoTrimEnabled },
+      set: { newValue in
+        Self.applyAutoTrimEnabled(newValue, to: settings, analytics: analytics)
+      }
+    )
+  }
+
+  private var autoTrimIntervalBinding: Binding<TrimInterval> {
+    Binding(
+      get: { settings.autoTrimInterval },
+      set: { newValue in
+        Self.applyAutoTrimInterval(newValue, to: settings, analytics: analytics)
+      }
+    )
+  }
+
+  private var sourceCleanupBinding: Binding<Bool> {
+    Binding(
+      get: { settings.deleteSourceClipsAfterMerge },
+      set: { newValue in
+        Self.applySourceCleanupEnabled(newValue, to: settings, analytics: analytics)
+      }
+    )
+  }
+
+  static func applyTransitionStyle(
+    _ newValue: TransitionStyle,
+    to settings: AppSettings,
+    analytics: any AnalyticsLogging
+  ) {
+    let previous = settings.transitionStyle
+    guard newValue != previous else {
+      return
+    }
+
+    settings.transitionStyle = newValue
+    analytics.setUserProperty(.preferredTransitionStyle(newValue))
+    analytics.log(
+      .settingChanged(
+        setting: .transitionStyle,
+        value: newValue.analyticsValue,
+        previousValue: previous.analyticsValue
+      )
+    )
+  }
+
+  static func applyAutoTrimEnabled(
+    _ newValue: Bool,
+    to settings: AppSettings,
+    analytics: any AnalyticsLogging
+  ) {
+    let previous = settings.autoTrimEnabled
+    guard newValue != previous else {
+      return
+    }
+
+    let previousText: String
+    if previous {
+      previousText = "true"
+    } else {
+      previousText = "false"
+    }
+
+    let newText: String
+    if newValue {
+      newText = "true"
+    } else {
+      newText = "false"
+    }
+
+    settings.autoTrimEnabled = newValue
+    analytics.setUserProperty(.preferredAutoTrimEnabled(newValue))
+    analytics.log(
+      .settingChanged(
+        setting: .autoTrimEnabled,
+        value: newText,
+        previousValue: previousText
+      )
+    )
+  }
+
+  static func applyAutoTrimInterval(
+    _ newValue: TrimInterval,
+    to settings: AppSettings,
+    analytics: any AnalyticsLogging
+  ) {
+    let previous = settings.autoTrimInterval
+    guard newValue != previous else {
+      return
+    }
+
+    settings.autoTrimInterval = newValue
+    analytics.setUserProperty(.preferredAutoTrimInterval(newValue))
+    analytics.log(
+      .settingChanged(
+        setting: .autoTrimInterval,
+        value: newValue.analyticsValue,
+        previousValue: previous.analyticsValue
+      )
+    )
+  }
+
+  static func applySourceCleanupEnabled(
+    _ newValue: Bool,
+    to settings: AppSettings,
+    analytics: any AnalyticsLogging
+  ) {
+    let previous = settings.deleteSourceClipsAfterMerge
+    guard newValue != previous else {
+      return
+    }
+
+    let previousText: String
+    if previous {
+      previousText = "true"
+    } else {
+      previousText = "false"
+    }
+
+    let newText: String
+    if newValue {
+      newText = "true"
+    } else {
+      newText = "false"
+    }
+
+    settings.deleteSourceClipsAfterMerge = newValue
+    analytics.setUserProperty(.preferredSourceCleanupEnabled(newValue))
+    analytics.log(
+      .settingChanged(
+        setting: .sourceCleanupEnabled,
+        value: newText,
+        previousValue: previousText
+      )
+    )
+  }
 
   private func refreshState() {
     settings.reload()
+    if !hasLoggedScreenView {
+      hasLoggedScreenView = true
+      analytics.log(.screenView(screenName: "host_settings", screenClass: "ContentView"))
+    }
+
+    analytics.syncSettingsProperties(from: settings.makeConfiguration())
+
     guard !AppSettings.isRunningInPreviews else {
       return
     }
 
-    photoAuthStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    let currentStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    photoAuthStatus = currentStatus
+    analytics.setUserProperty(.photoAuthorizationStatus(currentStatus))
+
+    if PhotoAccessPresentation(status: currentStatus).showsStatusBanner {
+      if lastLoggedBannerStatus != currentStatus {
+        lastLoggedBannerStatus = currentStatus
+        analytics.log(.photoAccessBannerShown(status: currentStatus))
+      }
+    } else {
+      lastLoggedBannerStatus = nil
+    }
   }
 
   private func openAppSettings() {
+    analytics.log(.openSystemSettingsTapped(status: photoAuthStatus))
     if let settingsURL = URL(string: UIApplication.openSettingsURLString) {
       openURL(settingsURL)
     }

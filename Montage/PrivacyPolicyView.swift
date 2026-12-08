@@ -26,6 +26,20 @@ struct PrivacyPolicyView: View {
     This policy may be updated from time to time. Any changes will be reflected by the "Effective Date" at the top of this page.
     """
 
+  @State private var hasLoggedAppearance = false
+
+  private let analytics: any AnalyticsLogging
+
+  init(analytics: (any AnalyticsLogging)? = nil) {
+    if let analytics {
+      self.analytics = analytics
+    } else if AppSettings.isRunningInTests || AppSettings.isRunningInPreviews {
+      self.analytics = NoOpAnalyticsLogger()
+    } else {
+      self.analytics = FirebaseAnalyticsLogger.shared
+    }
+  }
+
   var body: some View {
     ScrollView {
       Text(LocalizedStringKey(Self.policyText))
@@ -34,6 +48,13 @@ struct PrivacyPolicyView: View {
     }
     .navigationTitle(Self.title)
     .navigationBarTitleDisplayMode(.inline)
+    .onAppear {
+      if !hasLoggedAppearance {
+        hasLoggedAppearance = true
+        analytics.log(.aboutActionTapped(.privacyPolicy))
+        analytics.log(.screenView(screenName: "privacy_policy", screenClass: "PrivacyPolicyView"))
+      }
+    }
   }
 }
 
