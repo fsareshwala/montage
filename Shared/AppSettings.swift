@@ -263,6 +263,16 @@ public final class AppSettings: ObservableObject {
     return ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1"
   }
 
+  /// Indicates whether the current process is hosted inside an XCTest or Swift Testing runner.
+  public nonisolated static var isRunningInTests: Bool {
+    let environment = ProcessInfo.processInfo.environment
+    if environment["XCTestConfigurationFilePath"] != nil || environment["XCTestBundlePath"] != nil {
+      return true
+    } else {
+      return false
+    }
+  }
+
   /// Shared container directory for temporary exports, falling back to temporaryDirectory.
   public nonisolated static var sharedContainerURL: URL {
     FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier)

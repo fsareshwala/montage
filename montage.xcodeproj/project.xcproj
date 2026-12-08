@@ -13,6 +13,13 @@
   "packages": [
     {
       "kind": "remote",
+      "repository": "https://github.com/firebase/firebase-ios-sdk",
+      "version": {
+        "up-to-next-major-version": "13.1.1",
+      },
+    },
+    {
+      "kind": "remote",
       "repository": "https://github.com/fsareshwala/ios-shared.git",
       "version": {
         "version": "1.1.0",
@@ -20,7 +27,21 @@
     },
   ],
   "files": [
-    { "kind": "folder", "path": "Montage", "target-membership": [ "Montage" ] },
+    {
+      "kind": "folder",
+      "path": "Montage",
+      "target-membership": [
+        "Montage",
+      ],
+      "membership-exceptions": [
+        {
+          "target": "Montage",
+          "exclusions": [
+            "Info.plist",
+          ],
+        },
+      ],
+    },
     {
       "kind": "folder",
       "path": "ShareExtension",
@@ -50,6 +71,14 @@
     },
     { "kind": "folder", "path": "Shared", "target-membership": [ "Montage", "ShareExtension" ] },
     { "kind": "folder", "path": "TestSupport", "target-membership": [ "MontageTests", "MontageUITests" ] },
+    {
+      "path": "GoogleService-Info.plist",
+      "target-membership": [
+        "Montage/resources",
+        "MontageTests/resources",
+        "MontageUITests/resources",
+      ],
+    },
     { "path": "PRIVACY.md", "target-membership": [ "MontageTests/resources" ] },
   ],
   "targets": [
@@ -73,6 +102,11 @@
       ],
       "package-product-members": [
         {
+          "package": "firebase-ios-sdk",
+          "product-name": "FirebaseAnalyticsCore",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+        {
           "package": "ios-shared",
           "product-name": "OtherApps",
           "build-phase": { "build-phase": "frameworks" },
@@ -90,6 +124,7 @@
         "CURRENT_PROJECT_VERSION": "1",
         "ENABLE_PREVIEWS": "YES",
         "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_FILE": "Montage/Info.plist",
         "INFOPLIST_KEY_CFBundleDisplayName": "Montage",
         "INFOPLIST_KEY_ITSAppUsesNonExemptEncryption": "NO",
         "INFOPLIST_KEY_NSPhotoLibraryUsageDescription": "Used to read original dates and locations, save merged videos, and optionally clean up source clips.",
@@ -107,6 +142,7 @@
         "LD_RUNPATH_SEARCH_PATHS": "@executable_path/Frameworks",
         "LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]": "@executable_path/../Frameworks",
         "MARKETING_VERSION": "1.0.0",
+        "OTHER_LDFLAGS": "-ObjC",
         "PRODUCT_BUNDLE_IDENTIFIER": "com.sareshwala.faraaz.montage",
         "PRODUCT_NAME": "$(TARGET_NAME)",
         "REGISTER_APP_GROUPS": "YES",
