@@ -71,7 +71,7 @@ other editing clutter. There are no ads, watermarks, or subscriptions.
 | Optional prompt to delete original clips _only after_ save succeeds                             | Manual search and deletion in Photos                      |
 | Locks canvas to the first clip and fits portrait/landscape clips without stretching or cropping | Often crops, stretches, or rotates mismatched clips       |
 | Optional auto-trim to fixed intervals (`5s`, `15s`, `30s`) with heavy-trim safeguards           | Manual timeline trimming required                         |
-| 100% on-device, open source, no ads, no analytics, no subscriptions                             | Often freemium, watermarked, or ad-supported              |
+| 100% on-device video processing, open source, no ads, no tracking, no subscriptions             | Often freemium, watermarked, or ad-supported              |
 
 ## How to Use
 
@@ -89,9 +89,10 @@ and auto-trim interval. Your choices apply automatically in the Share Sheet.
 
 Your videos never leave your device. All composition, transitions, orientation normalization,
 trimming, and metadata preservation happen locally using Apple's `AVFoundation` and `PhotoKit`
-frameworks. Montage makes no network requests, collects no personal data, and includes zero
-third-party analytics or advertising. Every line of code is publicly available in this repository
-for users to audit these privacy claims.
+frameworks. Montage contains zero ads or advertising identifiers and never collects personal media,
+filenames, capture timestamps, or GPS coordinates. Anonymous product usage statistics via Google
+Analytics for Firebase help guide future improvements, and every line of code is publicly available
+in this repository for users to audit these privacy claims.
 
 ## Contributing
 
