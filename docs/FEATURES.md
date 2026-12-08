@@ -27,11 +27,11 @@ agents must keep this file synchronized with code changes.
   app launch (`VideoMergeEngine.cleanupStaleTemporaryFiles`). When 1 clip is selected (or remains
   after removal) and **Auto-Trim to Fixed Intervals** is enabled with excess footage past the last
   completed interval, Montage displays a prominent amber **Single Clip Trim** warning banner
-  explaining that extra footage past the configured interval will be trimmed off (showing exact
-  before/after durations when they differ), hides drag handles, updates the section header to
-  **Selected Clip**, and enables **Trim and Save**. When 1 clip cannot be trimmed (Auto-Trim is
-  disabled, the clip is shorter than one interval, or it already matches an interval mark), the
-  action button stays disabled with an explanatory notice.
+  explaining how much extra footage past the configured interval will be trimmed off (showing the
+  exact trimmed duration, plus before/after durations when they differ), hides drag handles,
+  updates the section header to **Selected Clip**, and enables **Trim and Save**. When 1 clip
+  cannot be trimmed (Auto-Trim is disabled, the clip is shorter than one interval, or it already
+  matches an interval mark), the action button stays disabled with an explanatory notice.
 - **Provenance & Rationale:** Created to replace multi-step iMovie timelines when combining 10–30s
   kid activity clips, and extended so users who enable **Auto-Trim to Fixed Intervals** can also
   share a single long clip to trim off trailing footage without opening a timeline editor, with an
@@ -117,23 +117,30 @@ agents must keep this file synchronized with code changes.
   interval) down to the nearest completed interval (`5 seconds` [`0:05`, `0:10`, `0:15`...],
   `15 seconds` [`0:15`, `0:30`, `0:45`, `1:00`...], or `30 seconds` [Default: `0:30`, `1:00`,
   `1:30`...]) with a 0.3s audio fade-out. Videos shorter than one interval are untouched, and single
-  clips display a **Single Clip Trim** warning banner in the Share Sheet before trimming. On
-  multi-clip merges, `ClipTrimAudit` evaluates per-clip tail trimming (accounting for transition
-  overlaps) and displays a stacked amber **Heavy Auto-Trim** or **Clip Will Be Cut Out** warning
-  banner whenever any clip will lose more than 50% of its duration (including 100% removal),
-  highlights affected clip rows with amber badges (`XX% trimmed` or `Removed by Auto-Trim`), notes
-  the minimum extra footage needed to reach the next interval mark, and provides inline pill buttons
-  to **Add Video** (via out-of-process `PHPickerViewController`) or **Skip Auto-Trim** for that
-  merge only without changing the host app setting. When Auto-Trim is skipped for a merge, a neutral
-  in-place row offers **Enable Auto-Trim** so the user can toggle back and forth freely.
+  clips display a **Single Clip Trim** warning banner in the Share Sheet stating the exact duration
+  to be trimmed. `ClipTrimImpact` computes per-clip tail trimming across single-clip and multi-clip
+  timelines (`0:XX trimmed`, `< 0:01 trimmed` for sub-half-second cuts, or `Removed by Auto-Trim`
+  when 100% cut out). On multi-clip merges, `ClipTrimAudit` evaluates per-clip tail trimming
+  (accounting for transition overlaps) and displays a stacked amber **Heavy Auto-Trim** or **Clip
+  Will Be Cut Out** warning banner whenever any clip will lose more than 50% of its duration
+  (including 100% removal), stating the exact duration trimmed off the last surviving clip alongside
+  the before/after output durations and minimum extra footage needed to reach the next interval mark,
+  and provides inline pill buttons to **Add Video** (via out-of-process `PHPickerViewController`) or
+  **Skip Auto-Trim** for that merge only without changing the host app setting. When Auto-Trim is
+  skipped for a merge, a neutral in-place row offers **Enable Auto-Trim** so the user can toggle back
+  and forth freely.
 - **Provenance & Rationale:** Personal workflow preference so saved videos share uniform lengths in
   the library—both when combining multiple clips and when trimming a single slightly-over-length
   clip. Strictly opt-in (default OFF) with clear helper text, explicit single-clip warnings, and
   per-clip heavy-trim/removal safeguards so trailing clips are never silently cut out without giving
   the user a one-tap way to add filler footage, reorder clips, or skip Auto-Trim for that merge.
+  Reporting exact trimmed durations instead of percentages in trim models and warning banners avoids
+  forcing users to convert percentages or subtract durations themselves.
 - **Key Files:** `Shared/AppSettings.swift`, `Shared/ClipItem.swift`, `Shared/VideoMergeEngine.swift`,
   `Shared/ShareExtensionViewModel.swift`, `ShareExtension/ShareExtensionView.swift`,
-  `ShareExtension/ClipListCollectionView.swift`, `ShareExtension/VideoLibraryPickerView.swift`.
+  `ShareExtension/ClipListCollectionView.swift`, `ShareExtension/VideoLibraryPickerView.swift`,
+  `MontageTests/MergeConfigurationAndClipTests.swift`,
+  `MontageUITests/PhotosShareSheetUITests.swift`.
 
 ### 7. Host App Privacy-Compliant Photo Access Status, About, and Other Apps Sections
 

@@ -70,11 +70,21 @@ public nonisolated struct SingleClipTrimPlan: Sendable, Equatable {
   public let targetDuration: TimeInterval
   public let interval: TrimInterval
 
+  /// Exact duration in seconds that will be trimmed from the end of the clip.
+  public var trimmedDuration: TimeInterval {
+    max(0, originalDuration - targetDuration)
+  }
+
+  /// Human-readable trimmed duration (e.g. `0:12` or `< 0:01`).
+  public var formattedTrimmedDuration: String {
+    DurationFormatter.formatTrimmed(trimmedDuration)
+  }
+
   public var warningTitle: String {
     "Single Clip Trim"
   }
 
-  /// User-facing warning explaining that extra footage past the configured interval
+  /// User-facing warning explaining how much extra footage past the configured interval
   /// will be trimmed off when saving a single clip.
   public var warningMessage: String {
     let formattedOriginal = DurationFormatter.format(originalDuration)
@@ -82,10 +92,10 @@ public nonisolated struct SingleClipTrimPlan: Sendable, Equatable {
 
     if formattedOriginal == formattedTarget {
       return
-        "Only 1 clip is selected. Montage will trim off the extra footage past the last \(interval.markLabel) interval to \(formattedTarget)."
+        "Only 1 clip is selected. Montage will trim off \(formattedTrimmedDuration) of extra footage past the last \(interval.markLabel) interval to \(formattedTarget)."
     } else {
       return
-        "Only 1 clip is selected. Montage will trim off the extra footage past the last \(interval.markLabel) interval, shortening this clip from \(formattedOriginal) to \(formattedTarget)."
+        "Only 1 clip is selected. Montage will trim off \(formattedTrimmedDuration) of extra footage past the last \(interval.markLabel) interval, shortening this clip from \(formattedOriginal) to \(formattedTarget)."
     }
   }
 }

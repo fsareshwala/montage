@@ -102,7 +102,8 @@ public nonisolated struct ClipOrientationAudit: Sendable, Equatable {
   }
 }
 
-/// Describes how much of an individual clip will be cut by Auto-Trim in a merged timeline.
+/// Describes how much of an individual clip will be cut by Auto-Trim in a single-clip or
+/// multi-clip timeline.
 public nonisolated struct ClipTrimImpact: Sendable, Equatable {
   public let clipID: UUID
   public let clipPosition: Int
@@ -110,99 +111,89 @@ public nonisolated struct ClipTrimImpact: Sendable, Equatable {
   public let trimmedDuration: TimeInterval
   public let trimmedFraction: Double
   public let isCompletelyRemoved: Bool
+  public let showsWarningHighlight: Bool
+
+  public init(
+    clipID: UUID,
+    clipPosition: Int,
+    originalDuration: TimeInterval,
+    trimmedDuration: TimeInterval,
+    trimmedFraction: Double,
+    isCompletelyRemoved: Bool,
+    showsWarningHighlight: Bool? = nil
+  ) {
+    self.clipID = clipID
+    self.clipPosition = clipPosition
+    self.originalDuration = originalDuration
+    self.trimmedDuration = trimmedDuration
+    self.trimmedFraction = trimmedFraction
+    self.isCompletelyRemoved = isCompletelyRemoved
+    if let showsWarningHighlight {
+      self.showsWarningHighlight = showsWarningHighlight
+    } else if isCompletelyRemoved || trimmedFraction > ClipTrimAudit.heavyTrimThreshold {
+      self.showsWarningHighlight = true
+    } else {
+      self.showsWarningHighlight = false
+    }
+  }
+
+  /// Whether this clip loses more than half of its duration (including complete removal).
+  public var isHeavyTrim: Bool {
+    if isCompletelyRemoved || trimmedFraction > ClipTrimAudit.heavyTrimThreshold {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  /// Formatted duration removed from the end of this clip (e.g. `0:04` or `< 0:01`).
+  public var formattedTrimmedDuration: String {
+    DurationFormatter.formatTrimmed(trimmedDuration)
+  }
 
   /// Compact status label shown on affected clip rows in the Share Sheet.
   public var rowBadgeText: String {
     if isCompletelyRemoved {
       return "Removed by Auto-Trim"
     } else {
-      let percent = Int((trimmedFraction * 100).rounded())
-      return "\(percent)% trimmed"
-    }
-  }
-}
-
-/// Evaluates per-clip tail trimming caused by Auto-Trim across a multi-clip timeline,
-/// warning when any clip loses more than 50% of its duration (including 100% removal).
-public nonisolated struct ClipTrimAudit: Sendable, Equatable {
-  /// Fraction threshold above which a clip's tail trim triggers a warning.
-  public static let heavyTrimThreshold: Double = 0.5
-
-  public let fullDuration: TimeInterval
-  public let targetDuration: TimeInterval
-  public let nextIntervalDuration: TimeInterval
-  public let additionalDurationNeeded: TimeInterval
-  public let interval: TrimInterval
-  public let heavilyTrimmedClips: [ClipTrimImpact]
-
-  public var hasHeavyTrim: Bool {
-    if heavilyTrimmedClips.isEmpty {
-      return false
-    } else {
-      return true
+      return "\(formattedTrimmedDuration) trimmed"
     }
   }
 
-  public var completelyRemovedCount: Int {
-    heavilyTrimmedClips.filter(\.isCompletelyRemoved).count
-  }
-
-  public func impact(for clip: ClipItem) -> ClipTrimImpact? {
-    heavilyTrimmedClips.first(where: { $0.clipID == clip.id })
-  }
-
-  public var warningTitle: String {
-    if completelyRemovedCount == 1 {
-      return "Clip Will Be Cut Out"
-    } else if completelyRemovedCount > 1 {
-      return "Clips Will Be Cut Out"
-    } else {
-      return "Heavy Auto-Trim"
+  /// Computes per-clip tail-trim impacts across one or more ordered clips when Auto-Trim
+  /// shortens the output, accounting for transition overlaps on multi-clip timelines.
+  public static func impacts(
+    for clips: [ClipItem],
+    configuration: MergeConfiguration
+  ) -> [ClipTrimImpact] {
+    guard configuration.autoTrimEnabled, !clips.isEmpty else {
+      return []
     }
-  }
 
-  public var warningMessage: String {
-    let formattedFull = DurationFormatter.format(fullDuration)
-    let formattedTarget = DurationFormatter.format(targetDuration)
-    let formattedNeeded = DurationFormatter.format(max(1, ceil(additionalDurationNeeded)))
-    let formattedNext = DurationFormatter.format(nextIntervalDuration)
-
-    let leadIn: String
-    if heavilyTrimmedClips.count == 1, let impact = heavilyTrimmedClips.first {
-      if impact.isCompletelyRemoved {
-        leadIn =
-          "Auto-Trim (\(interval.displayName)) will cut out Clip \(impact.clipPosition) completely"
-      } else {
-        let percent = Int((impact.trimmedFraction * 100).rounded())
-        leadIn =
-          "Auto-Trim (\(interval.displayName)) will trim \(percent)% of Clip \(impact.clipPosition)"
-      }
-    } else if completelyRemovedCount == heavilyTrimmedClips.count {
-      leadIn =
-        "Auto-Trim (\(interval.displayName)) will cut out \(completelyRemovedCount) clips completely"
-    } else if completelyRemovedCount > 0 {
-      let removedNoun: String
-      if completelyRemovedCount == 1 {
-        removedNoun = "clip"
-      } else {
-        removedNoun = "clips"
+    if clips.count == 1 {
+      let clip = clips[0]
+      guard let plan = configuration.singleClipTrimPlan(for: clip.duration) else {
+        return []
       }
 
-      let partialCount = heavilyTrimmedClips.count - completelyRemovedCount
-      leadIn =
-        "Auto-Trim (\(interval.displayName)) will cut out \(completelyRemovedCount) \(removedNoun) and heavily trim \(partialCount) more"
-    } else {
-      leadIn =
-        "Auto-Trim (\(interval.displayName)) will trim more than half of \(heavilyTrimmedClips.count) clips"
-    }
+      let fraction: Double
+      if clip.duration > 0 {
+        fraction = min(1.0, plan.trimmedDuration / clip.duration)
+      } else {
+        fraction = 0
+      }
 
-    return
-      "\(leadIn), shortening the video from \(formattedFull) to \(formattedTarget). Add at least \(formattedNeeded) of video to reach \(formattedNext), or turn off Auto-Trim for this merge."
-  }
-
-  public init?(clips: [ClipItem], configuration: MergeConfiguration) {
-    guard configuration.autoTrimEnabled, clips.count >= 2 else {
-      return nil
+      return [
+        ClipTrimImpact(
+          clipID: clip.id,
+          clipPosition: 1,
+          originalDuration: clip.duration,
+          trimmedDuration: plan.trimmedDuration,
+          trimmedFraction: fraction,
+          isCompletelyRemoved: false,
+          showsWarningHighlight: true
+        ),
+      ]
     }
 
     let (spans, fullDuration) = configuration.timelineSpans(for: clips.map(\.duration))
@@ -211,10 +202,22 @@ public nonisolated struct ClipTrimAudit: Sendable, Equatable {
       targetDuration > 0,
       targetDuration < fullDuration - MergeConfiguration.autoTrimTolerance
     else {
-      return nil
+      return []
     }
 
-    var heavilyTrimmed: [ClipTrimImpact] = []
+    return multiClipImpacts(
+      clips: clips,
+      spans: spans,
+      targetDuration: targetDuration
+    )
+  }
+
+  fileprivate static func multiClipImpacts(
+    clips: [ClipItem],
+    spans: [ClipTimelineSpan],
+    targetDuration: TimeInterval
+  ) -> [ClipTrimImpact] {
+    var impacts: [ClipTrimImpact] = []
     for span in spans {
       let duration = span.duration
       guard duration > 0 else {
@@ -237,20 +240,145 @@ public nonisolated struct ClipTrimAudit: Sendable, Equatable {
         fraction = min(1.0, trimmedDuration / duration)
       }
 
-      if isCompletelyRemoved || fraction > Self.heavyTrimThreshold {
-        heavilyTrimmed.append(
-          ClipTrimImpact(
-            clipID: clip.id,
-            clipPosition: span.index + 1,
-            originalDuration: duration,
-            trimmedDuration: trimmedDuration,
-            trimmedFraction: fraction,
-            isCompletelyRemoved: isCompletelyRemoved
-          )
+      let isHeavy = isCompletelyRemoved || fraction > ClipTrimAudit.heavyTrimThreshold
+      impacts.append(
+        ClipTrimImpact(
+          clipID: clip.id,
+          clipPosition: span.index + 1,
+          originalDuration: duration,
+          trimmedDuration: trimmedDuration,
+          trimmedFraction: fraction,
+          isCompletelyRemoved: isCompletelyRemoved,
+          showsWarningHighlight: isHeavy
         )
+      )
+    }
+
+    return impacts
+  }
+}
+
+/// Evaluates per-clip tail trimming caused by Auto-Trim across a multi-clip timeline,
+/// warning when any clip loses more than 50% of its duration (including 100% removal).
+public nonisolated struct ClipTrimAudit: Sendable, Equatable {
+  /// Fraction threshold above which a clip's tail trim triggers a warning.
+  public static let heavyTrimThreshold: Double = 0.5
+
+  public let fullDuration: TimeInterval
+  public let targetDuration: TimeInterval
+  public let nextIntervalDuration: TimeInterval
+  public let additionalDurationNeeded: TimeInterval
+  public let interval: TrimInterval
+  public let trimmedClips: [ClipTrimImpact]
+  public let heavilyTrimmedClips: [ClipTrimImpact]
+
+  public var totalTrimmedDuration: TimeInterval {
+    max(0, fullDuration - targetDuration)
+  }
+
+  public var hasHeavyTrim: Bool {
+    if heavilyTrimmedClips.isEmpty {
+      return false
+    } else {
+      return true
+    }
+  }
+
+  public var completelyRemovedCount: Int {
+    heavilyTrimmedClips.filter(\.isCompletelyRemoved).count
+  }
+
+  public func impact(for clip: ClipItem) -> ClipTrimImpact? {
+    trimmedClips.first(where: { $0.clipID == clip.id })
+  }
+
+  public var warningTitle: String {
+    if completelyRemovedCount == 1 {
+      return "Clip Will Be Cut Out"
+    } else if completelyRemovedCount > 1 {
+      return "Clips Will Be Cut Out"
+    } else {
+      return "Heavy Auto-Trim"
+    }
+  }
+
+  public var warningMessage: String {
+    let formattedFull = DurationFormatter.format(fullDuration)
+    let formattedTarget = DurationFormatter.format(targetDuration)
+    let formattedTotalTrimmed = DurationFormatter.formatTrimmed(totalTrimmedDuration)
+    let formattedNeeded = DurationFormatter.format(max(1, ceil(additionalDurationNeeded)))
+    let formattedNext = DurationFormatter.format(nextIntervalDuration)
+
+    let completelyRemovedClips = trimmedClips.filter(\.isCompletelyRemoved)
+    let partiallyTrimmedClips = trimmedClips.filter { impact in
+      if impact.isCompletelyRemoved {
+        return false
+      } else {
+        return true
       }
     }
 
+    let leadIn: String
+    if completelyRemovedClips.isEmpty {
+      if partiallyTrimmedClips.count == 1, let impact = partiallyTrimmedClips.first {
+        leadIn =
+          "Auto-Trim (\(interval.displayName)) will trim \(impact.formattedTrimmedDuration) off Clip \(impact.clipPosition)"
+      } else {
+        leadIn =
+          "Auto-Trim (\(interval.displayName)) will trim \(formattedTotalTrimmed) across \(partiallyTrimmedClips.count) clips"
+      }
+    } else if completelyRemovedClips.count == 1, let removed = completelyRemovedClips.first {
+      if partiallyTrimmedClips.isEmpty {
+        leadIn =
+          "Auto-Trim (\(interval.displayName)) will cut out Clip \(removed.clipPosition) (\(formattedTotalTrimmed)) completely"
+      } else if partiallyTrimmedClips.count == 1, let partial = partiallyTrimmedClips.first {
+        leadIn =
+          "Auto-Trim (\(interval.displayName)) will cut out Clip \(removed.clipPosition) completely and trim \(partial.formattedTrimmedDuration) off Clip \(partial.clipPosition)"
+      } else {
+        let partialSeconds = partiallyTrimmedClips.reduce(0) { $0 + $1.trimmedDuration }
+        let formattedPartial = DurationFormatter.formatTrimmed(partialSeconds)
+        leadIn =
+          "Auto-Trim (\(interval.displayName)) will cut out Clip \(removed.clipPosition) completely and trim \(formattedPartial) more"
+      }
+    } else {
+      if partiallyTrimmedClips.isEmpty {
+        leadIn =
+          "Auto-Trim (\(interval.displayName)) will cut out \(completelyRemovedClips.count) clips (\(formattedTotalTrimmed)) completely"
+      } else if partiallyTrimmedClips.count == 1, let partial = partiallyTrimmedClips.first {
+        leadIn =
+          "Auto-Trim (\(interval.displayName)) will cut out \(completelyRemovedClips.count) clips completely and trim \(partial.formattedTrimmedDuration) off Clip \(partial.clipPosition)"
+      } else {
+        let partialSeconds = partiallyTrimmedClips.reduce(0) { $0 + $1.trimmedDuration }
+        let formattedPartial = DurationFormatter.formatTrimmed(partialSeconds)
+        leadIn =
+          "Auto-Trim (\(interval.displayName)) will cut out \(completelyRemovedClips.count) clips completely and trim \(formattedPartial) more"
+      }
+    }
+
+    return
+      "\(leadIn), shortening the video from \(formattedFull) to \(formattedTarget). Add at least \(formattedNeeded) of video to reach \(formattedNext), or turn off Auto-Trim for this merge."
+  }
+
+  public init?(clips: [ClipItem], configuration: MergeConfiguration) {
+    guard configuration.autoTrimEnabled, clips.count >= 2 else {
+      return nil
+    }
+
+    let (spans, fullDuration) = configuration.timelineSpans(for: clips.map(\.duration))
+    guard
+      let targetDuration = configuration.trimmedDuration(for: fullDuration),
+      targetDuration > 0,
+      targetDuration < fullDuration - MergeConfiguration.autoTrimTolerance
+    else {
+      return nil
+    }
+
+    let trimmed = ClipTrimImpact.multiClipImpacts(
+      clips: clips,
+      spans: spans,
+      targetDuration: targetDuration
+    )
+    let heavilyTrimmed = trimmed.filter(\.isHeavyTrim)
     guard !heavilyTrimmed.isEmpty else {
       return nil
     }
@@ -268,6 +396,7 @@ public nonisolated struct ClipTrimAudit: Sendable, Equatable {
     self.nextIntervalDuration = nextInterval
     self.additionalDurationNeeded = max(0, nextInterval - fullDuration) + transitionAllowance
     self.interval = configuration.autoTrimInterval
+    self.trimmedClips = trimmed
     self.heavilyTrimmedClips = heavilyTrimmed
   }
 }
@@ -310,6 +439,17 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
 
   public func trimAudit(for configuration: MergeConfiguration) -> ClipTrimAudit? {
     ClipTrimAudit(clips: clips, configuration: configuration)
+  }
+
+  public func trimImpacts(for configuration: MergeConfiguration) -> [ClipTrimImpact] {
+    ClipTrimImpact.impacts(for: clips, configuration: configuration)
+  }
+
+  public func trimImpact(
+    for clip: ClipItem,
+    configuration: MergeConfiguration
+  ) -> ClipTrimImpact? {
+    trimImpacts(for: configuration).first(where: { $0.clipID == clip.id })
   }
 
   public var clipCountLabel: String {
@@ -602,5 +742,19 @@ public nonisolated enum DurationFormatter {
     } else {
       return String(format: "%d:%02d", minutes, remainingSeconds)
     }
+  }
+
+  /// Formats a positive trimmed duration, returning `"< 0:01"` when a sub-half-second cut
+  /// would otherwise round down to `"0:00"`.
+  public static func formatTrimmed(_ seconds: TimeInterval) -> String {
+    guard seconds.isFinite, seconds > 0 else {
+      return "0:00"
+    }
+
+    if Int(seconds.rounded()) == 0 {
+      return "< 0:01"
+    }
+
+    return format(seconds)
   }
 }

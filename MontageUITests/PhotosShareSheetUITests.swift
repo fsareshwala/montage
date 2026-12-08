@@ -241,7 +241,7 @@ final class PhotosShareSheetUITests: XCTestCase {
 
     let trimWarningElement = photos.otherElements.matching(
       NSPredicate(
-        format: "label CONTAINS 'Single Clip Trim' AND label CONTAINS 'trim off the extra footage'"
+        format: "label CONTAINS 'Single Clip Trim' AND label CONTAINS 'of extra footage'"
       )
     ).firstMatch
     let trimWarningText = photos.staticTexts.matching(
@@ -249,7 +249,7 @@ final class PhotosShareSheetUITests: XCTestCase {
     ).firstMatch
     XCTAssertTrue(
       trimWarningElement.waitForExistence(timeout: 5) || trimWarningText.exists,
-      "Share Extension should display the 'Single Clip Trim' warning explaining extra footage will be trimmed."
+      "Share Extension should display the 'Single Clip Trim' warning explaining how much extra footage will be trimmed."
     )
 
     let trimButton = photos.buttons["Trim and Save"].firstMatch

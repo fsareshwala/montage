@@ -114,25 +114,31 @@ struct MergeConfigurationAndClipTests {
 
     let subSecondPlan = try #require(trim30.singleClipTrimPlan(for: 30.2))
     #expect(subSecondPlan.targetDuration == 30.0)
+    #expect(abs(subSecondPlan.trimmedDuration - 0.2) < 0.0001)
+    #expect(subSecondPlan.formattedTrimmedDuration == "< 0:01")
     #expect(subSecondPlan.warningTitle == "Single Clip Trim")
     #expect(
       subSecondPlan.warningMessage
-        == "Only 1 clip is selected. Montage will trim off the extra footage past the last 30-second interval to 0:30."
+        == "Only 1 clip is selected. Montage will trim off < 0:01 of extra footage past the last 30-second interval to 0:30."
     )
     expectValidUserFacingCopy(subSecondPlan.warningMessage)
     #expect(trim30.canProcess(clipDurations: [30.2]) == true)
 
     let shortenedPlan = try #require(trim30.singleClipTrimPlan(for: 72.0))
     #expect(shortenedPlan.targetDuration == 60.0)
+    #expect(shortenedPlan.trimmedDuration == 12.0)
+    #expect(shortenedPlan.formattedTrimmedDuration == "0:12")
     #expect(
       shortenedPlan.warningMessage
-        == "Only 1 clip is selected. Montage will trim off the extra footage past the last 30-second interval, shortening this clip from 1:12 to 1:00."
+        == "Only 1 clip is selected. Montage will trim off 0:12 of extra footage past the last 30-second interval, shortening this clip from 1:12 to 1:00."
     )
     expectValidUserFacingCopy(shortenedPlan.warningMessage)
 
     let trim5 = MergeConfiguration(autoTrimEnabled: true, autoTrimInterval: .fiveSeconds)
     let fivePlan = try #require(trim5.singleClipTrimPlan(for: 8.0))
     #expect(fivePlan.targetDuration == 5.0)
+    #expect(fivePlan.formattedTrimmedDuration == "0:03")
+    #expect(fivePlan.warningMessage.contains("0:03"))
     #expect(fivePlan.warningMessage.contains("5-second"))
     #expect(fivePlan.warningMessage.contains("0:08"))
     #expect(fivePlan.warningMessage.contains("0:05"))
@@ -141,6 +147,8 @@ struct MergeConfigurationAndClipTests {
     let trim15 = MergeConfiguration(autoTrimEnabled: true, autoTrimInterval: .fifteenSeconds)
     let fifteenPlan = try #require(trim15.singleClipTrimPlan(for: 18.0))
     #expect(fifteenPlan.targetDuration == 15.0)
+    #expect(fifteenPlan.formattedTrimmedDuration == "0:03")
+    #expect(fifteenPlan.warningMessage.contains("0:03"))
     #expect(fifteenPlan.warningMessage.contains("15-second"))
     #expect(fifteenPlan.warningMessage.contains("0:18"))
     #expect(fifteenPlan.warningMessage.contains("0:15"))
@@ -165,6 +173,25 @@ struct MergeConfigurationAndClipTests {
   )
   func durationFormatter(seconds: TimeInterval, expected: String) {
     #expect(DurationFormatter.format(seconds) == expected)
+  }
+
+  @Test(
+    "DurationFormatter.formatTrimmed renders sub-half-second cuts as < 0:01 instead of 0:00",
+    arguments: [
+      (0.0, "0:00"),
+      (-2.0, "0:00"),
+      (Double.nan, "0:00"),
+      (Double.infinity, "0:00"),
+      (0.2, "< 0:01"),
+      (0.49, "< 0:01"),
+      (0.5, "0:01"),
+      (4.0, "0:04"),
+      (65.0, "1:05"),
+      (3735.0, "1:02:15"),
+    ]
+  )
+  func durationFormatterTrimmed(seconds: TimeInterval, expected: String) {
+    #expect(DurationFormatter.formatTrimmed(seconds) == expected)
   }
 
   // MARK: - ClipItem
@@ -541,6 +568,7 @@ struct MergeConfigurationAndClipTests {
     let offState = ShareClipListState(clips: [longClip])
     #expect(offState.canSave(with: autoTrimOff) == false)
     #expect(offState.warningBanners(for: autoTrimOff).isEmpty)
+    #expect(offState.trimImpacts(for: autoTrimOff).isEmpty)
     #expect(offState.actionButtonTitle(for: autoTrimOff) == "Merge and Save")
     #expect(
       offState.actionButtonSymbol(for: autoTrimOff) == SystemSymbolCompatibility.shared.videoStackFill
@@ -550,15 +578,21 @@ struct MergeConfigurationAndClipTests {
     #expect(offNotice.contains("Auto-Trim to Fixed Intervals"))
     expectValidUserFacingCopy(offNotice)
 
-    // 2. Single trimmable clip with Auto-Trim ON enables "Trim and Save" with amber warning.
+    // 2. Single trimmable clip with Auto-Trim ON enables "Trim and Save" with amber warning and row badge.
     #expect(offState.canSave(with: autoTrimOn) == true)
     #expect(offState.noticeMessage(for: autoTrimOn) == nil)
     #expect(offState.actionButtonTitle(for: autoTrimOn) == "Trim and Save")
     #expect(offState.actionButtonSymbol(for: autoTrimOn) == "scissors")
     #expect(UIImage(systemName: offState.actionButtonSymbol(for: autoTrimOn)) != nil)
+    let singleImpact = try #require(offState.trimImpact(for: longClip, configuration: autoTrimOn))
+    #expect(singleImpact.trimmedDuration == 7.0)
+    #expect(singleImpact.rowBadgeText == "0:07 trimmed")
+    #expect(singleImpact.showsWarningHighlight == true)
+    expectValidUserFacingCopy(singleImpact.rowBadgeText)
     let trimBanner = try #require(offState.warningBanners(for: autoTrimOn).first)
     #expect(trimBanner.kind == .singleClipTrim)
     #expect(trimBanner.title == "Single Clip Trim")
+    #expect(trimBanner.message.contains("0:07"))
     #expect(trimBanner.message.contains("0:37"))
     #expect(trimBanner.message.contains("0:30"))
     expectValidUserFacingCopy(trimBanner.message)
@@ -567,6 +601,7 @@ struct MergeConfigurationAndClipTests {
     let shortState = ShareClipListState(clips: [shortClip])
     #expect(shortState.canSave(with: autoTrimOn) == false)
     #expect(shortState.warningBanners(for: autoTrimOn).isEmpty)
+    #expect(shortState.trimImpacts(for: autoTrimOn).isEmpty)
     #expect(shortState.actionButtonTitle(for: autoTrimOn) == "Merge and Save")
     let shortNotice = try #require(shortState.noticeMessage(for: autoTrimOn))
     #expect(shortNotice.contains("shorter than the 30 seconds trim interval"))
@@ -576,6 +611,7 @@ struct MergeConfigurationAndClipTests {
     let exactState = ShareClipListState(clips: [exactClip])
     #expect(exactState.canSave(with: autoTrimOn) == false)
     #expect(exactState.warningBanners(for: autoTrimOn).isEmpty)
+    #expect(exactState.trimImpacts(for: autoTrimOn).isEmpty)
     let exactNotice = try #require(exactState.noticeMessage(for: autoTrimOn))
     #expect(exactNotice.contains("already matches the 30-second interval"))
     expectValidUserFacingCopy(exactNotice)
@@ -585,6 +621,16 @@ struct MergeConfigurationAndClipTests {
     #expect(twoClipState.sectionHeaderTitle == "Drag to Reorder")
     #expect(twoClipState.actionButtonTitle(for: autoTrimOn) == "Merge and Save")
     #expect(twoClipState.warningBanners(for: autoTrimOn).map(\.kind) == [.heavyTrim])
+    let preRemovalLongImpact = try #require(
+      twoClipState.trimImpact(for: longClip, configuration: autoTrimOn)
+    )
+    #expect(preRemovalLongImpact.rowBadgeText == "0:07 trimmed")
+    #expect(preRemovalLongImpact.showsWarningHighlight == false)
+    let preRemovalShortImpact = try #require(
+      twoClipState.trimImpact(for: shortClip, configuration: autoTrimOn)
+    )
+    #expect(preRemovalShortImpact.rowBadgeText == "Removed by Auto-Trim")
+    #expect(preRemovalShortImpact.showsWarningHighlight == true)
 
     _ = twoClipState.removeClip(withID: shortClip.id)
     #expect(twoClipState.sectionHeaderTitle == "Selected Clip")
@@ -592,24 +638,41 @@ struct MergeConfigurationAndClipTests {
     #expect(twoClipState.actionButtonTitle(for: autoTrimOn) == "Trim and Save")
     #expect(twoClipState.warningBanners(for: autoTrimOn).map(\.kind) == [.singleClipTrim])
     #expect(twoClipState.warningBanners(for: autoTrimOn).first?.title == "Single Clip Trim")
+    let postRemovalImpact = try #require(
+      twoClipState.trimImpact(for: longClip, configuration: autoTrimOn)
+    )
+    #expect(postRemovalImpact.rowBadgeText == "0:07 trimmed")
+    #expect(postRemovalImpact.showsWarningHighlight == true)
   }
 
-  @Test("ClipTrimAudit flags >50% partial trim, 100% clip removal, and respects 50% boundary")
+  @Test("ClipTrimImpact and ClipTrimAudit report trimmed durations for light, heavy, and removed clips")
   func clipTrimAuditThresholdsAndRemoval() throws {
     let url = URL(fileURLWithPath: "/tmp/sample.mov")
     let portraitSize = CGSize(width: 1080, height: 1920)
     let trim30 = MergeConfiguration(autoTrimEnabled: true, autoTrimInterval: .thirtySeconds)
     let trimOff = MergeConfiguration(autoTrimEnabled: false, autoTrimInterval: .thirtySeconds)
 
-    // Exact 50% trim (25s + 10s = 35s -> 30s cuts 5s of 10s = 50%) should NOT warn.
-    let exactHalfClips = [
-      ClipItem(fileURL: url, duration: 25.0, naturalSize: portraitSize),
-      ClipItem(fileURL: url, duration: 10.0, naturalSize: portraitSize),
-    ]
+    // Exact 50% trim (25s + 10s = 35s -> 30s cuts 5s of 10s = 50%) should NOT show a warning
+    // banner, while still surfacing a neutral "0:05 trimmed" row badge on the last clip.
+    let exactHalfFirst = ClipItem(fileURL: url, duration: 25.0, naturalSize: portraitSize)
+    let exactHalfSecond = ClipItem(fileURL: url, duration: 10.0, naturalSize: portraitSize)
+    let exactHalfClips = [exactHalfFirst, exactHalfSecond]
     #expect(ClipTrimAudit(clips: exactHalfClips, configuration: trim30) == nil)
     #expect(ClipTrimAudit(clips: exactHalfClips, configuration: trimOff) == nil)
+    #expect(ClipTrimImpact.impacts(for: exactHalfClips, configuration: trimOff).isEmpty)
+    #expect(ClipTrimImpact.impacts(for: [], configuration: trim30).isEmpty)
 
-    // >50% partial trim (25s + 12s = 37s -> 30s cuts 7s of 12s = 58%) SHOULD warn.
+    let lightImpacts = ClipTrimImpact.impacts(for: exactHalfClips, configuration: trim30)
+    #expect(lightImpacts.count == 1)
+    let lightSecondImpact = try #require(lightImpacts.first)
+    #expect(lightSecondImpact.clipID == exactHalfSecond.id)
+    #expect(lightSecondImpact.trimmedDuration == 5.0)
+    #expect(lightSecondImpact.rowBadgeText == "0:05 trimmed")
+    #expect(lightSecondImpact.isHeavyTrim == false)
+    #expect(lightSecondImpact.showsWarningHighlight == false)
+    expectValidUserFacingCopy(lightSecondImpact.rowBadgeText)
+
+    // >50% partial trim (25s + 12s = 37s -> 30s cuts 7s of 12s = 58%) SHOULD warn with duration.
     let partialFirst = ClipItem(fileURL: url, duration: 25.0, naturalSize: portraitSize)
     let partialSecond = ClipItem(fileURL: url, duration: 12.0, naturalSize: portraitSize)
     let partialAudit = try #require(
@@ -619,11 +682,12 @@ struct MergeConfigurationAndClipTests {
     #expect(partialAudit.completelyRemovedCount == 0)
     #expect(partialAudit.fullDuration == 37.0)
     #expect(partialAudit.targetDuration == 30.0)
+    #expect(partialAudit.totalTrimmedDuration == 7.0)
     #expect(partialAudit.nextIntervalDuration == 60.0)
     #expect(partialAudit.additionalDurationNeeded == 23.0)
     #expect(partialAudit.warningTitle == "Heavy Auto-Trim")
-    #expect(partialAudit.warningMessage.contains("58%"))
-    #expect(partialAudit.warningMessage.contains("Clip 2"))
+    #expect(partialAudit.warningMessage.contains("trim 0:07 off Clip 2"))
+    #expect(!partialAudit.warningMessage.contains("58%"))
     #expect(partialAudit.warningMessage.contains("0:37"))
     #expect(partialAudit.warningMessage.contains("0:30"))
     #expect(partialAudit.warningMessage.contains("0:23"))
@@ -634,16 +698,34 @@ struct MergeConfigurationAndClipTests {
     #expect(partialAudit.impact(for: partialFirst) == nil)
     let partialImpact = try #require(partialAudit.impact(for: partialSecond))
     #expect(!partialImpact.isCompletelyRemoved)
-    #expect(partialImpact.rowBadgeText == "58% trimmed")
+    #expect(partialImpact.isHeavyTrim == true)
+    #expect(partialImpact.showsWarningHighlight == true)
+    #expect(partialImpact.rowBadgeText == "0:07 trimmed")
     expectValidUserFacingCopy(partialImpact.rowBadgeText)
 
-    // Reordering [28s, 8s] -> [8s, 28s] drops trim fraction from 75% to 21% and clears warning.
+    // Reordering [28s, 8s] -> [8s, 28s] drops trim fraction from 75% to 21%, clearing the
+    // heavy-trim banner while keeping a neutral "0:06 trimmed" badge on the new last clip.
     let longClip = ClipItem(fileURL: url, duration: 28.0, naturalSize: portraitSize)
     let shortClip = ClipItem(fileURL: url, duration: 8.0, naturalSize: portraitSize)
     #expect(ClipTrimAudit(clips: [longClip, shortClip], configuration: trim30) != nil)
     #expect(ClipTrimAudit(clips: [shortClip, longClip], configuration: trim30) == nil)
+    let reorderedImpacts = ClipTrimImpact.impacts(for: [shortClip, longClip], configuration: trim30)
+    #expect(reorderedImpacts.count == 1)
+    #expect(reorderedImpacts.first?.clipID == longClip.id)
+    #expect(reorderedImpacts.first?.rowBadgeText == "0:06 trimmed")
+    #expect(reorderedImpacts.first?.showsWarningHighlight == false)
 
-    // 100% single-clip removal (32s + 8s = 40s -> 30s removes Clip 2 completely).
+    // 100% single-clip removal with no partial trim on Clip 1 (30s + 8s = 38s -> 30s).
+    let exactThirtyClip = ClipItem(fileURL: url, duration: 30.0, naturalSize: portraitSize)
+    let cleanRemovedOneAudit = try #require(
+      ClipTrimAudit(clips: [exactThirtyClip, shortClip], configuration: trim30)
+    )
+    #expect(cleanRemovedOneAudit.warningTitle == "Clip Will Be Cut Out")
+    #expect(cleanRemovedOneAudit.warningMessage.contains("cut out Clip 2 (0:08) completely"))
+    #expect(cleanRemovedOneAudit.impact(for: exactThirtyClip) == nil)
+    expectValidUserFacingCopy(cleanRemovedOneAudit.warningMessage)
+
+    // 100% single-clip removal + partial trim on Clip 1 (32s + 8s = 40s -> 30s).
     let clipA = ClipItem(fileURL: url, duration: 32.0, naturalSize: portraitSize)
     let clipB = ClipItem(fileURL: url, duration: 8.0, naturalSize: portraitSize)
     let removedOneAudit = try #require(
@@ -651,22 +733,38 @@ struct MergeConfigurationAndClipTests {
     )
     #expect(removedOneAudit.completelyRemovedCount == 1)
     #expect(removedOneAudit.warningTitle == "Clip Will Be Cut Out")
-    #expect(removedOneAudit.warningMessage.contains("Clip 2 completely"))
+    #expect(
+      removedOneAudit.warningMessage.contains("cut out Clip 2 completely and trim 0:02 off Clip 1")
+    )
     expectValidUserFacingCopy(removedOneAudit.warningTitle)
     expectValidUserFacingCopy(removedOneAudit.warningMessage)
+    let clipAImpact = try #require(removedOneAudit.impact(for: clipA))
+    #expect(clipAImpact.rowBadgeText == "0:02 trimmed")
+    #expect(clipAImpact.showsWarningHighlight == false)
     let removedOneImpact = try #require(removedOneAudit.impact(for: clipB))
     #expect(removedOneImpact.isCompletelyRemoved)
     #expect(removedOneImpact.trimmedFraction == 1.0)
+    #expect(removedOneImpact.showsWarningHighlight == true)
     #expect(removedOneImpact.rowBadgeText == "Removed by Auto-Trim")
 
-    // 100% multi-clip removal (32s + 8s + 10s = 50s -> 30s removes Clips 2 and 3).
+    // 100% multi-clip removal with no partial trim on Clip 1 (30s + 8s + 10s = 48s -> 30s)
+    // and with partial trim on Clip 1 (32s + 8s + 10s = 50s -> 30s).
     let clipC = ClipItem(fileURL: url, duration: 10.0, naturalSize: portraitSize)
+    let cleanRemovedTwoAudit = try #require(
+      ClipTrimAudit(clips: [exactThirtyClip, clipB, clipC], configuration: trim30)
+    )
+    #expect(cleanRemovedTwoAudit.warningTitle == "Clips Will Be Cut Out")
+    #expect(cleanRemovedTwoAudit.warningMessage.contains("cut out 2 clips (0:18) completely"))
+    expectValidUserFacingCopy(cleanRemovedTwoAudit.warningMessage)
+
     let removedTwoAudit = try #require(
       ClipTrimAudit(clips: [clipA, clipB, clipC], configuration: trim30)
     )
     #expect(removedTwoAudit.completelyRemovedCount == 2)
     #expect(removedTwoAudit.warningTitle == "Clips Will Be Cut Out")
-    #expect(removedTwoAudit.warningMessage.contains("2 clips completely"))
+    #expect(
+      removedTwoAudit.warningMessage.contains("cut out 2 clips completely and trim 0:02 off Clip 1")
+    )
     expectValidUserFacingCopy(removedTwoAudit.warningTitle)
     expectValidUserFacingCopy(removedTwoAudit.warningMessage)
 
@@ -681,8 +779,55 @@ struct MergeConfigurationAndClipTests {
     #expect(mixedAudit.completelyRemovedCount == 1)
     #expect(mixedAudit.heavilyTrimmedClips.count == 2)
     #expect(mixedAudit.warningTitle == "Clip Will Be Cut Out")
-    #expect(mixedAudit.warningMessage.contains("cut out 1 clip and heavily trim 1 more"))
+    #expect(
+      mixedAudit.warningMessage.contains("cut out Clip 3 completely and trim 0:03 off Clip 2")
+    )
     expectValidUserFacingCopy(mixedAudit.warningMessage)
+
+    // Overlap edge cases: two short overlapping clips both partially trimmed across the 5s cut.
+    let crossDissolve5 = MergeConfiguration(
+      transitionStyle: .crossDissolve,
+      autoTrimEnabled: true,
+      autoTrimInterval: .fiveSeconds
+    )
+    let baseClip = ClipItem(fileURL: url, duration: 4.8, naturalSize: portraitSize)
+    let overlapA = ClipItem(fileURL: url, duration: 1.0, naturalSize: portraitSize)
+    let overlapB = ClipItem(fileURL: url, duration: 0.9, naturalSize: portraitSize)
+    let multiPartialAudit = try #require(
+      ClipTrimAudit(clips: [baseClip, overlapA, overlapB], configuration: crossDissolve5)
+    )
+    #expect(multiPartialAudit.completelyRemovedCount == 0)
+    #expect(multiPartialAudit.trimmedClips.count == 2)
+    #expect(multiPartialAudit.heavilyTrimmedClips.count == 1)
+    #expect(multiPartialAudit.warningMessage.contains("across 2 clips"))
+    expectValidUserFacingCopy(multiPartialAudit.warningMessage)
+
+    // Adding trailing removed clips after two overlapping partial trims covers multi-partial + removal.
+    let trailingRemoved1 = ClipItem(fileURL: url, duration: 2.0, naturalSize: portraitSize)
+    let trailingRemoved2 = ClipItem(fileURL: url, duration: 2.0, naturalSize: portraitSize)
+    let oneRemovedMultiPartial = try #require(
+      ClipTrimAudit(
+        clips: [baseClip, overlapA, overlapB, trailingRemoved1],
+        configuration: crossDissolve5
+      )
+    )
+    #expect(oneRemovedMultiPartial.completelyRemovedCount == 1)
+    #expect(
+      oneRemovedMultiPartial.warningMessage.contains("cut out Clip 4 completely and trim")
+    )
+    expectValidUserFacingCopy(oneRemovedMultiPartial.warningMessage)
+
+    let twoRemovedMultiPartial = try #require(
+      ClipTrimAudit(
+        clips: [baseClip, overlapA, overlapB, trailingRemoved1, trailingRemoved2],
+        configuration: crossDissolve5
+      )
+    )
+    #expect(twoRemovedMultiPartial.completelyRemovedCount == 2)
+    #expect(
+      twoRemovedMultiPartial.warningMessage.contains("cut out 2 clips completely and trim")
+    )
+    expectValidUserFacingCopy(twoRemovedMultiPartial.warningMessage)
   }
 
   @Test("ClipTrimAudit accounts for transition overlap and stacks alongside orientation warnings")
