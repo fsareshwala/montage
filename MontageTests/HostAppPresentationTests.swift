@@ -118,13 +118,14 @@ struct HostAppPresentationTests {
     }
   }
 
-  @Test("PrivacyPolicyView describes local processing and links to source repository")
+  @Test("PrivacyPolicyView describes local processing, anonymous analytics, and links to source repository")
   func privacyPolicyContentIsComplete() {
     let text = PrivacyPolicyView.policyText
     #expect(!text.isEmpty)
     #expect(text.contains("Local Processing"))
     #expect(text.contains("Photo Library Access"))
-    #expect(text.contains("No Data Collection or Third-Party Tracking"))
+    #expect(text.contains("Anonymous Usage Analytics"))
+    #expect(text.contains("Google Analytics for Firebase"))
     #expect(text.contains(HostAppContent.githubURL.absoluteString))
   }
 

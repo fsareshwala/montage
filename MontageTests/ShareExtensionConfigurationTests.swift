@@ -18,6 +18,17 @@ struct ShareExtensionConfigurationTests {
       Bundle.main.object(forInfoDictionaryKey: "NSPhotoLibraryUsageDescription") as? String
     )
     expectValidUserFacingCopy(usage)
+
+    let backgroundModes = try #require(
+      Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String]
+    )
+    #expect(backgroundModes.contains("fetch"))
+
+    let bgTaskIDs = try #require(
+      Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String]
+    )
+    #expect(bgTaskIDs.contains(AnalyticsBackgroundFlushScheduler.taskIdentifier))
+    #expect(Bundle.main.url(forResource: "GoogleService-Info", withExtension: "plist") != nil)
   }
 
   @Test("Embedded ShareExtension declares valid Photos Share Sheet activation rules")
@@ -69,7 +80,27 @@ struct ShareExtensionConfigurationTests {
 
       #expect(plist["NSPrivacyTracking"] as? Bool == false)
       #expect((plist["NSPrivacyTrackingDomains"] as? [String])?.isEmpty == true)
-      #expect((plist["NSPrivacyCollectedDataTypes"] as? [[String: Any]])?.isEmpty == true)
+
+      let collectedTypes = try #require(
+        plist["NSPrivacyCollectedDataTypes"] as? [[String: Any]]
+      )
+      let declaredTypeNames = Set(
+        collectedTypes.compactMap { $0["NSPrivacyCollectedDataType"] as? String }
+      )
+      #expect(
+        declaredTypeNames == [
+          "NSPrivacyCollectedDataTypeProductInteraction",
+          "NSPrivacyCollectedDataTypeCoarseLocation",
+          "NSPrivacyCollectedDataTypeDeviceID",
+        ]
+      )
+
+      for entry in collectedTypes {
+        #expect(entry["NSPrivacyCollectedDataTypeLinked"] as? Bool == false)
+        #expect(entry["NSPrivacyCollectedDataTypeTracking"] as? Bool == false)
+        let purposes = try #require(entry["NSPrivacyCollectedDataTypePurposes"] as? [String])
+        #expect(purposes == ["NSPrivacyCollectedDataTypePurposeAnalytics"])
+      }
 
       let apiTypes = try #require(plist["NSPrivacyAccessedAPITypes"] as? [[String: Any]])
       let userDefaultsEntry = try #require(
