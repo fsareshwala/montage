@@ -1,0 +1,708 @@
+import CoreGraphics
+import CoreLocation
+import Foundation
+import Photos
+import PhotosUI
+import Testing
+
+@testable import Montage
+
+/// Thread-safe test double recording all analytics events and user properties in emission order.
+private final class RecordingAnalyticsLogger: AnalyticsLogging, @unchecked Sendable {
+  private let lock = NSLock()
+  private var recordedEvents: [AnalyticsEvent] = []
+  private var recordedUserProperties: [AnalyticsUserProperty] = []
+
+  func log(_ event: AnalyticsEvent) {
+    lock.lock()
+    recordedEvents.append(event)
+    lock.unlock()
+  }
+
+  func setUserProperty(_ property: AnalyticsUserProperty) {
+    lock.lock()
+    recordedUserProperties.append(property)
+    lock.unlock()
+  }
+
+  func eventsSnapshot() -> [AnalyticsEvent] {
+    lock.lock()
+    defer { lock.unlock() }
+    return recordedEvents
+  }
+
+  func userPropertiesSnapshot() -> [AnalyticsUserProperty] {
+    lock.lock()
+    defer { lock.unlock() }
+    return recordedUserProperties
+  }
+}
+
+/// Minimal mock merge engine for deterministic `ShareExtensionViewModel` analytics tests.
+private actor AnalyticsTestMergeEngine: VideoMerging {
+  var clipsToLoad: [ClipItem]
+  var pickedClipsToLoad: [ClipItem]
+  var loadError: Error?
+  var mergeResult: MergeResult
+  var mergeError: Error?
+  var deleteSourceOutcome: Result<Bool, Error>
+
+  init(
+    clipsToLoad: [ClipItem] = [],
+    pickedClipsToLoad: [ClipItem] = [],
+    loadError: Error? = nil,
+    mergeResult: MergeResult = MergeResult(
+      savedAssetIdentifier: "saved-id",
+      outputDuration: 24.0,
+      sourceAssetIdentifiers: ["asset-1", "asset-2"],
+      trimmedDuration: 0,
+      exportPreset: .passthrough,
+      wasPassthroughEligible: true,
+      usedFallbackPreset: false,
+      exportDurationMilliseconds: 185,
+      preservedCreationDate: true,
+      preservedLocation: true
+    ),
+    mergeError: Error? = nil,
+    deleteSourceOutcome: Result<Bool, Error> = .success(true)
+  ) {
+    self.clipsToLoad = clipsToLoad
+    self.pickedClipsToLoad = pickedClipsToLoad
+    self.loadError = loadError
+    self.mergeResult = mergeResult
+    self.mergeError = mergeError
+    self.deleteSourceOutcome = deleteSourceOutcome
+  }
+
+  func loadClips(
+    from extensionItems: [NSExtensionItem],
+    onProgress: (@Sendable (Int, Int) -> Void)?
+  ) async throws -> [ClipItem] {
+    if let loadError {
+      throw loadError
+    }
+
+    onProgress?(clipsToLoad.count, clipsToLoad.count)
+    return clipsToLoad
+  }
+
+  func loadClips(
+    from providers: [NSItemProvider],
+    assetIdentifiers: [String?],
+    onProgress: (@Sendable (Int, Int) -> Void)?
+  ) async throws -> [ClipItem] {
+    if let loadError {
+      throw loadError
+    }
+
+    return pickedClipsToLoad
+  }
+
+  func mergeAndSave(
+    clips: [ClipItem],
+    configuration: MergeConfiguration,
+    onPhaseChange: (@Sendable (MergePhase) -> Void)?
+  ) async throws -> MergeResult {
+    onPhaseChange?(.preparing)
+    onPhaseChange?(.merging(0.5))
+    if let mergeError {
+      throw mergeError
+    }
+
+    onPhaseChange?(.saving)
+    return mergeResult
+  }
+
+  func deleteSourceAssets(localIdentifiers: [String]) async throws -> Bool {
+    return try deleteSourceOutcome.get()
+  }
+
+  nonisolated func cleanupTemporaryFile(for clip: ClipItem) {}
+
+  nonisolated func cleanupTemporaryFiles(for clips: [ClipItem]) {}
+}
+
+@Suite("Google Analytics Telemetry & App Group Event Relay")
+struct AnalyticsTests {
+
+  private static func isValidGA4Identifier(_ identifier: String) -> Bool {
+    guard let first = identifier.unicodeScalars.first else {
+      return false
+    }
+
+    let startsWithLowerLetter = first.value >= 97 && first.value <= 122
+    guard startsWithLowerLetter else {
+      return false
+    }
+
+    let reservedPrefixes = ["firebase_", "google_", "ga_"]
+    for prefix in reservedPrefixes {
+      if identifier.hasPrefix(prefix) {
+        return false
+      }
+    }
+
+    for scalar in identifier.unicodeScalars {
+      let isLowerAlpha = scalar.value >= 97 && scalar.value <= 122
+      let isDigit = scalar.value >= 48 && scalar.value <= 57
+      let isUnderscore = scalar.value == 95
+      if !isLowerAlpha && !isDigit && !isUnderscore {
+        return false
+      }
+    }
+
+    return true
+  }
+
+  private static var sampleEventsCoveringAllCases: [AnalyticsEvent] {
+    let config = MergeConfiguration(
+      transitionStyle: .crossDissolve,
+      deleteSourceClipsAfterMerge: true,
+      autoTrimEnabled: true,
+      autoTrimInterval: .fifteenSeconds
+    )
+
+    return [
+      .screenView(screenName: "host_settings", screenClass: "ContentView"),
+      .settingChanged(
+        setting: .transitionStyle,
+        value: "cross_dissolve",
+        previousValue: "none"
+      ),
+      .photoAccessBannerShown(status: .limited),
+      .openSystemSettingsTapped(status: .denied),
+      .aboutActionTapped(.privacyPolicy),
+      .otherAppTapped(appName: "Forecash"),
+      .shareSheetOpened(
+        ShareSheetOpenedPayload(
+          initialClipCount: 3,
+          mode: .multiClipMerge,
+          totalInputDuration: 42.4,
+          referenceOrientation: .portrait,
+          orientationMismatchCount: 1,
+          hasHeavyTrimWarning: true,
+          hasSingleClipTrimWarning: false,
+          configuration: config,
+          loadDurationMilliseconds: 95
+        )
+      ),
+      .shareLoadFailed(source: .initialShare, errorCategory: "unreadable_video"),
+      .shareWarningShown(
+        kind: .heavyTrim,
+        clipCount: 3,
+        mismatchCount: 1,
+        completelyRemovedCount: 1
+      ),
+      .shareClipsReordered(
+        clipCount: 3,
+        resolvedOrientationMismatch: true,
+        resolvedHeavyTrim: false
+      ),
+      .shareClipRemoved(
+        remainingClipCount: 2,
+        wasOrientationMismatched: true,
+        wasHeavilyTrimmed: false,
+        resolvedOrientationMismatch: true
+      ),
+      .shareAddVideoTapped(
+        currentClipCount: 2,
+        remainingCapacity: 28,
+        autoTrimInterval: .fifteenSeconds
+      ),
+      .shareVideosAdded(
+        addedClipCount: 1,
+        totalClipCount: 3,
+        resolvedHeavyTrim: true
+      ),
+      .shareAutoTrimToggled(
+        isSkippedForMerge: true,
+        clipCount: 3,
+        autoTrimInterval: .fifteenSeconds
+      ),
+      .shareDismissed(
+        ShareDismissedPayload(
+          clipCount: 2,
+          initialClipCount: 3,
+          wasMerging: false,
+          canSave: true,
+          hadOrientationWarning: true,
+          hadHeavyTrimWarning: false,
+          reorderedCount: 1,
+          removedCount: 1,
+          addedClipsCount: 0
+        )
+      ),
+      .mergeStarted(
+        MergeStartedPayload(
+          mode: .multiClipMerge,
+          clipCount: 3,
+          estimatedOutputDuration: 30.0,
+          configuration: config,
+          isAutoTrimSkippedOverride: false,
+          hasOrientationMismatch: false,
+          hasHeavyTrimWarning: false
+        )
+      ),
+      .mergeCompleted(
+        MergeCompletedPayload(
+          mode: .multiClipMerge,
+          clipCount: 3,
+          outputDuration: 30.0,
+          trimmedDuration: 6.5,
+          configuration: config,
+          isAutoTrimSkippedOverride: false,
+          exportPreset: .highestQuality,
+          wasPassthroughEligible: false,
+          usedFallbackPreset: false,
+          exportDurationMilliseconds: 1420,
+          preservedCreationDate: true,
+          preservedLocation: true,
+          matchedPhotoAssetsCount: 3,
+          hadOrientationMismatch: false,
+          reorderedCount: 1,
+          removedCount: 0,
+          addedClipsCount: 1
+        )
+      ),
+      .mergeFailed(
+        mode: .multiClipMerge,
+        clipCount: 3,
+        configuration: config,
+        errorCategory: "export_failed"
+      ),
+      .sourceCleanupPrompted(outcome: .confirmed, sourceClipCount: 3),
+    ]
+  }
+
+  @Test("Every AnalyticsEvent and AnalyticsUserProperty conforms to GA4 naming and size limits")
+  func eventAndUserPropertySchemaConformsToGA4Limits() {
+    let events = Self.sampleEventsCoveringAllCases
+    #expect(events.count == 19)
+
+    let uniqueEventNames = Set(events.map(\.name))
+    #expect(uniqueEventNames.count == 19)
+
+    for event in events {
+      #expect(event.name.count <= AnalyticsEvent.maxNameLength)
+      #expect(Self.isValidGA4Identifier(event.name))
+
+      let parameters = event.firebaseParameters
+      #expect(parameters.count <= AnalyticsEvent.maxParameterCount)
+
+      for (key, value) in parameters {
+        #expect(key.count <= AnalyticsEvent.maxNameLength)
+        #expect(Self.isValidGA4Identifier(key))
+
+        if let stringValue = value as? String {
+          #expect(stringValue.count <= AnalyticsParameterValue.maxStringLength)
+        }
+      }
+    }
+
+    let longStringValue = AnalyticsParameterValue.string(String(repeating: "x", count: 160))
+    let truncated = longStringValue.firebaseValue as? String
+    #expect(truncated?.count == AnalyticsParameterValue.maxStringLength)
+
+    let allProperties: [AnalyticsUserProperty] = [
+      .preferredTransitionStyle(.dipToBlack),
+      .preferredAutoTrimEnabled(true),
+      .preferredAutoTrimInterval(.thirtySeconds),
+      .preferredSourceCleanupEnabled(false),
+      .photoAuthorizationStatus(.authorized),
+    ]
+
+    for property in allProperties {
+      #expect(property.name.count <= AnalyticsUserProperty.maxNameLength)
+      #expect(Self.isValidGA4Identifier(property.name))
+      #expect(property.value.count <= AnalyticsUserProperty.maxValueLength)
+      #expect(!property.value.isEmpty)
+    }
+  }
+
+  @Test("AnalyticsBuckets and AnalyticsErrorClassifier produce low-cardinality, path-free values")
+  func bucketingAndSanitizedErrorClassification() {
+    #expect(AnalyticsBuckets.clipCountBucket(for: 0) == "0")
+    #expect(AnalyticsBuckets.clipCountBucket(for: 1) == "1")
+    #expect(AnalyticsBuckets.clipCountBucket(for: 3) == "2_3")
+    #expect(AnalyticsBuckets.clipCountBucket(for: 5) == "4_6")
+    #expect(AnalyticsBuckets.clipCountBucket(for: 9) == "7_10")
+    #expect(AnalyticsBuckets.clipCountBucket(for: 20) == "11_plus")
+
+    #expect(AnalyticsBuckets.durationBucket(for: 8) == "under_15s")
+    #expect(AnalyticsBuckets.durationBucket(for: 20) == "15_30s")
+    #expect(AnalyticsBuckets.durationBucket(for: 45) == "30_60s")
+    #expect(AnalyticsBuckets.durationBucket(for: 120) == "1_3m")
+    #expect(AnalyticsBuckets.durationBucket(for: 240) == "3_5m")
+    #expect(AnalyticsBuckets.durationBucket(for: 400) == "over_5m")
+
+    #expect(
+      AnalyticsErrorClassifier.category(for: VideoMergeError.photoLibraryAccessDenied)
+        == "photo_access_denied"
+    )
+    #expect(
+      AnalyticsErrorClassifier.category(
+        for: VideoMergeError.exportFailed("/private/var/mobile/IMG_9182.MOV failed")
+      ) == "export_failed"
+    )
+
+    let pathError = NSError(
+      domain: "AVFoundationErrorDomain",
+      code: -11800,
+      userInfo: [NSLocalizedDescriptionKey: "Cannot open /Users/parent/KidsParkClip.mov"]
+    )
+    let category = AnalyticsErrorClassifier.category(for: pathError)
+    #expect(category == "avfoundationerrordomain_-11800")
+    #expect(!category.contains("KidsParkClip"))
+    #expect(!category.contains("/"))
+  }
+
+  @Test("FirebaseConfigurationValidator rejects template plists and accepts valid credentials")
+  func firebaseConfigurationValidation() throws {
+    let bundledPlistURL = try #require(
+      Bundle.main.url(forResource: "GoogleService-Info", withExtension: "plist")
+    )
+    let data = try Data(contentsOf: bundledPlistURL)
+    let bundledDict = try #require(
+      PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+    )
+    #expect(bundledDict["BUNDLE_ID"] as? String == Bundle.main.bundleIdentifier)
+    #expect(FirebaseConfigurationValidator.isValidConfigurationPlist(at: bundledPlistURL) == true)
+
+    let placeholderDict: [String: Any] = [
+      "API_KEY": "REPLACE_WITH_FIREBASE_API_KEY",
+      "GCM_SENDER_ID": "000000000000",
+      "PROJECT_ID": "REPLACE_WITH_FIREBASE_PROJECT_ID",
+      "GOOGLE_APP_ID": "1:000000000000:ios:0000000000000000000000",
+    ]
+    #expect(FirebaseConfigurationValidator.isValidConfigurationDictionary(placeholderDict) == false)
+
+    let validDict: [String: Any] = [
+      "API_KEY": "AIzaSyTestValidLookingKey1234567890",
+      "GCM_SENDER_ID": "849201938471",
+      "PROJECT_ID": "montage-ios-prod",
+      "GOOGLE_APP_ID": "1:849201938471:ios:7a8b9c0d1e2f3a4b5c6d7e",
+    ]
+    #expect(FirebaseConfigurationValidator.isValidConfigurationDictionary(validDict) == true)
+
+    #expect(
+      FirebaseConfigurationValidator.shouldEnableCollectionInDebug(arguments: ["Montage"]) == false
+    )
+    #expect(
+      FirebaseConfigurationValidator.shouldEnableCollectionInDebug(
+        arguments: ["Montage", "-FIRDebugEnabled"]
+      ) == true
+    )
+    #expect(
+      FirebaseConfigurationValidator.shouldEnableCollectionInDebug(
+        arguments: ["Montage", "-FIRAnalyticsDebugEnabled"]
+      ) == true
+    )
+  }
+
+  @Test("AppGroupAnalyticsQueue spools atomically, preserves chronological order, prunes overflow, and ignores corrupt files")
+  func appGroupAnalyticsQueueLifecycle() throws {
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("MontageAnalyticsQueueTests-\(UUID().uuidString)", isDirectory: true)
+    defer {
+      try? FileManager.default.removeItem(at: tempDir)
+    }
+
+    let queue = AppGroupAnalyticsQueue(directoryURL: tempDir, maxQueuedRecords: 3)
+    #expect(queue.pendingCount() == 0)
+
+    let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
+    queue.enqueue(
+      .screenView(screenName: "first_dropped_by_cap", screenClass: "Test"),
+      now: baseDate
+    )
+    queue.enqueue(
+      .aboutActionTapped(.sourceCode),
+      now: baseDate.addingTimeInterval(1)
+    )
+    queue.enqueueUserProperty(
+      .preferredTransitionStyle(.slide),
+      now: baseDate.addingTimeInterval(2)
+    )
+    queue.enqueue(
+      .otherAppTapped(appName: "Clean Dial"),
+      now: baseDate.addingTimeInterval(3)
+    )
+
+    // Cap of 3 prunes the oldest record ("first_dropped_by_cap").
+    #expect(queue.pendingCount() == 3)
+
+    // Inject a corrupt JSON file to verify drain cleans it up without failing.
+    let corruptURL = tempDir.appendingPathComponent("999999999999999-corrupt.json")
+    try Data("not-valid-json".utf8).write(to: corruptURL)
+    #expect(queue.pendingCount() == 4)
+
+    var drained: [QueuedAnalyticsRecord] = []
+    let drainedCount = queue.drain { record in
+      drained.append(record)
+    }
+
+    #expect(drainedCount == 3)
+    #expect(queue.pendingCount() == 0)
+    #expect(drained.map(\.name) == ["about_action_tapped", "pref_transition_style", "tap_other_app"])
+    #expect(drained[1].kind == .userProperty)
+    #expect(drained[1].userPropertyValue == "slide")
+  }
+
+  @Test("Host app setting helpers persist values, sync user properties, and emit setting_changed only on real changes")
+  @MainActor
+  func hostAppSettingChangesEmitEventsAndUserProperties() {
+    let suiteName = "com.sareshwala.faraaz.montage.tests.analytics.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defaults.removePersistentDomain(forName: suiteName)
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let settings = AppSettings(defaults: defaults)
+    let recorder = RecordingAnalyticsLogger()
+
+    ContentView.applyTransitionStyle(.crossDissolve, to: settings, analytics: recorder)
+    // Repeating the same selection should not emit a duplicate event.
+    ContentView.applyTransitionStyle(.crossDissolve, to: settings, analytics: recorder)
+
+    ContentView.applyAutoTrimEnabled(true, to: settings, analytics: recorder)
+    ContentView.applyAutoTrimInterval(.fifteenSeconds, to: settings, analytics: recorder)
+    ContentView.applySourceCleanupEnabled(true, to: settings, analytics: recorder)
+
+    #expect(settings.transitionStyle == .crossDissolve)
+    #expect(settings.autoTrimEnabled == true)
+    #expect(settings.autoTrimInterval == .fifteenSeconds)
+    #expect(settings.deleteSourceClipsAfterMerge == true)
+
+    let events = recorder.eventsSnapshot()
+    #expect(
+      events == [
+        .settingChanged(
+          setting: .transitionStyle,
+          value: "cross_dissolve",
+          previousValue: "none"
+        ),
+        .settingChanged(
+          setting: .autoTrimEnabled,
+          value: "true",
+          previousValue: "false"
+        ),
+        .settingChanged(
+          setting: .autoTrimInterval,
+          value: "15s",
+          previousValue: "30s"
+        ),
+        .settingChanged(
+          setting: .sourceCleanupEnabled,
+          value: "true",
+          previousValue: "false"
+        ),
+      ]
+    )
+
+    #expect(
+      recorder.userPropertiesSnapshot() == [
+        .preferredTransitionStyle(.crossDissolve),
+        .preferredAutoTrimEnabled(true),
+        .preferredAutoTrimInterval(.fifteenSeconds),
+        .preferredSourceCleanupEnabled(true),
+      ]
+    )
+  }
+
+  @Test("ShareExtensionViewModel emits full funnel, warning resolution, cleanup, and completion analytics")
+  @MainActor
+  func shareExtensionViewModelFullAnalyticsFunnel() async {
+    let suiteName = "com.sareshwala.faraaz.montage.tests.share-analytics.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defaults.removePersistentDomain(forName: suiteName)
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let settings = AppSettings(defaults: defaults)
+    settings.transitionStyle = .none
+    settings.autoTrimEnabled = true
+    settings.autoTrimInterval = .fifteenSeconds
+    settings.deleteSourceClipsAfterMerge = true
+
+    // Clip 1 is landscape (16s), Clip 2 is portrait (16s), Clip 3 is portrait (4s -> heavy trim past 30s mark).
+    let landscapeClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/s1/landscape.mov"),
+      assetLocalIdentifier: "asset-landscape",
+      duration: 16.0,
+      naturalSize: CGSize(width: 1920, height: 1080)
+    )
+    let portraitClip1 = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/s1/portrait1.mov"),
+      assetLocalIdentifier: "asset-p1",
+      duration: 16.0,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+    let portraitClip2 = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/s1/portrait2.mov"),
+      assetLocalIdentifier: "asset-p2",
+      duration: 4.0,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+    let fillerPortraitClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/s1/filler.mov"),
+      assetLocalIdentifier: "asset-filler",
+      duration: 11.0,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+
+    let engine = AnalyticsTestMergeEngine(
+      clipsToLoad: [landscapeClip, portraitClip1, portraitClip2],
+      pickedClipsToLoad: [fillerPortraitClip],
+      mergeResult: MergeResult(
+        savedAssetIdentifier: "saved-montage",
+        outputDuration: 30.0,
+        sourceAssetIdentifiers: ["asset-p1", "asset-p2", "asset-filler"],
+        trimmedDuration: 1.0,
+        exportPreset: .highestQuality,
+        wasPassthroughEligible: false,
+        usedFallbackPreset: false,
+        exportDurationMilliseconds: 640,
+        preservedCreationDate: true,
+        preservedLocation: false
+      ),
+      deleteSourceOutcome: .success(true)
+    )
+    let recorder = RecordingAnalyticsLogger()
+
+    let viewModel = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: engine,
+      analytics: recorder,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+
+    await viewModel.loadSharedClips()
+
+    // Remove the mismatched landscape clip so all remaining clips are portrait (resolves orientation mismatch).
+    viewModel.removeClip(withID: landscapeClip.id)
+
+    // Present video picker and add filler clip (20s + 11s = 31s -> 1s trimmed off 11s clip, resolving heavy trim!).
+    viewModel.presentVideoPicker()
+    await viewModel.addClips(from: [NSItemProvider()], assetIdentifiers: ["asset-filler"])?.value
+
+    // Reorder portrait clips.
+    viewModel.reorderClips(orderedIDs: [portraitClip2.id, portraitClip1.id, fillerPortraitClip.id])
+
+    // Toggle Auto-Trim off for merge, then back on.
+    viewModel.toggleAutoTrimForMerge()
+    viewModel.toggleAutoTrimForMerge()
+
+    // Execute merge and save.
+    await viewModel.startMerge()?.value
+
+    let eventNames = recorder.eventsSnapshot().map(\.name)
+    #expect(
+      eventNames == [
+        "screen_view",
+        "share_sheet_opened",
+        "share_warning_shown",
+        "share_warning_shown",
+        "share_clip_removed",
+        "share_add_video_tapped",
+        "share_videos_added",
+        "share_clips_reordered",
+        "share_auto_trim_toggled",
+        "share_auto_trim_toggled",
+        "merge_started",
+        "source_cleanup_prompted",
+        "merge_completed",
+      ]
+    )
+
+    let events = recorder.eventsSnapshot()
+    let removedParams = events[4].typedParameters
+    #expect(removedParams["remaining_clip_count"] == .int(2))
+    #expect(removedParams["resolved_orientation_mismatch"] == .bool(true))
+
+    let addedParams = events[6].typedParameters
+    #expect(addedParams["added_clip_count"] == .int(1))
+    #expect(addedParams["resolved_heavy_trim"] == .bool(true))
+
+    let completedParams = events[12].typedParameters
+    #expect(completedParams["export_preset"] == .string("highest_quality"))
+    #expect(completedParams["preserved_creation_date"] == .bool(true))
+    #expect(completedParams["preserved_location"] == .bool(false))
+    #expect(completedParams["reordered_count"] == .int(1))
+    #expect(completedParams["removed_count"] == .int(1))
+    #expect(completedParams["added_clips_count"] == .int(1))
+  }
+
+  @Test("ShareExtensionViewModel emits share_load_failed, merge_failed, and share_dismissed on error and cancel")
+  @MainActor
+  func shareExtensionFailureAndDismissalAnalytics() async {
+    let suiteName = "com.sareshwala.faraaz.montage.tests.share-fail.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defaults.removePersistentDomain(forName: suiteName)
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let settings = AppSettings(defaults: defaults)
+    let recorder = RecordingAnalyticsLogger()
+
+    let failingLoadVM = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: AnalyticsTestMergeEngine(loadError: VideoMergeError.unreadableVideo),
+      analytics: recorder,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+    await failingLoadVM.loadSharedClips()
+
+    let clip1 = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/s2/c1.mov"),
+      duration: 6.0,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+    let clip2 = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/s2/c2.mov"),
+      duration: 7.0,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+    let failingMergeVM = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: AnalyticsTestMergeEngine(
+        clipsToLoad: [clip1, clip2],
+        mergeError: VideoMergeError.photoLibraryAccessDenied
+      ),
+      analytics: recorder,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+    await failingMergeVM.loadSharedClips()
+    await failingMergeVM.startMerge()?.value
+    failingMergeVM.cancelAndDismiss()
+
+    let events = recorder.eventsSnapshot()
+    #expect(
+      events.contains(
+        .shareLoadFailed(source: .initialShare, errorCategory: "unreadable_video")
+      )
+    )
+    #expect(
+      events.contains(
+        .mergeFailed(
+          mode: .multiClipMerge,
+          clipCount: 2,
+          configuration: settings.makeConfiguration(),
+          errorCategory: "photo_access_denied"
+        )
+      )
+    )
+    #expect(events.last?.name == "share_dismissed")
+  }
+}
