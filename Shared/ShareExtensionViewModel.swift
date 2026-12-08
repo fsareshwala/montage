@@ -49,6 +49,7 @@ final class ShareExtensionViewModel: ObservableObject {
   private let extensionItems: [NSExtensionItem]
   private let settings: AppSettings
   private let engine: any VideoMerging
+  private let analytics: any AnalyticsLogging
   private let maxClipCount: Int
   private let completionDismissDelayMilliseconds: UInt64
   private let onCancel: () -> Void
@@ -59,10 +60,19 @@ final class ShareExtensionViewModel: ObservableObject {
   private var activeMergeToken = 0
   private var activeAddClipsToken = 0
 
+  private var initialLoadedClipCount = 0
+  private var reorderActionCount = 0
+  private var removeActionCount = 0
+  private var addedClipsTotalCount = 0
+  private var loggedWarningKinds: Set<ShareSheetWarningBanner.Kind> = []
+  private var everHadOrientationWarning = false
+  private var everHadHeavyTrimWarning = false
+
   init(
     extensionItems: [NSExtensionItem],
     settings: AppSettings? = nil,
     engine: any VideoMerging = VideoMergeEngine(),
+    analytics: (any AnalyticsLogging)? = nil,
     maxClipCount: Int? = nil,
     completionDismissDelayMilliseconds: UInt64 = 1100,
     onCancel: @escaping () -> Void,
@@ -71,6 +81,14 @@ final class ShareExtensionViewModel: ObservableObject {
     self.extensionItems = extensionItems
     self.settings = settings ?? AppSettings()
     self.engine = engine
+    if let analytics {
+      self.analytics = analytics
+    } else if AppSettings.isRunningInTests || AppSettings.isRunningInPreviews {
+      self.analytics = NoOpAnalyticsLogger()
+    } else {
+      self.analytics = ExtensionAnalyticsLogger.shared
+    }
+
     self.maxClipCount = max(1, maxClipCount ?? ShareExtensionLimits.maxClipCount)
     self.completionDismissDelayMilliseconds = completionDismissDelayMilliseconds
     self.onCancel = onCancel
@@ -158,10 +176,14 @@ final class ShareExtensionViewModel: ObservableObject {
   // MARK: - Lifecycle Actions
 
   func loadSharedClips() async {
+    let loadStartTime = ProcessInfo.processInfo.systemUptime
     settings.reload()
     objectWillChange.send()
     isLoadingClips = true
     errorMessage = nil
+
+    analytics.log(.screenView(screenName: "share_sheet", screenClass: "ShareExtensionView"))
+    analytics.syncSettingsProperties(from: settings.makeConfiguration())
 
     do {
       let loaded = try await engine.loadClips(from: extensionItems) { [weak self] current, total in
@@ -171,10 +193,43 @@ final class ShareExtensionViewModel: ObservableObject {
         }
       }
       clipState.load(loaded)
+      initialLoadedClipCount = loaded.count
+
+      let elapsedMilliseconds = max(
+        0,
+        Int(((ProcessInfo.processInfo.systemUptime - loadStartTime) * 1000.0).rounded())
+      )
+      let currentConfig = configuration
+      let orientationAudit = clipState.orientationAudit
+      let totalInputDuration = loaded.reduce(0.0) { $0 + $1.duration }
+
+      analytics.log(
+        .shareSheetOpened(
+          ShareSheetOpenedPayload(
+            initialClipCount: loaded.count,
+            mode: ShareSessionMode.classify(clipState: clipState, configuration: currentConfig),
+            totalInputDuration: totalInputDuration,
+            referenceOrientation: orientationAudit?.referenceOrientation
+              ?? loaded.first?.orientation,
+            orientationMismatchCount: orientationAudit?.mismatchCount ?? 0,
+            hasHeavyTrimWarning: clipState.trimAudit(for: currentConfig) != nil,
+            hasSingleClipTrimWarning: clipState.singleClipTrimPlan(for: currentConfig) != nil,
+            configuration: currentConfig,
+            loadDurationMilliseconds: elapsedMilliseconds
+          )
+        )
+      )
+      recordActiveWarningsIfNeeded()
     } catch is CancellationError {
       return
     } catch {
       errorMessage = error.localizedDescription
+      analytics.log(
+        .shareLoadFailed(
+          source: .initialShare,
+          errorCategory: AnalyticsErrorClassifier.category(for: error)
+        )
+      )
     }
 
     isLoadingClips = false
@@ -185,6 +240,13 @@ final class ShareExtensionViewModel: ObservableObject {
       return
     }
 
+    analytics.log(
+      .shareAddVideoTapped(
+        currentClipCount: clipState.clips.count,
+        remainingCapacity: remainingClipCapacity,
+        autoTrimInterval: settings.autoTrimInterval
+      )
+    )
     isShowingVideoPicker = true
   }
 
@@ -196,6 +258,15 @@ final class ShareExtensionViewModel: ObservableObject {
     isAutoTrimDisabledForMerge.toggle()
     errorMessage = nil
     selectionFeedbackTrigger += 1
+
+    analytics.log(
+      .shareAutoTrimToggled(
+        isSkippedForMerge: isAutoTrimDisabledForMerge,
+        clipCount: clipState.clips.count,
+        autoTrimInterval: settings.autoTrimInterval
+      )
+    )
+    recordActiveWarningsIfNeeded()
   }
 
   func handlePickedVideos(_ results: [PHPickerResult]) {
@@ -246,8 +317,21 @@ final class ShareExtensionViewModel: ObservableObject {
         }
 
         if !loaded.isEmpty {
+          let hadHeavyTrimBefore = self.clipState.trimAudit(for: self.configuration) != nil
           self.clipState.append(loaded)
+          self.addedClipsTotalCount += loaded.count
           self.selectionFeedbackTrigger += 1
+
+          let hasHeavyTrimAfter = self.clipState.trimAudit(for: self.configuration) != nil
+          let resolvedHeavyTrim = hadHeavyTrimBefore && !hasHeavyTrimAfter
+          self.analytics.log(
+            .shareVideosAdded(
+              addedClipCount: loaded.count,
+              totalClipCount: self.clipState.clips.count,
+              resolvedHeavyTrim: resolvedHeavyTrim
+            )
+          )
+          self.recordActiveWarningsIfNeeded()
         }
       } catch is CancellationError {
         if self.activeAddClipsToken == token {
@@ -258,6 +342,12 @@ final class ShareExtensionViewModel: ObservableObject {
       } catch {
         if self.activeAddClipsToken == token {
           self.errorMessage = error.localizedDescription
+          self.analytics.log(
+            .shareLoadFailed(
+              source: .addVideoPicker,
+              errorCategory: AnalyticsErrorClassifier.category(for: error)
+            )
+          )
         }
       }
 
@@ -270,19 +360,59 @@ final class ShareExtensionViewModel: ObservableObject {
   }
 
   func reorderClips(orderedIDs: [UUID]) {
+    let previousIDs = clipState.clips.map(\.id)
+    let preConfig = configuration
+    let hadMismatchBefore = clipState.orientationAudit?.hasMismatches ?? false
+    let hadHeavyTrimBefore = clipState.trimAudit(for: preConfig) != nil
+
     clipState.reorder(to: orderedIDs)
     errorMessage = nil
     selectionFeedbackTrigger += 1
+
+    if clipState.clips.map(\.id) != previousIDs {
+      reorderActionCount += 1
+      let postConfig = configuration
+      let hasMismatchAfter = clipState.orientationAudit?.hasMismatches ?? false
+      let hasHeavyTrimAfter = clipState.trimAudit(for: postConfig) != nil
+
+      analytics.log(
+        .shareClipsReordered(
+          clipCount: clipState.clips.count,
+          resolvedOrientationMismatch: hadMismatchBefore && !hasMismatchAfter,
+          resolvedHeavyTrim: hadHeavyTrimBefore && !hasHeavyTrimAfter
+        )
+      )
+      recordActiveWarningsIfNeeded()
+    }
   }
 
   func removeClip(withID id: UUID) {
+    let preConfig = configuration
+    let preOrientationAudit = clipState.orientationAudit
+    let hadMismatchBefore = preOrientationAudit?.hasMismatches ?? false
+    let wasOrientationMismatched = preOrientationAudit?.mismatchedClipIDs.contains(id) ?? false
+    let wasHeavilyTrimmed =
+      clipState.trimImpacts(for: preConfig).first(where: { $0.clipID == id })?.isHeavyTrim ?? false
+
     guard let removedClip = clipState.removeClip(withID: id) else {
       return
     }
 
+    removeActionCount += 1
     errorMessage = nil
     engine.cleanupTemporaryFile(for: removedClip)
     selectionFeedbackTrigger += 1
+
+    let hasMismatchAfter = clipState.orientationAudit?.hasMismatches ?? false
+    analytics.log(
+      .shareClipRemoved(
+        remainingClipCount: clipState.clips.count,
+        wasOrientationMismatched: wasOrientationMismatched,
+        wasHeavilyTrimmed: wasHeavilyTrimmed,
+        resolvedOrientationMismatch: hadMismatchBefore && !hasMismatchAfter
+      )
+    )
+    recordActiveWarningsIfNeeded()
   }
 
   @discardableResult
@@ -300,8 +430,28 @@ final class ShareExtensionViewModel: ObservableObject {
 
     let currentClips = clipState.clips
     let allLoadedClips = clipState.allLoadedClips
+    let mergeMode = MergeAnalyticsMode.classify(clipCount: currentClips.count)
+    let isAutoTrimSkippedOverride = settings.autoTrimEnabled && isAutoTrimDisabledForMerge
+    let hasOrientationMismatch = clipState.orientationAudit?.hasMismatches ?? false
+    let hasHeavyTrimWarning = clipState.trimAudit(for: config) != nil
+    let estimatedDuration = config.estimatedOutputDuration(for: currentClips.map(\.duration))
+
     errorMessage = nil
     mergePhase = .preparing
+
+    analytics.log(
+      .mergeStarted(
+        MergeStartedPayload(
+          mode: mergeMode,
+          clipCount: currentClips.count,
+          estimatedOutputDuration: estimatedDuration,
+          configuration: config,
+          isAutoTrimSkippedOverride: isAutoTrimSkippedOverride,
+          hasOrientationMismatch: hasOrientationMismatch,
+          hasHeavyTrimWarning: hasHeavyTrimWarning
+        )
+      )
+    )
 
     activeMergeToken += 1
     let token = activeMergeToken
@@ -332,10 +482,56 @@ final class ShareExtensionViewModel: ObservableObject {
         // Only prompt to delete source clips AFTER the exported video is safely saved.
         if config.deleteSourceClipsAfterMerge, !result.sourceAssetIdentifiers.isEmpty {
           self.mergePhase = .cleaningUp
-          _ = try? await self.engine.deleteSourceAssets(
-            localIdentifiers: result.sourceAssetIdentifiers
-          )
+          do {
+            let deleted = try await self.engine.deleteSourceAssets(
+              localIdentifiers: result.sourceAssetIdentifiers
+            )
+            let outcome: SourceCleanupOutcome
+            if deleted {
+              outcome = .confirmed
+            } else {
+              outcome = .declined
+            }
+
+            self.analytics.log(
+              .sourceCleanupPrompted(
+                outcome: outcome,
+                sourceClipCount: result.sourceAssetIdentifiers.count
+              )
+            )
+          } catch {
+            self.analytics.log(
+              .sourceCleanupPrompted(
+                outcome: .error,
+                sourceClipCount: result.sourceAssetIdentifiers.count
+              )
+            )
+          }
         }
+
+        self.analytics.log(
+          .mergeCompleted(
+            MergeCompletedPayload(
+              mode: mergeMode,
+              clipCount: currentClips.count,
+              outputDuration: result.outputDuration,
+              trimmedDuration: result.trimmedDuration,
+              configuration: config,
+              isAutoTrimSkippedOverride: isAutoTrimSkippedOverride,
+              exportPreset: result.exportPreset,
+              wasPassthroughEligible: result.wasPassthroughEligible,
+              usedFallbackPreset: result.usedFallbackPreset,
+              exportDurationMilliseconds: result.exportDurationMilliseconds,
+              preservedCreationDate: result.preservedCreationDate,
+              preservedLocation: result.preservedLocation,
+              matchedPhotoAssetsCount: result.sourceAssetIdentifiers.count,
+              hadOrientationMismatch: hasOrientationMismatch,
+              reorderedCount: self.reorderActionCount,
+              removedCount: self.removeActionCount,
+              addedClipsCount: self.addedClipsTotalCount
+            )
+          )
+        )
 
         self.mergePhase = .completed
         self.completionFeedbackTrigger += 1
@@ -357,6 +553,14 @@ final class ShareExtensionViewModel: ObservableObject {
           self.activeMergeToken += 1
           self.mergePhase = nil
           self.errorMessage = error.localizedDescription
+          self.analytics.log(
+            .mergeFailed(
+              mode: mergeMode,
+              clipCount: currentClips.count,
+              configuration: config,
+              errorCategory: AnalyticsErrorClassifier.category(for: error)
+            )
+          )
         }
       }
     }
@@ -365,6 +569,26 @@ final class ShareExtensionViewModel: ObservableObject {
   }
 
   func cancelAndDismiss() {
+    let wasMerging = isMerging
+    let currentCanSave = canSave
+    if !isCompleted {
+      analytics.log(
+        .shareDismissed(
+          ShareDismissedPayload(
+            clipCount: clipState.clips.count,
+            initialClipCount: initialLoadedClipCount,
+            wasMerging: wasMerging,
+            canSave: currentCanSave,
+            hadOrientationWarning: everHadOrientationWarning,
+            hadHeavyTrimWarning: everHadHeavyTrimWarning,
+            reorderedCount: reorderActionCount,
+            removedCount: removeActionCount,
+            addedClipsCount: addedClipsTotalCount
+          )
+        )
+      )
+    }
+
     cancelActiveTasks()
     engine.cleanupTemporaryFiles(for: clipState.allLoadedClips)
     onCancel()
@@ -404,5 +628,33 @@ final class ShareExtensionViewModel: ObservableObject {
 
     activeMergeToken += 1
     mergePhase = nil
+  }
+
+  private func recordActiveWarningsIfNeeded() {
+    let currentConfig = configuration
+    let activeBanners = clipState.warningBanners(for: currentConfig)
+    let mismatchCount = clipState.orientationAudit?.mismatchCount ?? 0
+    let completelyRemovedCount =
+      clipState.trimAudit(for: currentConfig)?.completelyRemovedCount ?? 0
+
+    for banner in activeBanners {
+      if banner.kind == .orientation {
+        everHadOrientationWarning = true
+      } else if banner.kind == .heavyTrim {
+        everHadHeavyTrimWarning = true
+      }
+
+      if !loggedWarningKinds.contains(banner.kind) {
+        loggedWarningKinds.insert(banner.kind)
+        analytics.log(
+          .shareWarningShown(
+            kind: banner.kind,
+            clipCount: clipState.clips.count,
+            mismatchCount: mismatchCount,
+            completelyRemovedCount: completelyRemovedCount
+          )
+        )
+      }
+    }
   }
 }
