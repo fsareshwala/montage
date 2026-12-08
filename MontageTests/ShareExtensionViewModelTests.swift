@@ -699,6 +699,73 @@ struct ClipListSnapshotStateTests {
     // Unknown clip ID returns nil display state.
     #expect(overrideBefore.clipDisplayState(for: UUID()) == nil)
   }
+
+  @Test("Light tail trims surface neutral row badges and reconfigure cleanly on reorder or override")
+  func lightTailTrimRowBadgesAndScopedReconfigure() throws {
+    let firstClip = makeClip(name: "p1", duration: 20.0, size: CGSize(width: 1080, height: 1920))
+    let lastClip = makeClip(name: "p2", duration: 14.0, size: CGSize(width: 1080, height: 1920))
+
+    var clipState = ShareClipListState()
+    clipState.load([firstClip, lastClip])
+    let trim30 = MergeConfiguration(
+      autoTrimEnabled: true,
+      autoTrimInterval: .thirtySeconds
+    )
+
+    let initial = ClipListSnapshotState(
+      clipState: clipState,
+      configuration: trim30,
+      autoTrimOverrideInterval: nil,
+      errorMessage: nil,
+      isInteractionDisabled: false,
+      isAddingClips: false,
+      canAddMoreClips: true
+    )
+
+    // 34s -> 30s cuts 4s (29% <= 50%): no warning banner, neutral badge on lastClip only.
+    #expect(initial.warningBanners.isEmpty)
+    let firstDisplay = try #require(initial.clipDisplayState(for: firstClip.id))
+    #expect(firstDisplay.configuration.trimImpact == nil)
+    #expect(firstDisplay.configuration.hasWarningHighlight == false)
+
+    let lastDisplay = try #require(initial.clipDisplayState(for: lastClip.id))
+    #expect(lastDisplay.configuration.trimImpact?.rowBadgeText == "0:04 trimmed")
+    #expect(lastDisplay.configuration.hasWarningHighlight == false)
+
+    // Skipping Auto-Trim for the merge reconfigures only the trimmed last clip (clearing its badge).
+    let skipped = ClipListSnapshotState(
+      clipState: clipState,
+      configuration: trim30.withAutoTrimEnabled(false),
+      autoTrimOverrideInterval: .thirtySeconds,
+      errorMessage: nil,
+      isInteractionDisabled: false,
+      isAddingClips: false,
+      canAddMoreClips: true
+    )
+    let skippedChanged = skipped.reconfiguredRows(
+      comparedTo: initial,
+      previousRowIDs: Set(initial.rowIdentifiers)
+    )
+    #expect(skippedChanged == [.clip(lastClip.id)])
+    #expect(skipped.clipDisplayState(for: lastClip.id)?.configuration.trimImpact == nil)
+
+    // Reordering moves the "0:04 trimmed" badge to the new last clip (firstClip).
+    clipState.reorder(to: [lastClip.id, firstClip.id])
+    let reordered = ClipListSnapshotState(
+      clipState: clipState,
+      configuration: trim30,
+      autoTrimOverrideInterval: nil,
+      errorMessage: nil,
+      isInteractionDisabled: false,
+      isAddingClips: false,
+      canAddMoreClips: true
+    )
+    #expect(reordered.clipDisplayState(for: lastClip.id)?.configuration.trimImpact == nil)
+    #expect(
+      reordered.clipDisplayState(for: firstClip.id)?.configuration.trimImpact?.rowBadgeText
+        == "0:04 trimmed"
+    )
+  }
 }
 
 // MARK: - Deterministic Mock Engine

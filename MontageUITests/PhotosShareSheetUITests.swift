@@ -252,6 +252,17 @@ final class PhotosShareSheetUITests: XCTestCase {
       "Share Extension should display the 'Single Clip Trim' warning explaining how much extra footage will be trimmed."
     )
 
+    let trimmedClipRow = photos.otherElements.matching(
+      NSPredicate(format: "label BEGINSWITH 'Clip 1,' AND label CONTAINS 'trimmed'")
+    ).firstMatch
+    let trimmedClipCell = photos.cells.matching(
+      NSPredicate(format: "label BEGINSWITH 'Clip 1,' AND label CONTAINS 'trimmed'")
+    ).firstMatch
+    XCTAssertTrue(
+      trimmedClipRow.waitForExistence(timeout: 3) || trimmedClipCell.exists,
+      "Clip row should display the trimmed duration badge."
+    )
+
     let trimButton = photos.buttons["Trim and Save"].firstMatch
     XCTAssertTrue(
       trimButton.waitForExistence(timeout: 5),

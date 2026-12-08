@@ -329,21 +329,63 @@ struct CompatibilityLayerTests {
     // Reconfigure without thumbnail or orientation badge and verify state updates cleanly.
     let plainClip = ClipItem(
       fileURL: URL(fileURLWithPath: "/tmp/plain.mov"),
-      duration: 4.0,
+      duration: 14.0,
       thumbnail: nil,
       naturalSize: CGSize(width: 1920, height: 1080)
     )
-    contentView?.configuration = ClipRowContentConfiguration(
+    let neutralTrimImpact = ClipTrimImpact(
+      clipID: plainClip.id,
+      clipPosition: 2,
+      originalDuration: 14.0,
+      trimmedDuration: 4.0,
+      trimmedFraction: 4.0 / 14.0,
+      isCompletelyRemoved: false
+    )
+    let neutralTrimConfig = ClipRowContentConfiguration(
       orderIndex: 2,
       clip: plainClip,
       isOrientationMismatched: false,
       showsReferenceOrientation: false,
-      trimImpact: nil
+      trimImpact: neutralTrimImpact
     )
+    #expect(neutralTrimConfig.hasWarningHighlight == false)
+
+    contentView?.configuration = neutralTrimConfig
     contentView?.layoutIfNeeded()
     #expect(contentView?.thumbnailImageView.isHidden == true)
     #expect(contentView?.placeholderIconView.isHidden == false)
     #expect(contentView?.orientationStack.isHidden == true)
+    #expect(contentView?.trimStack.isHidden == false)
+    #expect(contentView?.trimLabel.text == "0:04 trimmed")
+    #expect(contentView?.trimLabel.textColor == .secondaryLabel)
+    #expect(contentView?.trimIconView.tintColor == .secondaryLabel)
+    #expect(contentView?.accessibilityLabel?.contains("0:04 trimmed") == true)
+
+    // Reconfigure with a heavy/single-clip warning trim impact and verify amber warning styling.
+    let heavyTrimImpact = ClipTrimImpact(
+      clipID: plainClip.id,
+      clipPosition: 2,
+      originalDuration: 14.0,
+      trimmedDuration: 8.0,
+      trimmedFraction: 8.0 / 14.0,
+      isCompletelyRemoved: false
+    )
+    let heavyTrimConfig = ClipRowContentConfiguration(
+      orderIndex: 2,
+      clip: plainClip,
+      isOrientationMismatched: false,
+      showsReferenceOrientation: false,
+      trimImpact: heavyTrimImpact
+    )
+    #expect(heavyTrimConfig.hasWarningHighlight == true)
+
+    contentView?.configuration = heavyTrimConfig
+    contentView?.layoutIfNeeded()
+    #expect(contentView?.trimStack.isHidden == false)
+    #expect(contentView?.trimLabel.text == "0:08 trimmed")
+    #expect(contentView?.trimLabel.textColor == .systemOrange)
+    #expect(contentView?.trimIconView.tintColor == .systemOrange)
+    #expect(contentView?.accessibilityLabel?.contains("0:08 trimmed") == true)
   }
 
   @Test("BannerContentView renders title/message variants, pill actions, and accessibility layout")
