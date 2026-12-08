@@ -69,7 +69,7 @@ struct ClipListSnapshotState: Equatable {
   var warningBanners: [ShareSheetWarningBanner] = []
   var autoTrimOverrideInterval: TrimInterval?
   var orientationAudit: ClipOrientationAudit?
-  var trimAudit: ClipTrimAudit?
+  var trimImpacts: [ClipTrimImpact] = []
   var sectionHeaderTitle = "Drag to Reorder"
   var isInteractionDisabled = false
   var isAddingClips = false
@@ -91,7 +91,7 @@ struct ClipListSnapshotState: Equatable {
     self.warningBanners = clipState.warningBanners(for: configuration)
     self.autoTrimOverrideInterval = autoTrimOverrideInterval
     self.orientationAudit = clipState.orientationAudit
-    self.trimAudit = clipState.trimAudit(for: configuration)
+    self.trimImpacts = clipState.trimImpacts(for: configuration)
     self.sectionHeaderTitle = clipState.sectionHeaderTitle
     self.isInteractionDisabled = isInteractionDisabled
     self.isAddingClips = isAddingClips
@@ -155,7 +155,7 @@ struct ClipListSnapshotState: Equatable {
     let isMismatched = orientationAudit?.isMismatched(clip) ?? false
     let hasMismatches = orientationAudit?.hasMismatches ?? false
     let showsReferenceOrientation = index == 0 && hasMismatches
-    let trimImpact = trimAudit?.impact(for: clip)
+    let trimImpact = trimImpacts.first(where: { $0.clipID == clip.id })
 
     let configuration = ClipRowContentConfiguration(
       orderIndex: index + 1,
@@ -199,7 +199,20 @@ struct ClipListSnapshotState: Equatable {
 
 extension UIFont {
   static func monospacedHeadlineFont() -> UIFont {
-    let baseFont = UIFont.preferredFont(forTextStyle: .headline)
+    monospacedDigitFont(forTextStyle: .headline)
+  }
+
+  static func monospacedDigitFont(
+    forTextStyle textStyle: UIFont.TextStyle,
+    weight: UIFont.Weight? = nil
+  ) -> UIFont {
+    let baseFont: UIFont
+    if let weight {
+      baseFont = preferredFont(forTextStyle: textStyle, weight: weight)
+    } else {
+      baseFont = UIFont.preferredFont(forTextStyle: textStyle)
+    }
+
     let descriptor = baseFont.fontDescriptor.addingAttributes([
       .featureSettings: [
         [
@@ -251,7 +264,8 @@ struct ClipRowContentConfiguration: UIContentConfiguration, Equatable {
   let trimImpact: ClipTrimImpact?
 
   var hasWarningHighlight: Bool {
-    if isOrientationMismatched || trimImpact != nil {
+    let hasTrimWarning = trimImpact?.showsWarningHighlight ?? false
+    if isOrientationMismatched || hasTrimWarning {
       return true
     } else {
       return false
@@ -295,8 +309,8 @@ final class ClipRowContentView: UIView, UIContentView {
   private let orientationIconView = UIImageView()
   private let orientationLabel = UILabel()
   let trimStack = UIStackView()
-  private let trimIconView = UIImageView()
-  private let trimLabel = UILabel()
+  let trimIconView = UIImageView()
+  let trimLabel = UILabel()
 
   init(configuration: ClipRowContentConfiguration) {
     self.configuration = configuration
@@ -489,10 +503,17 @@ final class ClipRowContentView: UIView, UIContentView {
         systemName: "scissors",
         withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption2)
       )
-      trimIconView.tintColor = .systemOrange
       trimLabel.text = trimImpact.rowBadgeText
-      trimLabel.font = .preferredFont(forTextStyle: .caption1, weight: .semibold)
-      trimLabel.textColor = .systemOrange
+      if trimImpact.showsWarningHighlight {
+        trimIconView.tintColor = .systemOrange
+        trimLabel.font = .monospacedDigitFont(forTextStyle: .caption1, weight: .semibold)
+        trimLabel.textColor = .systemOrange
+      } else {
+        trimIconView.tintColor = .secondaryLabel
+        trimLabel.font = .monospacedDigitFont(forTextStyle: .caption1)
+        trimLabel.textColor = .secondaryLabel
+      }
+
       trimStack.setHiddenIfNeeded(false)
     } else {
       trimStack.setHiddenIfNeeded(true)
