@@ -27,8 +27,8 @@ Sheet—without opening a timeline editor like iMovie.
 ## 3. Core Architectural Invariants
 
 - **Shared Code & Persistence:** Both `com.sareshwala.faraaz.montage` and
-  `com.sareshwala.faraaz.montage.share` share code via `Shared/` (`AppSettings.swift`,
-  `ClipItem.swift`, `ClipListRowViews.swift`, `MediaCompatibility.swift`,
+  `com.sareshwala.faraaz.montage.share` share code via `Shared/` (`AnalyticsService.swift`,
+  `AppSettings.swift`, `ClipItem.swift`, `ClipListRowViews.swift`, `MediaCompatibility.swift`,
   `ShareExtensionViewModel.swift`, `UICompatibility.swift`, `VideoMergeEngine.swift`), consume the
   shared `ios-shared` Swift Package (`OtherApps` and `UICompatibility` libraries), and read/write
   settings through `UserDefaults(suiteName: "group.com.sareshwala.faraaz.montage")`.
