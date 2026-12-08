@@ -196,3 +196,47 @@ agents must keep this file synchronized with code changes.
   `fsareshwala/ios-shared` (`.github/actions/ios-release/action.yml`,
   `.github/actions/ios-release/asc_release.py`), `montage.xcodeproj/project.xcproj`,
   `montage.xcodeproj/xcshareddata/xcodecloud/manifest.json`.
+
+### 9. Anonymous Usage Analytics & Share Extension App Group Event Relay
+
+- **Behavior:** Integrates Google Analytics for Firebase via `FirebaseAnalyticsCore` (omitting
+  IDFA/AdSupport and on-device ad conversion libraries so no ATT tracking prompt is required and
+  `NSPrivacyTracking` remains `false`). `FirebaseAnalyticsLogger` links exclusively into the
+  `Montage` host app target, validates `GoogleService-Info.plist` via
+  `FirebaseConfigurationValidator` before calling `FirebaseApp.configure()`, and disables analytics
+  collection in `DEBUG` builds unless `-FIRDebugEnabled` or `-FIRAnalyticsDebugEnabled` is passed
+  for Firebase Console DebugView testing. Inside `ShareExtension`, `ExtensionAnalyticsLogger`
+  writes strongly-typed events and user properties atomically as individual `<epochMillis>-<UUID>.json`
+  files inside `AppSettings.sharedContainerURL/MontageAnalyticsQueue` (`AppGroupAnalyticsQueue`,
+  capped at 500 records) and submits a `BGAppRefreshTaskRequest`
+  (`com.sareshwala.faraaz.montage.analytics-flush`). The host app drains spooled Share Extension
+  records into Firebase Analytics on launch, whenever `scenePhase` becomes `.active`, and during
+  background app refresh wakes. Emits anonymous user properties (`pref_transition_style`,
+  `pref_auto_trim`, `pref_trim_interval`, `pref_source_cleanup`, `photo_auth_status`) and 19
+  anonymous custom events covering host-app screen views, user-initiated setting changes, photo
+  access banners and system Settings handoffs, About/Other Apps taps, Share Sheet opening modes and
+  load timings, warning banner impressions (`orientation`, `heavy_trim`, `single_clip_trim`),
+  reordering and clip removal (including whether actions resolved orientation or heavy-trim
+  warnings), adding filler videos via `PHPickerViewController`, per-merge Auto-Trim overrides,
+  Share Sheet dismissals, merge/trim starts, export completions (including export preset tier
+  `passthrough` / `highest_quality` / `1080p`, passthrough eligibility, fallback usage, export
+  latency, trimmed duration, and boolean flags for preserved date/location without sending actual
+  timestamps or coordinates), post-merge source clip cleanup outcomes, and sanitized error
+  categories. `Shared/PrivacyInfo.xcprivacy`, `PRIVACY.md`, `PrivacyPolicyView`, and `README.md`
+  declare anonymous unlinked product interaction, coarse location, and app-instance device ID
+  analytics collection.
+- **Provenance & Rationale:** App Store Connect only captures opt-in host-app foreground sessions
+  and provides zero visibility into Share Extension usage, feature adoption, warning effectiveness,
+  or lossless passthrough vs. re-encode export rates. Keeping `FirebaseAnalyticsCore` out of
+  `ShareExtension.appex` and relaying via a lock-free per-file App Group spool preserves a single
+  unified `app_instance_id` per user, adds zero SDK memory overhead to the strict ~120 MB Share
+  Extension limit, and guarantees events logged right before `completeRequest` / `cancelRequest`
+  are never lost when iOS terminates the extension process.
+- **Key Files:** `Shared/AnalyticsService.swift`, `Montage/FirebaseAnalyticsService.swift`,
+  `Montage/MontageApp.swift`, `Montage/Info.plist`, `Montage/ContentView.swift`,
+  `Montage/PrivacyPolicyView.swift`, `Shared/AppSettings.swift`,
+  `Shared/ShareExtensionViewModel.swift`, `Shared/VideoMergeEngine.swift`,
+  `Shared/PrivacyInfo.xcprivacy`, `GoogleService-Info.plist`, `PRIVACY.md`, `README.md`,
+  `montage.xcodeproj/project.xcproj`, `MontageTests/AnalyticsTests.swift`,
+  `MontageTests/HostAppPresentationTests.swift`,
+  `MontageTests/ShareExtensionConfigurationTests.swift`.
