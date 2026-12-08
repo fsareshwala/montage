@@ -70,6 +70,37 @@ public nonisolated struct MergeResult: Sendable {
   public let savedAssetIdentifier: String?
   public let outputDuration: TimeInterval
   public let sourceAssetIdentifiers: [String]
+  public let trimmedDuration: TimeInterval
+  public let exportPreset: ExportPresetKind
+  public let wasPassthroughEligible: Bool
+  public let usedFallbackPreset: Bool
+  public let exportDurationMilliseconds: Int
+  public let preservedCreationDate: Bool
+  public let preservedLocation: Bool
+
+  public init(
+    savedAssetIdentifier: String?,
+    outputDuration: TimeInterval,
+    sourceAssetIdentifiers: [String],
+    trimmedDuration: TimeInterval = 0,
+    exportPreset: ExportPresetKind = .highestQuality,
+    wasPassthroughEligible: Bool = false,
+    usedFallbackPreset: Bool = false,
+    exportDurationMilliseconds: Int = 0,
+    preservedCreationDate: Bool = false,
+    preservedLocation: Bool = false
+  ) {
+    self.savedAssetIdentifier = savedAssetIdentifier
+    self.outputDuration = outputDuration
+    self.sourceAssetIdentifiers = sourceAssetIdentifiers
+    self.trimmedDuration = trimmedDuration
+    self.exportPreset = exportPreset
+    self.wasPassthroughEligible = wasPassthroughEligible
+    self.usedFallbackPreset = usedFallbackPreset
+    self.exportDurationMilliseconds = exportDurationMilliseconds
+    self.preservedCreationDate = preservedCreationDate
+    self.preservedLocation = preservedLocation
+  }
 }
 
 /// Errors produced by `VideoMergeEngine`.
@@ -320,7 +351,8 @@ public actor VideoMergeEngine {
     }
 
     // 2. Build composition and export using passthrough when eligible, falling back to re-encode.
-    let outputDuration = try await exportMergedClips(
+    let processingStartTime = ProcessInfo.processInfo.systemUptime
+    let exportSummary = try await exportMergedClips(
       clips: clips,
       configuration: configuration,
       outputURL: outputURL,
@@ -338,12 +370,23 @@ public actor VideoMergeEngine {
       location: firstClip?.location
     )
 
+    let elapsedMilliseconds = max(
+      0,
+      Int(((ProcessInfo.processInfo.systemUptime - processingStartTime) * 1000.0).rounded())
+    )
     let sourceAssetIdentifiers = clips.compactMap(\.assetLocalIdentifier)
 
     return MergeResult(
       savedAssetIdentifier: savedID,
-      outputDuration: outputDuration,
-      sourceAssetIdentifiers: sourceAssetIdentifiers
+      outputDuration: exportSummary.outputDuration,
+      sourceAssetIdentifiers: sourceAssetIdentifiers,
+      trimmedDuration: exportSummary.trimmedDuration,
+      exportPreset: exportSummary.exportPreset,
+      wasPassthroughEligible: exportSummary.wasPassthroughEligible,
+      usedFallbackPreset: exportSummary.usedFallbackPreset,
+      exportDurationMilliseconds: elapsedMilliseconds,
+      preservedCreationDate: firstClip?.creationDate != nil,
+      preservedLocation: firstClip?.location != nil
     )
   }
 
@@ -360,12 +403,13 @@ public actor VideoMergeEngine {
     }
 
     onPhaseChange?(.preparing)
-    return try await exportMergedClips(
+    let summary = try await exportMergedClips(
       clips: clips,
       configuration: configuration,
       outputURL: outputURL,
       onPhaseChange: onPhaseChange
     )
+    return summary.outputDuration
   }
 
   /// Returns `true` when the clips and configuration qualify for lossless passthrough export.
@@ -386,13 +430,13 @@ public actor VideoMergeEngine {
     configuration: MergeConfiguration,
     outputURL: URL,
     onPhaseChange: (@Sendable (MergePhase) -> Void)? = nil
-  ) async throws -> TimeInterval {
+  ) async throws -> ExportSummary {
     let prepared = try await buildComposition(clips: clips, configuration: configuration)
 
     try Task.checkCancellation()
 
     onPhaseChange?(.merging(0))
-    try await exportComposition(
+    let exportOutcome = try await exportComposition(
       prepared.composition,
       videoComposition: prepared.videoComposition,
       audioMix: prepared.audioMix,
@@ -404,7 +448,13 @@ public actor VideoMergeEngine {
       }
     )
 
-    return prepared.outputDuration
+    return ExportSummary(
+      outputDuration: prepared.outputDuration,
+      trimmedDuration: prepared.trimmedDuration,
+      exportPreset: exportOutcome.presetKind,
+      wasPassthroughEligible: prepared.canUsePassthrough,
+      usedFallbackPreset: exportOutcome.usedFallback
+    )
   }
 
   /// Prompts the user via PhotoKit to delete the individual source clips after a merge is saved.
@@ -491,13 +541,23 @@ public actor VideoMergeEngine {
     let audioMix: AVMutableAudioMix?
     let exportTimeRange: CMTimeRange?
     let outputDuration: TimeInterval
+    let trimmedDuration: TimeInterval
     let canUsePassthrough: Bool
   }
 
   private struct ExportAttempt {
     let preset: String
+    let presetKind: ExportPresetKind
     let videoComposition: AVVideoComposition?
     let audioMix: AVAudioMix?
+  }
+
+  private struct ExportSummary {
+    let outputDuration: TimeInterval
+    let trimmedDuration: TimeInterval
+    let exportPreset: ExportPresetKind
+    let wasPassthroughEligible: Bool
+    let usedFallbackPreset: Bool
   }
 
   private func buildComposition(
@@ -572,12 +632,16 @@ public actor VideoMergeEngine {
       needsAudioMix: needsAudioMix
     )
 
+    let fullCompositionSeconds = max(0, composition.duration.seconds)
+    let trimmedDuration = max(0, fullCompositionSeconds - trimResult.outputDuration)
+
     return PreparedComposition(
       composition: composition,
       videoComposition: videoComposition,
       audioMix: audioMix,
       exportTimeRange: trimResult.exportTimeRange,
       outputDuration: trimResult.outputDuration,
+      trimmedDuration: trimmedDuration,
       canUsePassthrough: canUsePassthrough
     )
   }
@@ -1104,12 +1168,13 @@ public actor VideoMergeEngine {
     canUsePassthrough: Bool,
     to outputURL: URL,
     onProgress: @escaping @Sendable (Double) -> Void
-  ) async throws {
+  ) async throws -> (presetKind: ExportPresetKind, usedFallback: Bool) {
     var attempts: [ExportAttempt] = []
     if canUsePassthrough {
       attempts.append(
         ExportAttempt(
           preset: AVAssetExportPresetPassthrough,
+          presetKind: .passthrough,
           videoComposition: nil,
           audioMix: nil
         )
@@ -1119,6 +1184,7 @@ public actor VideoMergeEngine {
     attempts.append(
       ExportAttempt(
         preset: AVAssetExportPresetHighestQuality,
+        presetKind: .highestQuality,
         videoComposition: videoComposition,
         audioMix: audioMix
       )
@@ -1126,6 +1192,7 @@ public actor VideoMergeEngine {
     attempts.append(
       ExportAttempt(
         preset: AVAssetExportPreset1920x1080,
+        presetKind: .hd1080p,
         videoComposition: videoComposition,
         audioMix: audioMix
       )
@@ -1148,7 +1215,7 @@ public actor VideoMergeEngine {
           fileType: .mov,
           onProgress: onProgress
         )
-        return
+        return (presetKind: attempt.presetKind, usedFallback: attemptIndex > 0)
       } catch is CancellationError {
         throw VideoMergeError.cancelled
       } catch {
