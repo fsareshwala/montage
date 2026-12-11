@@ -21,21 +21,21 @@ final class PhotosShareSheetUITests: XCTestCase {
     let photos = try await launchMontageShareSheetWithTwoVideos()
 
     let mergeTitle = photos.navigationBars["Montage"].firstMatch
-    let dragHeader = photos.staticTexts["Drag to Reorder"].firstMatch
+    let videoClipsHeader = photos.staticTexts["Video Clips"].firstMatch
     XCTAssertTrue(
-      dragHeader.waitForExistence(timeout: 12),
-      "Share Extension should finish loading both videos and show the 'Drag to Reorder' list."
+      videoClipsHeader.waitForExistence(timeout: 12),
+      "Share Extension should finish loading both videos and show the 'Video Clips' list."
     )
     XCTAssertGreaterThanOrEqual(
-      dragHeader.frame.minY,
+      videoClipsHeader.frame.minY,
       mergeTitle.frame.maxY - 1,
-      "'Drag to Reorder' section header should sit below the navigation bar."
+      "'Video Clips' section header should sit below the navigation bar."
     )
 
     let swipeFooter = photos.staticTexts["Swipe left on a clip to remove it."].firstMatch
-    XCTAssertTrue(
-      swipeFooter.waitForExistence(timeout: 5),
-      "Share Extension should display the swipe-left removal hint in the section footer."
+    XCTAssertFalse(
+      swipeFooter.exists,
+      "Share Extension should not display the swipe-left removal footer."
     )
 
     let twoClipsSummary = photos.staticTexts.matching(

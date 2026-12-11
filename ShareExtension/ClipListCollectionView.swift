@@ -113,15 +113,14 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       var config = UICollectionLayoutListConfiguration(appearance: .insetGrouped)
       config.backgroundColor = .systemGroupedBackground
 
+      config.footerMode = .none
       if sectionID == .clips {
         config.headerMode = .supplementary
-        config.footerMode = .supplementary
         config.trailingSwipeActionsConfigurationProvider = { [weak self] indexPath in
           return self?.makeTrailingSwipeActions(for: indexPath)
         }
       } else {
         config.headerMode = .none
-        config.footerMode = .none
       }
 
       return NSCollectionLayoutSection.list(using: config, layoutEnvironment: layoutEnvironment)
@@ -404,30 +403,19 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       elementKind: UICollectionView.elementKindSectionHeader
     ) { [weak self] supplementaryView, _, _ in
       var content = UIListContentConfiguration.groupedHeader()
-      content.text = self?.snapshotState.sectionHeaderTitle ?? "Drag to Reorder"
-      supplementaryView.contentConfiguration = content
-    }
-
-    let footerRegistration = UICollectionView.SupplementaryRegistration<UICollectionViewListCell>(
-      elementKind: UICollectionView.elementKindSectionFooter
-    ) { supplementaryView, _, _ in
-      var content = UIListContentConfiguration.groupedFooter()
-      content.text = "Swipe left on a clip to remove it."
+      content.text = self?.snapshotState.sectionHeaderTitle ?? "Video Clips"
       supplementaryView.contentConfiguration = content
     }
 
     dataSource.supplementaryViewProvider = { collectionView, elementKind, indexPath in
-      if elementKind == UICollectionView.elementKindSectionHeader {
-        return collectionView.dequeueConfiguredReusableSupplementary(
-          using: headerRegistration,
-          for: indexPath
-        )
-      } else {
-        return collectionView.dequeueConfiguredReusableSupplementary(
-          using: footerRegistration,
-          for: indexPath
-        )
+      guard elementKind == UICollectionView.elementKindSectionHeader else {
+        return nil
       }
+
+      return collectionView.dequeueConfiguredReusableSupplementary(
+        using: headerRegistration,
+        for: indexPath
+      )
     }
 
     dataSource.reorderingHandlers.canReorderItem = { [weak self] row in
