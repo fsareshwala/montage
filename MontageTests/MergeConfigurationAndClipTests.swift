@@ -489,7 +489,7 @@ struct MergeConfigurationAndClipTests {
     #expect(state.allLoadedClips.count == 3)
     #expect(state.canSave(with: defaultConfig) == true)
     #expect(state.clipCountLabel == "3 clips")
-    #expect(state.sectionHeaderTitle == "Drag to Reorder")
+    #expect(state.sectionHeaderTitle == "Video Clips")
     #expect(state.noticeMessage(for: defaultConfig) == nil)
     #expect(state.orientationAudit?.hasMismatches == true)
     #expect(state.orientationAudit?.isMismatched(landscape1) == true)
@@ -618,7 +618,7 @@ struct MergeConfigurationAndClipTests {
 
     // 5. Removing one clip from a 2-clip list transitions cleanly to single-clip trim state.
     var twoClipState = ShareClipListState(clips: [longClip, shortClip])
-    #expect(twoClipState.sectionHeaderTitle == "Drag to Reorder")
+    #expect(twoClipState.sectionHeaderTitle == "Video Clips")
     #expect(twoClipState.actionButtonTitle(for: autoTrimOn) == "Merge and Save")
     #expect(twoClipState.warningBanners(for: autoTrimOn).map(\.kind) == [.heavyTrim])
     let preRemovalLongImpact = try #require(

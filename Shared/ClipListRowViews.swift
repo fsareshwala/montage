@@ -70,7 +70,7 @@ struct ClipListSnapshotState: Equatable {
   var autoTrimOverrideInterval: TrimInterval?
   var orientationAudit: ClipOrientationAudit?
   var trimImpacts: [ClipTrimImpact] = []
-  var sectionHeaderTitle = "Drag to Reorder"
+  var sectionHeaderTitle = "Video Clips"
   var isInteractionDisabled = false
   var isAddingClips = false
   var canAddMoreClips = true

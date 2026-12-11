@@ -15,7 +15,8 @@ agents must keep this file synchronized with code changes.
   callbacks so late export updates cannot overwrite completion or cancellation states). Accepts
   1–30 videos from the iOS Photos Share Sheet (reading the maximum count from
   `ShareExtension/Info.plist`), displays a compact reorderable list (`UICollectionView`
-  inset-grouped list with `UICellAccessory.reorder(displayed: .always)` for 2+ clips) with immediate
+  inset-grouped list under the **Video Clips** section header with no section footer and
+  `UICellAccessory.reorder(displayed: .always)` for 2+ clips) with immediate
   trailing drag handles, standard iOS trailing swipe-left-to-remove actions (supporting partial
   swipe + **Remove** tap, full-swipe removal, and a VoiceOver **Remove** custom action), thumbnail
   previews, clip durations, live summary pill updates, and a floating bottom action bar (**Merge and
@@ -39,6 +40,9 @@ agents must keep this file synchronized with code changes.
   explicit warning so the destructive tail trim is never a surprise. Standard iOS swipe-left removal
   lets users drop an accidental or mismatched clip directly in the Share Sheet while preserving
   always-visible trailing drag handles without entering edit mode or re-selecting videos in Photos.
+  The multi-clip section header was renamed from **Drag to Reorder** to **Video Clips** and the
+  "Swipe left on a clip to remove it." section footer was removed to keep the Share Sheet clean and
+  avoid explaining standard iOS drag and swipe gestures already conveyed by native UI conventions.
   Global settings remain omitted from the Share Sheet to keep the export flow fast and
   distraction-free.
 - **Key Files:** `ShareExtension/Info.plist`, `ShareExtension/ShareViewController.swift`,
@@ -46,7 +50,8 @@ agents must keep this file synchronized with code changes.
   `ShareExtension/VideoLibraryPickerView.swift`, `Shared/ShareExtensionViewModel.swift`,
   `Shared/ClipListRowViews.swift`, `Shared/AppSettings.swift`, `Shared/ClipItem.swift`,
   `Shared/VideoMergeEngine.swift`, `Shared/MediaCompatibility.swift`, `Shared/UICompatibility.swift`,
-  `ios-shared` (`UICompatibility` Swift Package), `MontageTests/ShareExtensionViewModelTests.swift`.
+  `ios-shared` (`UICompatibility` Swift Package), `MontageTests/MergeConfigurationAndClipTests.swift`,
+  `MontageTests/ShareExtensionViewModelTests.swift`, `MontageUITests/PhotosShareSheetUITests.swift`.
 
 ### 2. Mixed Orientation Normalization, Passthrough Fast Path, & Share Sheet Mismatch Warning (`VideoMergeEngine`, `ShareExtensionView`)
 

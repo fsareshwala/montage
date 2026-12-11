@@ -464,7 +464,7 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
     if clips.count == 1 {
       return "Selected Clip"
     } else {
-      return "Drag to Reorder"
+      return "Video Clips"
     }
   }
 
