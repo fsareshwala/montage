@@ -179,8 +179,9 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
 - Integrates `FirebaseAnalyticsCore` (no IDFA/AdSupport or ad-conversion SDKs; no ATT prompt;
   `NSPrivacyTracking` is `false`).
 - `FirebaseAnalyticsLogger` links only in `Montage`, validates `GoogleService-Info.plist` via
-  `FirebaseConfigurationValidator` before `FirebaseApp.configure()`, and disables collection in
-  `DEBUG` unless `-FIRDebugEnabled` or `-FIRAnalyticsDebugEnabled` is passed.
+  `FirebaseConfigurationValidator` before `FirebaseApp.configure()`, disables collection in
+  `DEBUG` unless `-FIRDebugEnabled` or `-FIRAnalyticsDebugEnabled` is passed, and explicitly
+  re-enables collection in `Release` so persisted `DEBUG` state cannot mute production installs.
 - `ExtensionAnalyticsLogger` in `ShareExtension` writes atomic `<epochMillis>-<UUID>.json` files to
   `AppSettings.sharedContainerURL/MontageAnalyticsQueue` (`AppGroupAnalyticsQueue`, 500-record cap)
   and schedules `BGAppRefreshTaskRequest` (`com.sareshwala.faraaz.montage.analytics-flush`). Host

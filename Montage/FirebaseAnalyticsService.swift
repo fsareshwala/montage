@@ -6,8 +6,9 @@ import Foundation
 /// Host-app Google Analytics bridge backed by `FirebaseAnalyticsCore` (without IDFA/AdSupport).
 ///
 /// Configures Firebase safely when a real `GoogleService-Info.plist` is bundled, disables
-/// collection in `DEBUG` builds unless Firebase DebugView launch flags are present, and drains
-/// Share Extension events spooled into the shared App Group container.
+/// collection in `DEBUG` builds unless Firebase DebugView launch flags are present, explicitly
+/// re-enables collection in `Release` builds, and drains Share Extension events spooled into
+/// the shared App Group container.
 nonisolated struct FirebaseAnalyticsLogger: AnalyticsLogging {
   static let shared = FirebaseAnalyticsLogger()
 
@@ -50,12 +51,18 @@ nonisolated struct FirebaseAnalyticsLogger: AnalyticsLogging {
 
     FirebaseApp.configure()
 
+    let isDebugBuild: Bool
     #if DEBUG
-      let enableInDebug = FirebaseConfigurationValidator.shouldEnableCollectionInDebug(
-        arguments: ProcessInfo.processInfo.arguments
-      )
-      Analytics.setAnalyticsCollectionEnabled(enableInDebug)
+      isDebugBuild = true
+    #else
+      isDebugBuild = false
     #endif
+
+    let enableCollection = FirebaseConfigurationValidator.shouldEnableCollection(
+      isDebugBuild: isDebugBuild,
+      arguments: ProcessInfo.processInfo.arguments
+    )
+    Analytics.setAnalyticsCollectionEnabled(enableCollection)
 
     return true
   }
