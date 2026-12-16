@@ -219,10 +219,9 @@ struct ShareExtensionViewModelTests {
     )
     defer { cleanup() }
 
-    let mockEngine = MockVideoMergeEngine(initialClips: [
-      makeClip(name: "c1", duration: 10.0),
-      makeClip(name: "c2", duration: 10.0),
-    ])
+    let clip1 = makeClip(name: "c1", duration: 10.0)
+    let clip2 = makeClip(name: "c2", duration: 10.0)
+    let mockEngine = MockVideoMergeEngine(initialClips: [clip1, clip2])
     let viewModel = ShareExtensionViewModel(
       extensionItems: [],
       settings: settings,
@@ -234,49 +233,84 @@ struct ShareExtensionViewModelTests {
     )
 
     await viewModel.loadSharedClips()
+    let initialOrder = [clip1.id, clip2.id]
+    let reversedOrder = [clip2.id, clip1.id]
 
     #expect(viewModel.isMerging == false)
     #expect(viewModel.isCompleted == false)
     #expect(viewModel.isInteractionDisabled == false)
+    #expect(viewModel.canSave == true)
     #expect(viewModel.estimatedOutputDuration == 15.0)
 
+    // While the video picker sheet is presented, interaction, Save, reorder, remove, toggle, and merge are blocked.
     viewModel.presentVideoPicker()
     #expect(viewModel.isShowingVideoPicker == true)
+    #expect(viewModel.isInteractionDisabled == true)
+    #expect(viewModel.canSave == false)
+    viewModel.reorderClips(orderedIDs: reversedOrder)
+    #expect(viewModel.clipState.clips.map(\.id) == initialOrder)
+    viewModel.removeClip(withID: clip2.id)
+    #expect(viewModel.clipState.clips.map(\.id) == initialOrder)
+    #expect(mockEngine.cleanedSingleClipIDs.isEmpty)
+    viewModel.toggleAutoTrimForMerge()
+    #expect(viewModel.isAutoTrimEnabledForMerge == true)
+    #expect(viewModel.startMerge() == nil)
 
     // Empty picker result dismisses the sheet without starting an add operation.
     viewModel.handlePickedVideos([])
     #expect(viewModel.isShowingVideoPicker == false)
     #expect(viewModel.isAddingClips == false)
+    #expect(viewModel.isInteractionDisabled == false)
+    #expect(viewModel.canSave == true)
 
-    // While adding clips, interaction, Save, picker, merge, and Auto-Trim toggle are blocked.
+    // While adding clips, interaction, Save, picker, reorder, remove, merge, and Auto-Trim toggle are blocked.
     viewModel.isAddingClips = true
     #expect(viewModel.isInteractionDisabled == true)
     #expect(viewModel.canSave == false)
     viewModel.presentVideoPicker()
     #expect(viewModel.isShowingVideoPicker == false)
+    viewModel.reorderClips(orderedIDs: reversedOrder)
+    #expect(viewModel.clipState.clips.map(\.id) == initialOrder)
+    viewModel.removeClip(withID: clip2.id)
+    #expect(viewModel.clipState.clips.map(\.id) == initialOrder)
+    #expect(mockEngine.cleanedSingleClipIDs.isEmpty)
     viewModel.toggleAutoTrimForMerge()
     #expect(viewModel.isAutoTrimEnabledForMerge == true)
     #expect(viewModel.startMerge() == nil)
     viewModel.isAddingClips = false
 
-    // While actively merging, interaction, picker, toggle, and re-entrant merge are blocked.
+    // While actively merging, interaction, Save, picker, addClips, reorder, remove, toggle, and re-entrant merge are blocked.
     viewModel.mergePhase = .merging(0.4)
     #expect(viewModel.isMerging == true)
     #expect(viewModel.isCompleted == false)
     #expect(viewModel.isInteractionDisabled == true)
+    #expect(viewModel.canSave == false)
     viewModel.presentVideoPicker()
     #expect(viewModel.isShowingVideoPicker == false)
+    #expect(viewModel.addClips(from: [NSItemProvider()]) == nil)
+    viewModel.reorderClips(orderedIDs: reversedOrder)
+    #expect(viewModel.clipState.clips.map(\.id) == initialOrder)
+    viewModel.removeClip(withID: clip2.id)
+    #expect(viewModel.clipState.clips.map(\.id) == initialOrder)
+    #expect(mockEngine.cleanedSingleClipIDs.isEmpty)
     viewModel.toggleAutoTrimForMerge()
     #expect(viewModel.isAutoTrimEnabledForMerge == true)
     #expect(viewModel.startMerge() == nil)
 
-    // Once completed, isMerging is false but interaction remains disabled.
+    // Once completed, isMerging is false but interaction, Save, and mutations remain disabled.
     viewModel.mergePhase = .completed
     #expect(viewModel.isMerging == false)
     #expect(viewModel.isCompleted == true)
     #expect(viewModel.isInteractionDisabled == true)
+    #expect(viewModel.canSave == false)
     viewModel.presentVideoPicker()
     #expect(viewModel.isShowingVideoPicker == false)
+    #expect(viewModel.addClips(from: [NSItemProvider()]) == nil)
+    viewModel.reorderClips(orderedIDs: reversedOrder)
+    #expect(viewModel.clipState.clips.map(\.id) == initialOrder)
+    viewModel.removeClip(withID: clip2.id)
+    #expect(viewModel.clipState.clips.map(\.id) == initialOrder)
+    #expect(mockEngine.cleanedSingleClipIDs.isEmpty)
     viewModel.toggleAutoTrimForMerge()
     #expect(viewModel.isAutoTrimEnabledForMerge == true)
     #expect(viewModel.startMerge() == nil)

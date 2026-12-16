@@ -11,7 +11,9 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
 
 - Loaded via `NSExtensionPrincipalClass` (`ShareViewController`, `AGENTS.md §3`); coordinated by
   `ShareExtensionViewModel` with token-guarded progress callbacks so late export updates cannot
-  overwrite completion/cancellation, and blocks interactive pull-to-dismiss while merging/saving.
+  overwrite completion/cancellation, locks clip mutations and save actions while the video picker,
+  clip-addition task, or merge/completion phase is active, and blocks interactive pull-to-dismiss
+  while merging/saving.
 - Accepts 1–30 videos from Photos (cap from `ShareExtension/Info.plist`).
 - Displays an inset-grouped `UICollectionView` under **Video Clips** (no section footer; switches to
   **Selected Clip** with drag handles hidden for 1 clip) with always-visible trailing drag handles

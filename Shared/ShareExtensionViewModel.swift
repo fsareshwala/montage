@@ -120,7 +120,7 @@ final class ShareExtensionViewModel: ObservableObject {
   }
 
   var isInteractionDisabled: Bool {
-    if isMerging || isCompleted || isAddingClips {
+    if isMerging || isCompleted || isAddingClips || isShowingVideoPicker {
       return true
     } else {
       return false
@@ -176,7 +176,7 @@ final class ShareExtensionViewModel: ObservableObject {
   }
 
   var canSave: Bool {
-    if isAddingClips {
+    if isInteractionDisabled {
       return false
     }
 
@@ -273,7 +273,7 @@ final class ShareExtensionViewModel: ObservableObject {
   }
 
   func presentVideoPicker() {
-    guard !isMerging, !isCompleted, !isAddingClips, canAddMoreClips else {
+    guard !isInteractionDisabled, canAddMoreClips else {
       return
     }
 
@@ -288,7 +288,7 @@ final class ShareExtensionViewModel: ObservableObject {
   }
 
   func setAutoTrimForMerge(_ isEnabled: Bool) {
-    guard !isMerging, !isCompleted, !isAddingClips else {
+    guard !isInteractionDisabled else {
       return
     }
 
@@ -317,7 +317,7 @@ final class ShareExtensionViewModel: ObservableObject {
 
   func handlePickedVideos(_ results: [PHPickerResult]) {
     isShowingVideoPicker = false
-    guard !results.isEmpty else {
+    guard !isMerging, !isCompleted, !hasFinalizedSession, !results.isEmpty else {
       return
     }
 
@@ -332,6 +332,11 @@ final class ShareExtensionViewModel: ObservableObject {
     from providers: [NSItemProvider],
     assetIdentifiers: [String?] = []
   ) -> Task<Void, Never>? {
+    isShowingVideoPicker = false
+    guard !isMerging, !isCompleted, !hasFinalizedSession else {
+      return nil
+    }
+
     let capacity = remainingClipCapacity
     guard !providers.isEmpty, capacity > 0 else {
       return nil
@@ -359,6 +364,8 @@ final class ShareExtensionViewModel: ObservableObject {
           let self,
           !Task.isCancelled,
           !self.hasFinalizedSession,
+          !self.isMerging,
+          !self.isCompleted,
           self.activeAddClipsToken == token
         else {
           engine.cleanupTemporaryFiles(for: loaded)
@@ -409,6 +416,10 @@ final class ShareExtensionViewModel: ObservableObject {
   }
 
   func reorderClips(orderedIDs: [UUID]) {
+    guard !isInteractionDisabled, !hasFinalizedSession else {
+      return
+    }
+
     let previousIDs = clipState.clips.map(\.id)
     let preConfig = configuration
     let hadMismatchBefore = clipState.orientationAudit?.hasMismatches ?? false
@@ -436,6 +447,10 @@ final class ShareExtensionViewModel: ObservableObject {
   }
 
   func removeClip(withID id: UUID) {
+    guard !isInteractionDisabled, !hasFinalizedSession else {
+      return
+    }
+
     let preConfig = configuration
     let preOrientationAudit = clipState.orientationAudit
     let hadMismatchBefore = preOrientationAudit?.hasMismatches ?? false
@@ -466,7 +481,7 @@ final class ShareExtensionViewModel: ObservableObject {
 
   @discardableResult
   func startMerge() -> Task<Void, Never>? {
-    guard !isMerging, !isCompleted, !isAddingClips else {
+    guard !isInteractionDisabled, !hasFinalizedSession else {
       return nil
     }
 
