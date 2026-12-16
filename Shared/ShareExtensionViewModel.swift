@@ -654,8 +654,9 @@ final class ShareExtensionViewModel: ObservableObject {
   }
 
   func cancelAndDismiss() {
-    finalizeDismissedSessionIfNeeded()
-    onCancel()
+    if finalizeDismissedSessionIfNeeded() {
+      onCancel()
+    }
   }
 
   func handleExtensionDisappear() {
@@ -663,7 +664,9 @@ final class ShareExtensionViewModel: ObservableObject {
       return
     }
 
-    finalizeDismissedSessionIfNeeded()
+    if finalizeDismissedSessionIfNeeded() {
+      onCancel()
+    }
   }
 
   func cancelActiveTasks() {
@@ -677,11 +680,14 @@ final class ShareExtensionViewModel: ObservableObject {
 
   // MARK: - Private Helpers
 
-  private func finalizeDismissedSessionIfNeeded() {
+  @discardableResult
+  private func finalizeDismissedSessionIfNeeded() -> Bool {
     let wasMerging = isMerging
     let currentCanSave = canSave
+    var didFinalize = false
     if !hasFinalizedSession, !isCompleted {
       hasFinalizedSession = true
+      didFinalize = true
       analytics.log(
         .shareDismissed(
           ShareDismissedPayload(
@@ -701,6 +707,7 @@ final class ShareExtensionViewModel: ObservableObject {
 
     cancelActiveTasks()
     engine.cleanupTemporaryFiles(for: clipState.allLoadedClips)
+    return didFinalize
   }
 
   private func makeEffectiveConfiguration() -> MergeConfiguration {
