@@ -53,6 +53,17 @@ final class PhotosShareSheetUITests: XCTestCase {
     )
     XCTAssertTrue(mergeButton.isEnabled, "'Merge and Save' should be enabled for 2 loaded clips.")
 
+    let autoTrimToggle = toggleSwitch(titled: "Auto-Trim", in: photos)
+    XCTAssertTrue(
+      autoTrimToggle.waitForExistence(timeout: 5),
+      "Docked 'Auto-Trim' toggle should appear above 'Merge and Save'."
+    )
+    XCTAssertLessThanOrEqual(
+      autoTrimToggle.frame.maxY,
+      mergeButton.frame.minY + 1,
+      "'Auto-Trim' toggle should sit above 'Merge and Save' in the docked bottom bar."
+    )
+
     let cancelButton = mergeTitle.buttons["Cancel"].firstMatch
     XCTAssertTrue(
       cancelButton.waitForExistence(timeout: 3),

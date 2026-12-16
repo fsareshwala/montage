@@ -617,7 +617,7 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
     resolvedHeavyTrim: Bool
   )
   case shareAutoTrimToggled(
-    isSkippedForMerge: Bool,
+    isEnabledForMerge: Bool,
     clipCount: Int,
     autoTrimInterval: TrimInterval
   )
@@ -789,12 +789,12 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
         "resolved_heavy_trim": .bool(resolvedHeavyTrim),
       ]
 
-    case .shareAutoTrimToggled(let isSkippedForMerge, let clipCount, let autoTrimInterval):
+    case .shareAutoTrimToggled(let isEnabledForMerge, let clipCount, let autoTrimInterval):
       let action: String
-      if isSkippedForMerge {
-        action = "skipped_for_merge"
+      if isEnabledForMerge {
+        action = "enabled_for_merge"
       } else {
-        action = "reenabled_for_merge"
+        action = "disabled_for_merge"
       }
 
       return [

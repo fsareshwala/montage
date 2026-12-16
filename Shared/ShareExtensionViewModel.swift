@@ -38,7 +38,7 @@ final class ShareExtensionViewModel: ObservableObject {
   @Published var isLoadingClips = true
   @Published var isAddingClips = false
   @Published var isShowingVideoPicker = false
-  @Published var isAutoTrimDisabledForMerge = false
+  @Published var isAutoTrimEnabledForMerge: Bool
   @Published var loadedCount = 0
   @Published var totalToLoad = 0
   @Published var mergePhase: MergePhase?
@@ -59,6 +59,7 @@ final class ShareExtensionViewModel: ObservableObject {
   private var addClipsTask: Task<Void, Never>?
   private var activeMergeToken = 0
   private var activeAddClipsToken = 0
+  private var hasUserOverriddenAutoTrim = false
 
   private var initialLoadedClipCount = 0
   private var reorderActionCount = 0
@@ -79,7 +80,9 @@ final class ShareExtensionViewModel: ObservableObject {
     onComplete: @escaping () -> Void
   ) {
     self.extensionItems = extensionItems
-    self.settings = settings ?? AppSettings()
+    let resolvedSettings = settings ?? AppSettings()
+    self.settings = resolvedSettings
+    self.isAutoTrimEnabledForMerge = resolvedSettings.autoTrimEnabled
     self.engine = engine
     if let analytics {
       self.analytics = analytics
@@ -125,12 +128,8 @@ final class ShareExtensionViewModel: ObservableObject {
     makeEffectiveConfiguration()
   }
 
-  var autoTrimOverrideInterval: TrimInterval? {
-    guard settings.autoTrimEnabled, isAutoTrimDisabledForMerge else {
-      return nil
-    }
-
-    return settings.autoTrimInterval
+  var autoTrimInterval: TrimInterval {
+    settings.autoTrimInterval
   }
 
   var remainingClipCapacity: Int {
@@ -178,6 +177,10 @@ final class ShareExtensionViewModel: ObservableObject {
   func loadSharedClips() async {
     let loadStartTime = ProcessInfo.processInfo.systemUptime
     settings.reload()
+    if !hasUserOverriddenAutoTrim {
+      isAutoTrimEnabledForMerge = settings.autoTrimEnabled
+    }
+
     objectWillChange.send()
     isLoadingClips = true
     errorMessage = nil
@@ -250,23 +253,32 @@ final class ShareExtensionViewModel: ObservableObject {
     isShowingVideoPicker = true
   }
 
-  func toggleAutoTrimForMerge() {
+  func setAutoTrimForMerge(_ isEnabled: Bool) {
     guard !isMerging, !isCompleted, !isAddingClips else {
       return
     }
 
-    isAutoTrimDisabledForMerge.toggle()
+    guard isAutoTrimEnabledForMerge != isEnabled else {
+      return
+    }
+
+    hasUserOverriddenAutoTrim = true
+    isAutoTrimEnabledForMerge = isEnabled
     errorMessage = nil
     selectionFeedbackTrigger += 1
 
     analytics.log(
       .shareAutoTrimToggled(
-        isSkippedForMerge: isAutoTrimDisabledForMerge,
+        isEnabledForMerge: isEnabled,
         clipCount: clipState.clips.count,
         autoTrimInterval: settings.autoTrimInterval
       )
     )
     recordActiveWarningsIfNeeded()
+  }
+
+  func toggleAutoTrimForMerge() {
+    setAutoTrimForMerge(!isAutoTrimEnabledForMerge)
   }
 
   func handlePickedVideos(_ results: [PHPickerResult]) {
@@ -431,7 +443,7 @@ final class ShareExtensionViewModel: ObservableObject {
     let currentClips = clipState.clips
     let allLoadedClips = clipState.allLoadedClips
     let mergeMode = MergeAnalyticsMode.classify(clipCount: currentClips.count)
-    let isAutoTrimSkippedOverride = settings.autoTrimEnabled && isAutoTrimDisabledForMerge
+    let isAutoTrimSkippedOverride = settings.autoTrimEnabled && !isAutoTrimEnabledForMerge
     let hasOrientationMismatch = clipState.orientationAudit?.hasMismatches ?? false
     let hasHeavyTrimWarning = clipState.trimAudit(for: config) != nil
     let estimatedDuration = config.estimatedOutputDuration(for: currentClips.map(\.duration))
@@ -606,11 +618,7 @@ final class ShareExtensionViewModel: ObservableObject {
 
   private func makeEffectiveConfiguration() -> MergeConfiguration {
     let base = settings.makeConfiguration()
-    if isAutoTrimDisabledForMerge {
-      return base.withAutoTrimEnabled(false)
-    } else {
-      return base
-    }
+    return base.withAutoTrimEnabled(isAutoTrimEnabledForMerge)
   }
 
   private func applyMergePhase(_ phase: MergePhase, for token: Int) {

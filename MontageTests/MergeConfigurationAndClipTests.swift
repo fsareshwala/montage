@@ -575,7 +575,7 @@ struct MergeConfigurationAndClipTests {
     )
     let offNotice = try #require(offState.noticeMessage(for: autoTrimOff))
     #expect(offNotice.contains("Select at least 2 videos"))
-    #expect(offNotice.contains("Auto-Trim to Fixed Intervals"))
+    #expect(offNotice.contains("turn on Auto-Trim below"))
     expectValidUserFacingCopy(offNotice)
 
     // 2. Single trimmable clip with Auto-Trim ON enables "Trim and Save" with amber warning and row badge.
@@ -692,6 +692,7 @@ struct MergeConfigurationAndClipTests {
     #expect(partialAudit.warningMessage.contains("0:30"))
     #expect(partialAudit.warningMessage.contains("0:23"))
     #expect(partialAudit.warningMessage.contains("1:00"))
+    #expect(partialAudit.warningMessage.contains("turn off Auto-Trim below"))
     expectValidUserFacingCopy(partialAudit.warningTitle)
     expectValidUserFacingCopy(partialAudit.warningMessage)
 

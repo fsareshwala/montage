@@ -356,7 +356,7 @@ public nonisolated struct ClipTrimAudit: Sendable, Equatable {
     }
 
     return
-      "\(leadIn), shortening the video from \(formattedFull) to \(formattedTarget). Add at least \(formattedNeeded) of video to reach \(formattedNext), or turn off Auto-Trim for this merge."
+      "\(leadIn), shortening the video from \(formattedFull) to \(formattedTarget). Add at least \(formattedNeeded) of video to reach \(formattedNext), or turn off Auto-Trim below."
   }
 
   public init?(clips: [ClipItem], configuration: MergeConfiguration) {
@@ -543,7 +543,7 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
 
     if !configuration.autoTrimEnabled {
       return
-        "Select at least 2 videos to merge, or enable Auto-Trim to Fixed Intervals in the Montage app to trim a single clip."
+        "Select at least 2 videos to merge, or turn on Auto-Trim below to trim a single clip."
     }
 
     if clips[0].duration < configuration.autoTrimInterval.seconds {
