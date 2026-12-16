@@ -105,12 +105,37 @@ struct ShareExtensionConfigurationTests {
       let apiTypes = try #require(plist["NSPrivacyAccessedAPITypes"] as? [[String: Any]])
       let userDefaultsEntry = try #require(
         apiTypes.first {
-          $0["NSPrivacyAccessedAPIType"] as? String == "NSPrivacyAccessedAPICategoryUserDefaults"
+          return $0["NSPrivacyAccessedAPIType"] as? String
+            == "NSPrivacyAccessedAPICategoryUserDefaults"
         }
       )
-      let reasons = try #require(userDefaultsEntry["NSPrivacyAccessedAPITypeReasons"] as? [String])
-      #expect(reasons.contains("1C8F.1"))
-      #expect(reasons.contains("CA92.1"))
+      let userDefaultsReasons = try #require(
+        userDefaultsEntry["NSPrivacyAccessedAPITypeReasons"] as? [String]
+      )
+      #expect(userDefaultsReasons.contains("1C8F.1"))
+      #expect(userDefaultsReasons.contains("CA92.1"))
+
+      let fileTimestampEntry = try #require(
+        apiTypes.first {
+          return $0["NSPrivacyAccessedAPIType"] as? String
+            == "NSPrivacyAccessedAPICategoryFileTimestamp"
+        }
+      )
+      let fileTimestampReasons = try #require(
+        fileTimestampEntry["NSPrivacyAccessedAPITypeReasons"] as? [String]
+      )
+      #expect(fileTimestampReasons == ["C617.1"])
+
+      let systemBootTimeEntry = try #require(
+        apiTypes.first {
+          return $0["NSPrivacyAccessedAPIType"] as? String
+            == "NSPrivacyAccessedAPICategorySystemBootTime"
+        }
+      )
+      let systemBootTimeReasons = try #require(
+        systemBootTimeEntry["NSPrivacyAccessedAPITypeReasons"] as? [String]
+      )
+      #expect(systemBootTimeReasons == ["35F9.1"])
     }
   }
 }
