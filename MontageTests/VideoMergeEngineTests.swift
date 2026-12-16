@@ -1464,6 +1464,128 @@ struct VideoMergeEngineTests {
       #expect(deniedExporter.recordedAttempts.isEmpty)
     }
   }
+
+  @Test("matchClipsToCandidates resolves mixed timestamp batches and Photos-adjusted dates safely")
+  func matchClipsToCandidatesHandlesMixedTimestampsAndAdjustedDates() {
+    let rawCameraDate = Date(timeIntervalSince1970: 1_720_000_000)
+    let adjustedPhotosDate = Date(timeIntervalSince1970: 1_719_900_000)  // Adjusted ~27h earlier
+    let olderClipDate = Date(timeIntervalSince1970: 1_690_000_000)
+    let adjustedLocation = CLLocation(latitude: 34.0522, longitude: -118.2437)
+
+    // Clip 1: Has container creationDate, but user adjusted PHAsset.creationDate in Apple Photos.
+    let adjustedDateClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/00_IMG_4821.MOV"),
+      duration: 14.2,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      creationDate: rawCameraDate,
+      filename: "IMG_4821.MOV"
+    )
+    // Clip 2: Older camera clip with exact matching creationDate.
+    let olderTimestampedClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/01_IMG_1020.MOV"),
+      duration: 8.5,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      creationDate: olderClipDate,
+      filename: "IMG_1020.MOV"
+    )
+    // Clip 3: Messaging-app clip with no embedded container creationDate.
+    let untimestampedClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/02_chat_video.mp4"),
+      duration: 6.1,
+      naturalSize: CGSize(width: 720, height: 1280),
+      creationDate: nil,
+      filename: "chat_video.mp4"
+    )
+    // Clip 4: Clip with adjusted date whose filename does NOT match an unrelated same-length video.
+    let unrelatedDateMismatchClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/03_IMG_9999.MOV"),
+      duration: 11.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      creationDate: rawCameraDate,
+      filename: "IMG_9999.MOV"
+    )
+
+    let olderCandidate = VideoMergeEngine.PhotoAssetCandidate(
+      localIdentifier: "ASSET-OLDER",
+      duration: 8.5,
+      pixelWidth: 1080,
+      pixelHeight: 1920,
+      creationDate: olderClipDate,
+      location: nil
+    ) {
+      ["IMG_1020.MOV"]
+    }
+
+    let adjustedCandidate = VideoMergeEngine.PhotoAssetCandidate(
+      localIdentifier: "ASSET-ADJUSTED",
+      duration: 14.25,
+      pixelWidth: 1080,
+      pixelHeight: 1920,
+      creationDate: adjustedPhotosDate,
+      location: adjustedLocation
+    ) {
+      ["IMG_4821.MOV"]
+    }
+
+    let chatCandidate = VideoMergeEngine.PhotoAssetCandidate(
+      localIdentifier: "ASSET-CHAT",
+      duration: 6.2,
+      pixelWidth: 720,
+      pixelHeight: 1280,
+      creationDate: rawCameraDate,
+      location: nil
+    ) {
+      ["chat_video.mp4"]
+    }
+
+    let unrelatedSameLengthCandidate = VideoMergeEngine.PhotoAssetCandidate(
+      localIdentifier: "ASSET-UNRELATED",
+      duration: 11.0,
+      pixelWidth: 1080,
+      pixelHeight: 1920,
+      creationDate: adjustedPhotosDate,
+      location: nil
+    ) {
+      ["IMG_3109.MOV"]
+    }
+
+    var fallbackRequestedIDs: [UUID] = []
+    let resolved = VideoMergeEngine.matchClipsToCandidates(
+      clips: [
+        adjustedDateClip,
+        olderTimestampedClip,
+        untimestampedClip,
+        unrelatedDateMismatchClip,
+      ],
+      directCandidatesByID: [:],
+      timestampedCandidates: [olderCandidate],
+      fallbackCandidatesLoader: { remaining in
+        fallbackRequestedIDs = remaining.map(\.id)
+        return [adjustedCandidate, chatCandidate, unrelatedSameLengthCandidate]
+      }
+    )
+
+    // Older timestamped clip matched in Phase 1, so only the 3 remaining clips enter fallback.
+    #expect(!fallbackRequestedIDs.contains(olderTimestampedClip.id))
+    #expect(fallbackRequestedIDs.count == 3)
+
+    // Clip 1 adopts the Photos-adjusted date and GPS location.
+    #expect(resolved[0].assetLocalIdentifier == "ASSET-ADJUSTED")
+    #expect(resolved[0].creationDate == adjustedPhotosDate)
+    #expect(resolved[0].location?.coordinate.latitude == 34.0522)
+
+    // Clip 2 keeps its exact timestamp match even alongside an untimestamped clip.
+    #expect(resolved[1].assetLocalIdentifier == "ASSET-OLDER")
+    #expect(resolved[1].creationDate == olderClipDate)
+
+    // Clip 3 matches via duration + dimensions + unprefixed filename despite nil container date.
+    #expect(resolved[2].assetLocalIdentifier == "ASSET-CHAT")
+    #expect(resolved[2].creationDate == rawCameraDate)
+
+    // Clip 4 must NOT false-match an unrelated video of identical duration/dimensions when dates differ.
+    #expect(resolved[3].assetLocalIdentifier == nil)
+    #expect(resolved[3].creationDate == rawCameraDate)
+  }
 }
 
 // MARK: - Deterministic Mock Photo Library Controller

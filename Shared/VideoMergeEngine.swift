@@ -1385,6 +1385,38 @@ public actor VideoMergeEngine {
 
   // MARK: - PhotoKit Saving and Metadata Matching
 
+  nonisolated struct PhotoAssetCandidate: Sendable {
+    let localIdentifier: String
+    let duration: TimeInterval
+    let pixelWidth: Int
+    let pixelHeight: Int
+    let creationDate: Date?
+    let location: CLLocation?
+    private let resourceFilenamesProvider: @Sendable () -> [String]
+
+    init(
+      localIdentifier: String,
+      duration: TimeInterval,
+      pixelWidth: Int,
+      pixelHeight: Int,
+      creationDate: Date?,
+      location: CLLocation?,
+      resourceFilenamesProvider: @escaping @Sendable () -> [String]
+    ) {
+      self.localIdentifier = localIdentifier
+      self.duration = duration
+      self.pixelWidth = pixelWidth
+      self.pixelHeight = pixelHeight
+      self.creationDate = creationDate
+      self.location = location
+      self.resourceFilenamesProvider = resourceFilenamesProvider
+    }
+
+    func resourceFilenames() -> [String] {
+      resourceFilenamesProvider()
+    }
+  }
+
   private func ensurePhotoLibraryWriteAccess() async -> Bool {
     let current = photoLibrary.authorizationStatus()
     if current.allowsPhotoAccess {
@@ -1407,116 +1439,237 @@ public actor VideoMergeEngine {
 
     // Batch-fetch assets whose local identifiers are already known (e.g. from PHPickerViewController).
     let knownIdentifiers = clips.compactMap(\.assetLocalIdentifier)
-    var directAssetsByID: [String: PHAsset] = [:]
+    var directCandidatesByID: [String: PhotoAssetCandidate] = [:]
     if !knownIdentifiers.isEmpty {
       let directResult = PHAsset.fetchAssets(withLocalIdentifiers: knownIdentifiers, options: nil)
-      directAssetsByID.reserveCapacity(directResult.count)
+      directCandidatesByID.reserveCapacity(directResult.count)
       directResult.enumerateObjects { asset, _, _ in
-        directAssetsByID[asset.localIdentifier] = asset
+        directCandidatesByID[asset.localIdentifier] = self.makePhotoAssetCandidate(from: asset)
       }
     }
 
-    // Only scan the Photo Library for clips that do not already carry a local identifier.
+    // Phase 1: Query narrow ±30s date windows for every unresolved clip that carries a timestamp,
+    // even when other clips in the same selection lack embedded creation dates.
     let unresolvedClips = clips.filter { $0.assetLocalIdentifier == nil }
-    var candidateAssets: [PHAsset] = []
-    if !unresolvedClips.isEmpty {
+    let clipDates = unresolvedClips.compactMap(\.creationDate)
+    var timestampedCandidates: [PhotoAssetCandidate] = []
+    if !clipDates.isEmpty {
       let fetchOptions = PHFetchOptions()
       fetchOptions.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
 
-      // Scope the PhotoKit query around unresolved clips' capture dates when all have timestamps
-      // so lookup remains instantaneous even on huge libraries.
-      let clipDates = unresolvedClips.compactMap(\.creationDate)
-      if clipDates.count == unresolvedClips.count,
-        let minDate = clipDates.min(),
-        let maxDate = clipDates.max()
-      {
-        let startBound = minDate.addingTimeInterval(-30) as NSDate
-        let endBound = maxDate.addingTimeInterval(30) as NSDate
-        fetchOptions.predicate = NSPredicate(
-          format: "mediaType == %d AND creationDate >= %@ AND creationDate <= %@",
-          PHAssetMediaType.video.rawValue,
-          startBound,
-          endBound
-        )
-      } else {
-        fetchOptions.fetchLimit = 250
-        fetchOptions.predicate = NSPredicate(
-          format: "mediaType == %d",
-          PHAssetMediaType.video.rawValue
+      let datePredicates = clipDates.map { date in
+        NSPredicate(
+          format: "creationDate >= %@ AND creationDate <= %@",
+          date.addingTimeInterval(-30) as NSDate,
+          date.addingTimeInterval(30) as NSDate
         )
       }
+      let mediaPredicate = NSPredicate(
+        format: "mediaType == %d",
+        PHAssetMediaType.video.rawValue
+      )
+      let compoundDatePredicate = NSCompoundPredicate(orPredicateWithSubpredicates: datePredicates)
+      fetchOptions.predicate = NSCompoundPredicate(
+        andPredicateWithSubpredicates: [mediaPredicate, compoundDatePredicate]
+      )
 
       let fetchResult = PHAsset.fetchAssets(with: .video, options: fetchOptions)
-      candidateAssets.reserveCapacity(fetchResult.count)
+      timestampedCandidates.reserveCapacity(fetchResult.count)
       fetchResult.enumerateObjects { asset, _, _ in
-        candidateAssets.append(asset)
+        timestampedCandidates.append(self.makePhotoAssetCandidate(from: asset))
       }
     }
 
-    var claimedIdentifiers = Set(knownIdentifiers)
+    return Self.matchClipsToCandidates(
+      clips: clips,
+      directCandidatesByID: directCandidatesByID,
+      timestampedCandidates: timestampedCandidates,
+      fallbackCandidatesLoader: { remainingUnresolved in
+        self.fetchDurationScopedFallbackCandidates(for: remainingUnresolved)
+      }
+    )
+  }
 
-    return clips.map { clip in
+  private nonisolated func makePhotoAssetCandidate(from asset: PHAsset) -> PhotoAssetCandidate {
+    let compatibility = resourceCompatibility
+    let assetBox = UncheckedSendableBox(asset)
+    return PhotoAssetCandidate(
+      localIdentifier: asset.localIdentifier,
+      duration: asset.duration,
+      pixelWidth: asset.pixelWidth,
+      pixelHeight: asset.pixelHeight,
+      creationDate: asset.creationDate,
+      location: asset.location
+    ) {
+      let resources = PHAssetResource.assetResources(for: assetBox.value)
+      return resources.compactMap { resource in
+        compatibility.filename(for: resource)
+      }
+    }
+  }
+
+  private nonisolated func fetchDurationScopedFallbackCandidates(
+    for unresolvedClips: [ClipItem]
+  ) -> [PhotoAssetCandidate] {
+    guard !unresolvedClips.isEmpty else {
+      return []
+    }
+
+    let fetchOptions = PHFetchOptions()
+    fetchOptions.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+    fetchOptions.fetchLimit = 250
+
+    let durationPredicates = unresolvedClips.map { clip in
+      NSPredicate(
+        format: "duration >= %f AND duration <= %f",
+        max(0, clip.duration - 0.6),
+        clip.duration + 0.6
+      )
+    }
+    let mediaPredicate = NSPredicate(
+      format: "mediaType == %d",
+      PHAssetMediaType.video.rawValue
+    )
+    let compoundDurationPredicate = NSCompoundPredicate(
+      orPredicateWithSubpredicates: durationPredicates
+    )
+    fetchOptions.predicate = NSCompoundPredicate(
+      andPredicateWithSubpredicates: [mediaPredicate, compoundDurationPredicate]
+    )
+
+    let fetchResult = PHAsset.fetchAssets(with: .video, options: fetchOptions)
+    var candidates: [PhotoAssetCandidate] = []
+    candidates.reserveCapacity(fetchResult.count)
+    fetchResult.enumerateObjects { asset, _, _ in
+      candidates.append(self.makePhotoAssetCandidate(from: asset))
+    }
+
+    return candidates
+  }
+
+  nonisolated static func matchClipsToCandidates(
+    clips: [ClipItem],
+    directCandidatesByID: [String: PhotoAssetCandidate],
+    timestampedCandidates: [PhotoAssetCandidate],
+    fallbackCandidatesLoader: ([ClipItem]) -> [PhotoAssetCandidate]
+  ) -> [ClipItem] {
+    var claimedIdentifiers = Set(clips.compactMap(\.assetLocalIdentifier))
+    var resolvedClips: [ClipItem] = []
+    resolvedClips.reserveCapacity(clips.count)
+    var fallbackIndices: [Int] = []
+
+    // First pass: resolve known asset IDs and match against narrow ±30s timestamp candidates.
+    for (index, clip) in clips.enumerated() {
       if let existingID = clip.assetLocalIdentifier {
-        if let directAsset = directAssetsByID[existingID] {
-          return clip.updatingPhotoAsset(
-            localIdentifier: existingID,
-            creationDate: directAsset.creationDate,
-            location: directAsset.location
+        if let directCandidate = directCandidatesByID[existingID] {
+          resolvedClips.append(
+            clip.updatingPhotoAsset(
+              localIdentifier: existingID,
+              creationDate: directCandidate.creationDate,
+              location: directCandidate.location
+            )
           )
+        } else {
+          resolvedClips.append(clip)
         }
 
-        return clip
+        continue
       }
 
+      if let matched = bestMatchingCandidate(
+        for: clip,
+        candidates: timestampedCandidates,
+        excluding: claimedIdentifiers
+      ) {
+        claimedIdentifiers.insert(matched.localIdentifier)
+        resolvedClips.append(
+          clip.updatingPhotoAsset(
+            localIdentifier: matched.localIdentifier,
+            creationDate: matched.creationDate,
+            location: matched.location
+          )
+        )
+      } else {
+        resolvedClips.append(clip)
+        fallbackIndices.append(index)
+      }
+    }
+
+    // Second pass: run duration-scoped fallback only for clips still unmatched (such as clips
+    // without container timestamps or clips whose date was adjusted in Apple Photos).
+    guard !fallbackIndices.isEmpty else {
+      return resolvedClips
+    }
+
+    let remainingClips = fallbackIndices.map { resolvedClips[$0] }
+    let fallbackCandidates = fallbackCandidatesLoader(remainingClips)
+    guard !fallbackCandidates.isEmpty else {
+      return resolvedClips
+    }
+
+    var combinedCandidates = timestampedCandidates
+    var seenCandidateIDs = Set(timestampedCandidates.map(\.localIdentifier))
+    for candidate in fallbackCandidates where !seenCandidateIDs.contains(candidate.localIdentifier) {
+      seenCandidateIDs.insert(candidate.localIdentifier)
+      combinedCandidates.append(candidate)
+    }
+
+    for index in fallbackIndices {
+      let clip = resolvedClips[index]
       guard
-        let matched = bestMatchingAsset(
+        let matched = bestMatchingCandidate(
           for: clip,
-          candidates: candidateAssets,
+          candidates: combinedCandidates,
           excluding: claimedIdentifiers
         )
       else {
-        return clip
+        continue
       }
 
       claimedIdentifiers.insert(matched.localIdentifier)
-      return clip.updatingPhotoAsset(
+      resolvedClips[index] = clip.updatingPhotoAsset(
         localIdentifier: matched.localIdentifier,
         creationDate: matched.creationDate,
         location: matched.location
       )
     }
+
+    return resolvedClips
   }
 
-  private func bestMatchingAsset(
+  private nonisolated static func bestMatchingCandidate(
     for clip: ClipItem,
-    candidates: [PHAsset],
+    candidates: [PhotoAssetCandidate],
     excluding claimed: Set<String>
-  ) -> PHAsset? {
+  ) -> PhotoAssetCandidate? {
     let clipBaseName = clip.filename.map {
       URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent.lowercased()
     }
     let oriented = clip.orientedSize
 
-    var bestAsset: PHAsset?
+    var bestCandidate: PhotoAssetCandidate?
     var bestScore = 0
 
-    for asset in candidates where !claimed.contains(asset.localIdentifier) {
-      let durationDelta = abs(asset.duration - clip.duration)
+    for candidate in candidates where !claimed.contains(candidate.localIdentifier) {
+      let durationDelta = abs(candidate.duration - clip.duration)
       guard durationDelta <= 0.6 else {
         continue
       }
 
       var score = 0
+      var hasLargeDateMismatch = false
 
-      // Strongest signal: matching creation timestamp within 3 seconds.
-      if let clipDate = clip.creationDate, let assetDate = asset.creationDate {
+      // Strongest signal: matching creation timestamp within 2 seconds.
+      // If the user adjusted the clip's date in Apple Photos (> 10s delta), only allow a match
+      // when both pixel dimensions and original filename match.
+      if let clipDate = clip.creationDate, let assetDate = candidate.creationDate {
         let dateDelta = abs(assetDate.timeIntervalSince(clipDate))
         if dateDelta <= 2.0 {
           score += 60
         } else if dateDelta <= 10.0 {
           score += 20
         } else {
-          continue
+          hasLargeDateMismatch = true
         }
       }
 
@@ -1531,19 +1684,22 @@ public actor VideoMergeEngine {
 
       // Pixel dimension match (accounting for orientation swap).
       let matchesDims =
-        (abs(CGFloat(asset.pixelWidth) - oriented.width) <= 2
-          && abs(CGFloat(asset.pixelHeight) - oriented.height) <= 2)
-        || (abs(CGFloat(asset.pixelWidth) - oriented.height) <= 2
-          && abs(CGFloat(asset.pixelHeight) - oriented.width) <= 2)
+        (abs(CGFloat(candidate.pixelWidth) - oriented.width) <= 2
+          && abs(CGFloat(candidate.pixelHeight) - oriented.height) <= 2)
+        || (abs(CGFloat(candidate.pixelWidth) - oriented.height) <= 2
+          && abs(CGFloat(candidate.pixelHeight) - oriented.width) <= 2)
       if matchesDims {
         score += 15
+      } else if hasLargeDateMismatch {
+        continue
       }
 
-      // Filename match when provided by the Share Sheet.
+      // Filename match when provided by the Share Sheet or staged source URL.
+      var hasNameMatch = false
       if let clipBaseName, !clipBaseName.isEmpty {
-        let resources = PHAssetResource.assetResources(for: asset)
-        let hasNameMatch = resources.contains { resource in
-          guard let rawName = resourceCompatibility.filename(for: resource), !rawName.isEmpty else {
+        let rawNames = candidate.resourceFilenames()
+        hasNameMatch = rawNames.contains { rawName in
+          guard !rawName.isEmpty else {
             return false
           }
 
@@ -1553,20 +1709,25 @@ public actor VideoMergeEngine {
             .lowercased()
           return candidateName == clipBaseName
         }
+
         if hasNameMatch {
           score += 50
         }
       }
 
+      if hasLargeDateMismatch, !hasNameMatch {
+        continue
+      }
+
       if score > bestScore {
         bestScore = score
-        bestAsset = asset
+        bestCandidate = candidate
       }
     }
 
     // Require a reasonable confidence threshold to avoid mis-matching unrelated clips.
     if bestScore >= 40 {
-      return bestAsset
+      return bestCandidate
     } else {
       return nil
     }
