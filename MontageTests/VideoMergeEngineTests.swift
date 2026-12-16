@@ -2,6 +2,7 @@ import AVFoundation
 import CoreGraphics
 import CoreLocation
 import Foundation
+import Photos
 import Testing
 
 @testable import Montage
@@ -1264,6 +1265,194 @@ struct VideoMergeEngineTests {
     // Must not fall back to HighestQuality after CancellationError.
     #expect(cancellingExporter.recordedAttempts.count == 1)
     #expect(cancellingExporter.recordedAttempts[0].presetName == AVAssetExportPresetPassthrough)
+  }
+
+  @Test("mergeAndSave resolves PHAsset metadata and identifiers after a save-time permission grant")
+  func mergeAndSaveResolvesAssetsAfterSaveTimeAuthorizationGrant() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let url1 = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "first_no_container_meta.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 1.5,
+      color: .red,
+      includeAudio: true
+    )
+    let url2 = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "second_no_container_meta.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 1.5,
+      color: .blue,
+      includeAudio: true
+    )
+
+    let resolvedDate = Date(timeIntervalSince1970: 1_735_689_600)
+    let resolvedLocation = CLLocation(latitude: 37.7749, longitude: -122.4194)
+    let mockPhotoLibrary = MockPhotoLibraryController(
+      initialStatus: .notDetermined,
+      promptResult: .authorized
+    ) { clips in
+      return clips.enumerated().map { index, clip in
+        if index == 0 {
+          return clip.updatingPhotoAsset(
+            localIdentifier: "ASSET-FIRST",
+            creationDate: resolvedDate,
+            location: resolvedLocation
+          )
+        } else {
+          return clip.updatingPhotoAsset(
+            localIdentifier: "ASSET-SECOND",
+            creationDate: nil,
+            location: nil
+          )
+        }
+      }
+    }
+
+    let engine = VideoMergeEngine(
+      assetExporter: MockVideoAssetExporter(results: [.success]),
+      photoLibrary: mockPhotoLibrary
+    )
+
+    let item = NSExtensionItem()
+    item.attachments = [
+      makeMovieItemProvider(url: url1, suggestedName: "IMG_1001"),
+      makeMovieItemProvider(url: url2, suggestedName: "IMG_1002"),
+    ]
+
+    // 1. While authorization is .notDetermined, loadClips must not prompt or resolve PHAssets.
+    let loadedClips = try await engine.loadClips(from: [item])
+    defer {
+      engine.cleanupTemporaryFiles(for: loadedClips)
+    }
+
+    #expect(loadedClips.count == 2)
+    #expect(mockPhotoLibrary.resolveCallCount == 0)
+    #expect(loadedClips[0].assetLocalIdentifier == nil)
+    #expect(loadedClips[1].assetLocalIdentifier == nil)
+
+    // 2. Granting Photo Library access during mergeAndSave resolves PHAssets before saving.
+    let mergeResult = try await engine.mergeAndSave(
+      clips: loadedClips,
+      configuration: MergeConfiguration(deleteSourceClipsAfterMerge: true)
+    )
+
+    #expect(mockPhotoLibrary.resolveCallCount == 1)
+    #expect(mergeResult.savedAssetIdentifier == "SAVED-ASSET-ID")
+    #expect(mergeResult.sourceAssetIdentifiers == ["ASSET-FIRST", "ASSET-SECOND"])
+    #expect(mergeResult.preservedCreationDate == true)
+    #expect(mergeResult.preservedLocation == true)
+    #expect(mockPhotoLibrary.lastSavedCreationDate == resolvedDate)
+    #expect(mockPhotoLibrary.lastSavedLocation?.coordinate.latitude == 37.7749)
+    #expect(mockPhotoLibrary.lastSavedLocation?.coordinate.longitude == -122.4194)
+
+    if let stagedExportURL = mockPhotoLibrary.lastSavedFileURL {
+      #expect(!FileManager.default.fileExists(atPath: stagedExportURL.path))
+    } else {
+      Issue.record("Expected saveVideo to receive a temporary export URL")
+    }
+
+    // 3. Denied Photo Library authorization fails early before exporting.
+    let deniedExporter = MockVideoAssetExporter(results: [.success])
+    let deniedEngine = VideoMergeEngine(
+      assetExporter: deniedExporter,
+      photoLibrary: MockPhotoLibraryController(
+        initialStatus: .denied,
+        promptResult: .denied
+      ) { clips in
+        return clips
+      }
+    )
+
+    do {
+      _ = try await deniedEngine.mergeAndSave(
+        clips: loadedClips,
+        configuration: MergeConfiguration()
+      )
+      Issue.record("Expected photoLibraryAccessDenied error")
+    } catch VideoMergeError.photoLibraryAccessDenied {
+      #expect(deniedExporter.recordedAttempts.isEmpty)
+    }
+  }
+}
+
+// MARK: - Deterministic Mock Photo Library Controller
+
+private nonisolated final class MockPhotoLibraryController: PhotoLibraryControlling,
+  @unchecked Sendable
+{
+  private let lock = NSLock()
+  private var currentStatus: PHAuthorizationStatus
+  private let promptResult: PHAuthorizationStatus
+  private let resolver: @Sendable ([ClipItem]) -> [ClipItem]
+  private var recordedResolveCalls = 0
+  private var savedFileURL: URL?
+  private var savedDate: Date?
+  private var savedLoc: CLLocation?
+
+  init(
+    initialStatus: PHAuthorizationStatus,
+    promptResult: PHAuthorizationStatus,
+    resolver: @escaping @Sendable ([ClipItem]) -> [ClipItem]
+  ) {
+    self.currentStatus = initialStatus
+    self.promptResult = promptResult
+    self.resolver = resolver
+  }
+
+  var resolveCallCount: Int {
+    lock.withLock { recordedResolveCalls }
+  }
+
+  var lastSavedFileURL: URL? {
+    lock.withLock { savedFileURL }
+  }
+
+  var lastSavedCreationDate: Date? {
+    lock.withLock { savedDate }
+  }
+
+  var lastSavedLocation: CLLocation? {
+    lock.withLock { savedLoc }
+  }
+
+  func authorizationStatus() -> PHAuthorizationStatus {
+    lock.withLock { currentStatus }
+  }
+
+  func requestWriteAuthorization() async -> PHAuthorizationStatus {
+    lock.withLock {
+      currentStatus = promptResult
+      return currentStatus
+    }
+  }
+
+  func resolvePhotoAssets(
+    for clips: [ClipItem],
+    defaultResolver: ([ClipItem]) -> [ClipItem]
+  ) -> [ClipItem] {
+    lock.withLock {
+      recordedResolveCalls += 1
+    }
+    return resolver(clips)
+  }
+
+  func saveVideo(
+    fileURL: URL,
+    creationDate: Date?,
+    location: CLLocation?
+  ) async throws -> String? {
+    lock.withLock {
+      savedFileURL = fileURL
+      savedDate = creationDate
+      savedLoc = location
+    }
+    return "SAVED-ASSET-ID"
   }
 }
 

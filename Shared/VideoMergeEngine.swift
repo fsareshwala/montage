@@ -161,16 +161,22 @@ public actor VideoMergeEngine {
   )
 
   private let assetExporter: any VideoAssetExporting
+  private let photoLibrary: any PhotoLibraryControlling
   private let thumbnailGenerator = VideoThumbnailGenerator.shared
   private let compositionBuilder = VideoCompositionBuilder.shared
   private let resourceCompatibility = PhotoAssetResourceCompatibility.shared
 
   public init() {
     self.assetExporter = VideoAssetExporter.shared
+    self.photoLibrary = SystemPhotoLibraryController.shared
   }
 
-  init(assetExporter: any VideoAssetExporting) {
+  init(
+    assetExporter: any VideoAssetExporting = VideoAssetExporter.shared,
+    photoLibrary: any PhotoLibraryControlling = SystemPhotoLibraryController.shared
+  ) {
     self.assetExporter = assetExporter
+    self.photoLibrary = photoLibrary
   }
 
   // MARK: - Loading Shared Clips
@@ -242,8 +248,13 @@ public actor VideoMergeEngine {
 
     // Match back to PHAssets when Photo Library access is granted so we can preserve
     // exact dates/locations and offer post-merge cleanup.
-    if PHPhotoLibrary.authorizationStatus(for: .readWrite).allowsPhotoAccess {
-      loadedClips = resolvePhotoAssets(for: loadedClips)
+    if photoLibrary.authorizationStatus().allowsPhotoAccess {
+      loadedClips = photoLibrary.resolvePhotoAssets(
+        for: loadedClips,
+        defaultResolver: { [self] clips in
+          self.resolvePhotoAssets(for: clips)
+        }
+      )
     }
 
     return loadedClips
@@ -333,12 +344,27 @@ public actor VideoMergeEngine {
     onPhaseChange?(.preparing)
 
     // Ensure we have authorization to write to the Photo Library before spending time exporting.
+    let wasAuthorizedBeforePrompt = photoLibrary.authorizationStatus().allowsPhotoAccess
     let authorized = await ensurePhotoLibraryWriteAccess()
     guard authorized else {
       throw VideoMergeError.photoLibraryAccessDenied
     }
 
     try Task.checkCancellation()
+
+    // Resolve PHAsset identifiers and metadata when authorization was just granted at save time
+    // (or when any shared clip could not be matched before authorization was available).
+    let resolvedClips: [ClipItem]
+    if !wasAuthorizedBeforePrompt || clips.contains(where: { $0.assetLocalIdentifier == nil }) {
+      resolvedClips = photoLibrary.resolvePhotoAssets(
+        for: clips,
+        defaultResolver: { [self] pendingClips in
+          self.resolvePhotoAssets(for: pendingClips)
+        }
+      )
+    } else {
+      resolvedClips = clips
+    }
 
     // 1. Prepare temporary export destination inside the shared App Group container.
     let exportDir = AppSettings.sharedContainerURL
@@ -353,7 +379,7 @@ public actor VideoMergeEngine {
     // 2. Build composition and export using passthrough when eligible, falling back to re-encode.
     let processingStartTime = ProcessInfo.processInfo.systemUptime
     let exportSummary = try await exportMergedClips(
-      clips: clips,
+      clips: resolvedClips,
       configuration: configuration,
       outputURL: outputURL,
       onPhaseChange: onPhaseChange
@@ -363,8 +389,8 @@ public actor VideoMergeEngine {
 
     // 3. Save exported video to Photo Library and copy the first clip's original date and location.
     onPhaseChange?(.saving)
-    let firstClip = clips.first
-    let savedID = try await saveVideoToPhotoLibrary(
+    let firstClip = resolvedClips.first
+    let savedID = try await photoLibrary.saveVideo(
       fileURL: outputURL,
       creationDate: firstClip?.creationDate,
       location: firstClip?.location
@@ -374,7 +400,7 @@ public actor VideoMergeEngine {
       0,
       Int(((ProcessInfo.processInfo.systemUptime - processingStartTime) * 1000.0).rounded())
     )
-    let sourceAssetIdentifiers = clips.compactMap(\.assetLocalIdentifier)
+    let sourceAssetIdentifiers = resolvedClips.compactMap(\.assetLocalIdentifier)
 
     return MergeResult(
       savedAssetIdentifier: savedID,
@@ -464,7 +490,7 @@ public actor VideoMergeEngine {
       return false
     }
 
-    guard PHPhotoLibrary.authorizationStatus(for: .readWrite).allowsPhotoAccess else {
+    guard photoLibrary.authorizationStatus().allowsPhotoAccess else {
       return false
     }
 
@@ -1354,7 +1380,7 @@ public actor VideoMergeEngine {
   // MARK: - PhotoKit Saving and Metadata Matching
 
   private func ensurePhotoLibraryWriteAccess() async -> Bool {
-    let current = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    let current = photoLibrary.authorizationStatus()
     if current.allowsPhotoAccess {
       return true
     }
@@ -1363,34 +1389,7 @@ public actor VideoMergeEngine {
       return false
     }
 
-    return await PHPhotoLibrary.requestAuthorization(for: .readWrite).allowsPhotoAccess
-  }
-
-  private func saveVideoToPhotoLibrary(
-    fileURL: URL,
-    creationDate: Date?,
-    location: CLLocation?
-  ) async throws -> String? {
-    let savedIdentifier = LockedValue<String?>(nil)
-
-    try await PHPhotoLibrary.shared().performChanges {
-      let creationRequest = PHAssetCreationRequest.forAsset()
-      let resourceOptions = PHAssetResourceCreationOptions()
-      resourceOptions.shouldMoveFile = false
-      creationRequest.addResource(with: .video, fileURL: fileURL, options: resourceOptions)
-
-      if let creationDate {
-        creationRequest.creationDate = creationDate
-      }
-
-      if let location {
-        creationRequest.location = location
-      }
-
-      savedIdentifier.value = creationRequest.placeholderForCreatedAsset?.localIdentifier
-    }
-
-    return savedIdentifier.value
+    return await photoLibrary.requestWriteAuthorization().allowsPhotoAccess
   }
 
   /// Matches shared video files back to their `PHAsset`s in the Photo Library using capture timestamp,
@@ -1793,5 +1792,69 @@ public actor VideoMergeEngine {
 extension PHAuthorizationStatus {
   fileprivate nonisolated var allowsPhotoAccess: Bool {
     return self == .authorized || self == .limited
+  }
+}
+
+/// Abstracts PhotoKit authorization, asset resolution, and video creation so `mergeAndSave`
+/// can be verified deterministically across first-time permission grants and denials.
+nonisolated protocol PhotoLibraryControlling: Sendable {
+  func authorizationStatus() -> PHAuthorizationStatus
+  func requestWriteAuthorization() async -> PHAuthorizationStatus
+  func resolvePhotoAssets(
+    for clips: [ClipItem],
+    defaultResolver: ([ClipItem]) -> [ClipItem]
+  ) -> [ClipItem]
+  func saveVideo(
+    fileURL: URL,
+    creationDate: Date?,
+    location: CLLocation?
+  ) async throws -> String?
+}
+
+nonisolated final class SystemPhotoLibraryController: PhotoLibraryControlling {
+  static let shared = SystemPhotoLibraryController()
+
+  init() {}
+
+  func authorizationStatus() -> PHAuthorizationStatus {
+    PHPhotoLibrary.authorizationStatus(for: .readWrite)
+  }
+
+  func requestWriteAuthorization() async -> PHAuthorizationStatus {
+    await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+  }
+
+  func resolvePhotoAssets(
+    for clips: [ClipItem],
+    defaultResolver: ([ClipItem]) -> [ClipItem]
+  ) -> [ClipItem] {
+    defaultResolver(clips)
+  }
+
+  func saveVideo(
+    fileURL: URL,
+    creationDate: Date?,
+    location: CLLocation?
+  ) async throws -> String? {
+    let savedIdentifier = LockedValue<String?>(nil)
+
+    try await PHPhotoLibrary.shared().performChanges {
+      let creationRequest = PHAssetCreationRequest.forAsset()
+      let resourceOptions = PHAssetResourceCreationOptions()
+      resourceOptions.shouldMoveFile = false
+      creationRequest.addResource(with: .video, fileURL: fileURL, options: resourceOptions)
+
+      if let creationDate {
+        creationRequest.creationDate = creationDate
+      }
+
+      if let location {
+        creationRequest.location = location
+      }
+
+      savedIdentifier.value = creationRequest.placeholderForCreatedAsset?.localIdentifier
+    }
+
+    return savedIdentifier.value
   }
 }

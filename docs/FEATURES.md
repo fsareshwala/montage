@@ -80,19 +80,24 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
 
 ### 4. Automatic Date and Location Preservation (Always On)
 
-- Always copies Clip 1's `creationDate` and `location` onto the saved `PHAssetCreationRequest`;
-  noted in the host app's **Settings** section footer rather than toggled.
+- Always copies Clip 1's `creationDate` and `location` onto the saved `PHAssetCreationRequest`
+  (resolving `PHAsset` metadata after save-time Photo Library authorization if access was still
+  `.notDetermined` when clips loaded); noted in the host app's **Settings** section footer rather
+  than toggled.
 - **Rationale:** Merging clips days later would otherwise stamp "today" and drop GPS, breaking
   Photos chronology; iOS Photos already supports stripping/editing metadata if needed.
-- **Files:** `Shared/VideoMergeEngine.swift`, `Montage/ContentView.swift`.
+- **Files:** `Shared/VideoMergeEngine.swift`, `Montage/ContentView.swift`,
+  `MontageTests/VideoMergeEngineTests.swift`.
 
 ### 5. Post-Merge Source Clip Cleanup (Host App Setting — Default: OFF)
 
 - Prompts via `PHAssetChangeRequest.deleteAssets(_:)` to delete source clips *only after* the saved
-  montage is verified.
+  montage is verified (including on the first merge immediately after granting Photo Library access
+  at save time).
 - **Rationale:** Keeps the library tidy after merging while defaulting OFF to prevent accidental
   data loss.
-- **Files:** `Shared/AppSettings.swift`, `Shared/VideoMergeEngine.swift`.
+- **Files:** `Shared/AppSettings.swift`, `Shared/VideoMergeEngine.swift`,
+  `MontageTests/VideoMergeEngineTests.swift`.
 
 ### 6. Auto-Trim to Fixed Intervals (Host App Setting — Default: OFF)
 
