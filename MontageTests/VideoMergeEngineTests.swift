@@ -488,6 +488,69 @@ struct VideoMergeEngineTests {
     #expect(abs(exportedDuration - 5.0) < 0.25)
   }
 
+  @Test(
+    "Animated transitions preserve exact instruction contiguity across non-integer VFR and NTSC timescales",
+    arguments: [TransitionStyle.crossDissolve, .dipToBlack, .slide]
+  )
+  func mergeAnimatedTransitionsNonDivisibleTimescales(style: TransitionStyle) async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    // fps = 29 and 17 produce 600-timescale / prime-timescale durations not divisible by 3 or 6
+    // (such as 1201/600 VFR ticks), which previously overflowed CMTime LCM arithmetic in dipToBlack.
+    let vfrFirst = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "vfr_first.mov",
+      duration: 1.82,
+      fps: 17,
+      color: .red,
+      includeAudio: true
+    )
+    let vfrShortSecond = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "vfr_short_second.mov",
+      duration: 0.412,
+      fps: 17,
+      color: .green,
+      includeAudio: true
+    )
+    let vfrThird = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "vfr_third.mov",
+      duration: 1.765,
+      fps: 17,
+      color: .blue,
+      includeAudio: true
+    )
+
+    let firstDuration = try await AVURLAsset(url: vfrFirst).load(.duration).seconds
+    let secondDuration = try await AVURLAsset(url: vfrShortSecond).load(.duration).seconds
+    let thirdDuration = try await AVURLAsset(url: vfrThird).load(.duration).seconds
+
+    let clips = [
+      makeClipItem(from: vfrFirst, duration: firstDuration),
+      makeClipItem(from: vfrShortSecond, duration: secondDuration),
+      makeClipItem(from: vfrThird, duration: thirdDuration),
+    ]
+    let config = MergeConfiguration(transitionStyle: style)
+    let outputURL = dir.appendingPathComponent("merged_vfr_\(style.rawValue).mov")
+
+    let reportedDuration = try await VideoMergeEngine().mergeToFile(
+      clips: clips,
+      configuration: config,
+      outputURL: outputURL
+    )
+    let expected = config.estimatedOutputDuration(
+      for: [firstDuration, secondDuration, thirdDuration]
+    )
+    #expect(abs(reportedDuration - expected) < 0.25)
+
+    let exportedDuration = try await AVURLAsset(url: outputURL).load(.duration).seconds
+    #expect(abs(exportedDuration - expected) < 0.25)
+  }
+
   @Test("Mixed portrait and landscape clips adopt the first clip's oriented canvas size")
   func mergeMixedOrientationsFollowsClipOrder() async throws {
     let dir = try makeTempDirectory()
