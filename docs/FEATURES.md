@@ -84,8 +84,9 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
 ### 4. Automatic Date and Location Preservation (Always On)
 
 - Always copies Clip 1's `creationDate` and `location` onto the saved `PHAssetCreationRequest`
-  (resolving `PHAsset` metadata after save-time Photo Library authorization if access was still
-  `.notDetermined` when clips loaded); noted in the host app's **Settings** section footer rather
+  (resolving `PHAsset` metadata via per-clip timestamp windows plus a duration-scoped filename/size
+  fallback so Photos-adjusted dates, mixed timestamp/untimestamped batches, and save-time permission
+  grants all preserve library metadata); noted in the host app's **Settings** section footer rather
   than toggled.
 - **Rationale:** Merging clips days later would otherwise stamp "today" and drop GPS, breaking
   Photos chronology; iOS Photos already supports stripping/editing metadata if needed.
