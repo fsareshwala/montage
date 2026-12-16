@@ -85,6 +85,48 @@ struct ShareExtensionViewModelTests {
     #expect(viewModel.loadingProgressSubtitle == "Preparing video…")
   }
 
+  @Test("loadSharedClips runs at most once across view reappearances, preserving user edits and telemetry")
+  func loadSharedClipsIgnoresDuplicateAppearances() async {
+    let (settings, cleanup) = makeIsolatedSettings()
+    defer {
+      cleanup()
+    }
+
+    let clip1 = makeClip(name: "clip1", duration: 6.0)
+    let clip2 = makeClip(name: "clip2", duration: 8.0)
+    let addedClip = makeClip(name: "clip3", duration: 5.0)
+    let mockEngine = MockVideoMergeEngine(initialClips: [clip1, clip2], addedClips: [addedClip])
+    let analyticsRecorder = LockedRecorder<AnalyticsEvent>()
+    let analytics = ClosureAnalyticsLogger { event in
+      analyticsRecorder.record(event)
+    }
+
+    let viewModel = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: mockEngine,
+      analytics: analytics,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+
+    await viewModel.loadSharedClips()
+    viewModel.removeClip(withID: clip1.id)
+    await viewModel.addClips(from: [NSItemProvider()], assetIdentifiers: ["ASSET-3"])?.value
+    viewModel.reorderClips(orderedIDs: [addedClip.id, clip2.id])
+
+    let eventsBeforeReappear = analyticsRecorder.snapshot().count
+
+    // Simulate SwiftUI `.task` re-firing after an adaptive full-screen picker presentation dismisses.
+    await viewModel.loadSharedClips()
+
+    #expect(viewModel.isLoadingClips == false)
+    #expect(viewModel.clipState.clips.map(\.id) == [addedClip.id, clip2.id])
+    #expect(viewModel.clipState.allLoadedClips.map(\.id) == [clip1.id, clip2.id, addedClip.id])
+    #expect(analyticsRecorder.snapshot().count == eventsBeforeReappear)
+  }
+
   @Test("loadSharedClips surfaces errors and exits cleanly on cancellation")
   func loadSharedClipsErrorAndCancellation() async {
     let (settings, cleanup) = makeIsolatedSettings()
