@@ -69,6 +69,7 @@ final class ShareExtensionViewModel: ObservableObject {
   private var loggedWarningKinds: Set<ShareSheetWarningBanner.Kind> = []
   private var everHadOrientationWarning = false
   private var everHadHeavyTrimWarning = false
+  private var hasStartedInitialLoad = false
   private var hasFinalizedSession = false
 
   init(
@@ -185,6 +186,11 @@ final class ShareExtensionViewModel: ObservableObject {
   // MARK: - Lifecycle Actions
 
   func loadSharedClips() async {
+    guard !hasStartedInitialLoad, !hasFinalizedSession else {
+      return
+    }
+
+    hasStartedInitialLoad = true
     let loadStartTime = ProcessInfo.processInfo.systemUptime
     settings.reload()
     if !hasUserOverriddenAutoTrim {
