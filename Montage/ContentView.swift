@@ -429,6 +429,7 @@ struct ContentView: View {
           VStack(alignment: .leading, spacing: 2) {
             Text(HostAppContent.sourceCodeTitle)
               .font(.body)
+              .foregroundStyle(Color.primary)
             Text(HostAppContent.sourceCodeSubtitle)
               .font(.subheadline)
               .foregroundStyle(Color.secondary)
@@ -666,7 +667,7 @@ private struct SettingActionLabel: View {
   var body: some View {
     Label {
       Text(title)
-        .foregroundStyle(.primary)
+        .foregroundStyle(Color.primary)
     } icon: {
       SettingIcon(
         systemImage: systemImage,
