@@ -1531,10 +1531,13 @@ struct VideoMergeEngineTests {
     engine.cleanupTemporaryFile(for: outsideClip)
     #expect(FileManager.default.fileExists(atPath: outsideURL.path))
 
-    // Full session cleanup removes remaining files and the MontageInput session directory.
-    engine.cleanupTemporaryFiles(for: [removedClip, remainingClip])
+    // Full session cleanup removes remaining files and the MontageInput session directory
+    // while leaving any files outside MontageInput untouched.
+    engine.cleanupTemporaryFiles(for: [removedClip, remainingClip, outsideClip])
     #expect(!FileManager.default.fileExists(atPath: remainingURL.path))
     #expect(!FileManager.default.fileExists(atPath: sessionDir.path))
+    #expect(FileManager.default.fileExists(atPath: outsideURL.path))
+    #expect(FileManager.default.fileExists(atPath: outsideDir.path))
   }
 
   @Test("cleanupStaleTemporaryFiles removes abandoned items older than cutoff and keeps fresh ones")
