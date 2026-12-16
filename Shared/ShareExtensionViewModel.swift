@@ -57,6 +57,7 @@ final class ShareExtensionViewModel: ObservableObject {
 
   private var activeTask: Task<Void, Never>?
   private var addClipsTask: Task<Void, Never>?
+  private var activeLoadToken = 0
   private var activeMergeToken = 0
   private var activeAddClipsToken = 0
   private var hasUserOverriddenAutoTrim = false
@@ -190,6 +191,9 @@ final class ShareExtensionViewModel: ObservableObject {
       isAutoTrimEnabledForMerge = settings.autoTrimEnabled
     }
 
+    activeLoadToken += 1
+    let token = activeLoadToken
+
     objectWillChange.send()
     isLoadingClips = true
     errorMessage = nil
@@ -200,10 +204,19 @@ final class ShareExtensionViewModel: ObservableObject {
     do {
       let loaded = try await engine.loadClips(from: extensionItems) { [weak self] current, total in
         Task { @MainActor [weak self] in
-          self?.loadedCount = current
-          self?.totalToLoad = total
+          guard let self, !self.hasFinalizedSession, self.activeLoadToken == token else {
+            return
+          }
+
+          self.loadedCount = current
+          self.totalToLoad = total
         }
       }
+      guard !Task.isCancelled, !hasFinalizedSession, activeLoadToken == token else {
+        engine.cleanupTemporaryFiles(for: loaded)
+        return
+      }
+
       clipState.load(loaded)
       initialLoadedClipCount = loaded.count
 
@@ -235,6 +248,10 @@ final class ShareExtensionViewModel: ObservableObject {
     } catch is CancellationError {
       return
     } catch {
+      guard !Task.isCancelled, !hasFinalizedSession, activeLoadToken == token else {
+        return
+      }
+
       errorMessage = error.localizedDescription
       analytics.log(
         .shareLoadFailed(
@@ -244,7 +261,9 @@ final class ShareExtensionViewModel: ObservableObject {
       )
     }
 
-    isLoadingClips = false
+    if activeLoadToken == token, !hasFinalizedSession {
+      isLoadingClips = false
+    }
   }
 
   func presentVideoPicker() {
@@ -322,18 +341,21 @@ final class ShareExtensionViewModel: ObservableObject {
     isAddingClips = true
     errorMessage = nil
 
+    let engine = self.engine
     let task = Task { @MainActor [weak self] in
-      guard let self else {
-        return
-      }
-
       do {
-        let loaded = try await self.engine.loadClips(
+        let loaded = try await engine.loadClips(
           from: clampedProviders,
           assetIdentifiers: clampedIdentifiers,
           onProgress: nil
         )
-        guard !Task.isCancelled, self.activeAddClipsToken == token else {
+        guard
+          let self,
+          !Task.isCancelled,
+          !self.hasFinalizedSession,
+          self.activeAddClipsToken == token
+        else {
+          engine.cleanupTemporaryFiles(for: loaded)
           return
         }
 
@@ -355,13 +377,13 @@ final class ShareExtensionViewModel: ObservableObject {
           self.recordActiveWarningsIfNeeded()
         }
       } catch is CancellationError {
-        if self.activeAddClipsToken == token {
+        if let self, self.activeAddClipsToken == token {
           self.isAddingClips = false
         }
 
         return
       } catch {
-        if self.activeAddClipsToken == token {
+        if let self, !self.hasFinalizedSession, self.activeAddClipsToken == token {
           self.errorMessage = error.localizedDescription
           self.analytics.log(
             .shareLoadFailed(
@@ -372,7 +394,7 @@ final class ShareExtensionViewModel: ObservableObject {
         }
       }
 
-      if self.activeAddClipsToken == token {
+      if let self, self.activeAddClipsToken == token {
         self.isAddingClips = false
       }
     }
@@ -604,6 +626,7 @@ final class ShareExtensionViewModel: ObservableObject {
   }
 
   func cancelActiveTasks() {
+    activeLoadToken += 1
     activeMergeToken += 1
     activeAddClipsToken += 1
     activeTask?.cancel()

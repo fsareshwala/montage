@@ -254,6 +254,8 @@ public actor VideoMergeEngine {
       }
     }
 
+    try Task.checkCancellation()
+
     // Match back to PHAssets when Photo Library access is granted so we can preserve
     // exact dates/locations and offer post-merge cleanup.
     if photoLibrary.authorizationStatus().allowsPhotoAccess {
@@ -265,6 +267,7 @@ public actor VideoMergeEngine {
       )
     }
 
+    try Task.checkCancellation()
     shouldRetainSessionDirectory = !loadedClips.isEmpty
     return loadedClips
   }
