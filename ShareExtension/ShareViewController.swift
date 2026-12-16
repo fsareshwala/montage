@@ -14,6 +14,9 @@ final class ShareViewController: UIViewController {
 
     let rootView = ShareExtensionView(
       extensionItems: inputItems,
+      onModalInPresentationChange: { [weak self] isProtected in
+        self?.isModalInPresentation = isProtected
+      },
       onCancel: { [weak self] in
         self?.dismissExtension(cancelled: true)
       },

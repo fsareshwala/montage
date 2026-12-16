@@ -11,7 +11,7 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
 
 - Loaded via `NSExtensionPrincipalClass` (`ShareViewController`, `AGENTS.md §3`); coordinated by
   `ShareExtensionViewModel` with token-guarded progress callbacks so late export updates cannot
-  overwrite completion/cancellation.
+  overwrite completion/cancellation, and blocks interactive pull-to-dismiss while merging/saving.
 - Accepts 1–30 videos from Photos (cap from `ShareExtension/Info.plist`).
 - Displays an inset-grouped `UICollectionView` under **Video Clips** (no section footer; switches to
   **Selected Clip** with drag handles hidden for 1 clip) with always-visible trailing drag handles
@@ -27,7 +27,9 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
 - **Docked bottom bar:** Non-floating footer strictly below the clip list containing the per-merge
   **Auto-Trim** toggle (`§6`) above **Merge and Save** (2+ clips) or **Trim and Save** (eligible
   single clip, `§6`).
-- Sweeps stale staging/export files on extension load and host launch (`AGENTS.md §3`).
+- Cleans up staged input files on completion, explicit cancel, interactive swipe-down dismissal, and
+  interrupted clip loads, and sweeps stale staging/export files on extension load and host launch
+  (`AGENTS.md §3`).
 - **Rationale:** Replaces multi-step iMovie timelines for short clips. Keeping swipe removal,
   always-visible drag handles, and press-and-hold video previews avoids edit mode or re-selecting in
   Photos when thumbnails look alike, while staying inside the ~120 MB extension limit. Renaming
@@ -41,7 +43,8 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
   `Shared/ClipItem.swift`, `Shared/VideoMergeEngine.swift`, `Shared/MediaCompatibility.swift`,
   `Shared/UICompatibility.swift`, `ios-shared` (`UICompatibility`),
   `MontageTests/CompatibilityLayerTests.swift`, `MontageTests/MergeConfigurationAndClipTests.swift`,
-  `MontageTests/ShareExtensionViewModelTests.swift`, `MontageUITests/PhotosShareSheetUITests.swift`.
+  `MontageTests/ShareExtensionViewModelTests.swift`, `MontageTests/VideoMergeEngineTests.swift`,
+  `MontageUITests/PhotosShareSheetUITests.swift`.
 
 ### 2. Mixed Orientation Normalization, Passthrough Fast Path, & Mismatch Warning
 
