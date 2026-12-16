@@ -1608,7 +1608,7 @@ public actor VideoMergeEngine {
       typeIdentifier = UTType.video.identifier
     }
 
-    let copiedURL = try await copyFileRepresentation(
+    let (copiedURL, originalFilename) = try await copyFileRepresentation(
       from: provider,
       typeIdentifier: typeIdentifier,
       index: index,
@@ -1636,6 +1636,13 @@ public actor VideoMergeEngine {
     let location = await locationTask
     let thumbnail = await thumbnailTask
 
+    let resolvedFilename: String
+    if let suggestedName = provider.suggestedName, !suggestedName.isEmpty {
+      resolvedFilename = suggestedName
+    } else {
+      resolvedFilename = originalFilename
+    }
+
     return ClipItem(
       fileURL: copiedURL,
       assetLocalIdentifier: assetLocalIdentifier,
@@ -1645,7 +1652,7 @@ public actor VideoMergeEngine {
       preferredTransform: preferredTransform,
       creationDate: creationDate,
       location: location,
-      filename: provider.suggestedName ?? copiedURL.lastPathComponent
+      filename: resolvedFilename
     )
   }
 
@@ -1654,7 +1661,7 @@ public actor VideoMergeEngine {
     typeIdentifier: String,
     index: Int,
     destinationDirectory: URL
-  ) async throws -> URL {
+  ) async throws -> (copiedURL: URL, originalFilename: String) {
     try await withCheckedThrowingContinuation { continuation in
       provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { sourceURL, error in
         if let error {
@@ -1667,6 +1674,7 @@ public actor VideoMergeEngine {
           return
         }
 
+        let originalFilename = sourceURL.lastPathComponent
         let fileExtension: String
         if sourceURL.pathExtension.isEmpty {
           fileExtension = "mov"
@@ -1685,7 +1693,9 @@ public actor VideoMergeEngine {
           }
 
           try FileManager.default.copyItem(at: sourceURL, to: destinationURL)
-          continuation.resume(returning: destinationURL)
+          continuation.resume(
+            returning: (copiedURL: destinationURL, originalFilename: originalFilename)
+          )
         } catch {
           continuation.resume(throwing: error)
         }

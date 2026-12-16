@@ -872,6 +872,10 @@ struct VideoMergeEngineTests {
     #expect(loaded.count == 2)
     #expect(abs(loaded[0].duration - 1.0) < 0.25)
     #expect(abs(loaded[1].duration - 1.5) < 0.25)
+    #expect(loaded[0].fileURL.lastPathComponent == "00_a.mov")
+    #expect(loaded[1].fileURL.lastPathComponent == "01_b.mov")
+    #expect(loaded[0].filename == "a.mov")
+    #expect(loaded[1].filename == "b.mov")
   }
 
   @Test("loadClips(from providers:) imports picker videos, ignores non-videos, and carries asset IDs")
