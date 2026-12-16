@@ -402,6 +402,24 @@ struct AnalyticsTests {
         arguments: ["Montage", "-FIRAnalyticsDebugEnabled"]
       ) == true
     )
+    #expect(
+      FirebaseConfigurationValidator.shouldEnableCollection(
+        isDebugBuild: true,
+        arguments: ["Montage"]
+      ) == false
+    )
+    #expect(
+      FirebaseConfigurationValidator.shouldEnableCollection(
+        isDebugBuild: true,
+        arguments: ["Montage", "-FIRDebugEnabled"]
+      ) == true
+    )
+    #expect(
+      FirebaseConfigurationValidator.shouldEnableCollection(
+        isDebugBuild: false,
+        arguments: ["Montage"]
+      ) == true
+    )
   }
 
   @Test("AppGroupAnalyticsQueue spools atomically, preserves chronological order, prunes overflow, and ignores corrupt files")

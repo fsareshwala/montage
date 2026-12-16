@@ -243,6 +243,23 @@ public nonisolated enum FirebaseConfigurationValidator {
       return false
     }
   }
+
+  /// Determines whether Firebase Analytics collection should be enabled for the current build
+  /// configuration and launch arguments.
+  ///
+  /// `Analytics.setAnalyticsCollectionEnabled(_:)` persists its flag across launches in
+  /// `UserDefaults`, so `Release` builds must explicitly pass `true` to re-enable collection on
+  /// devices that previously ran a `DEBUG` build without DebugView launch arguments.
+  public static func shouldEnableCollection(
+    isDebugBuild: Bool,
+    arguments: [String]
+  ) -> Bool {
+    if isDebugBuild {
+      return shouldEnableCollectionInDebug(arguments: arguments)
+    } else {
+      return true
+    }
+  }
 }
 
 // MARK: - Analytics Parameter & User Property Models
