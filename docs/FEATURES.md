@@ -163,14 +163,17 @@ agents must keep this file synchronized with code changes.
   `.notDetermined` or `.authorized` and only surfaces neutral informational copy (with **Open
   Settings** for `.limited` / `.denied`) when access is limited, denied, or restricted. Directly
   underneath `Settings`, the host app `Form` displays inline `About` (`Privacy Policy`,
-  `Share Montage`, `Report a Bug`, and `Source Code`) and `Other Apps from the Developer`
-  (`Forecash` and `Clean Dial`) sections. `HostAppPresentationTests` verifies that
+  `Share Montage`, `Report a Bug`, and `Source Code`, all styled with `Color.primary` titles and
+  accent-tinted icons to match `NavigationLink` and native iOS Settings rows) and `Other Apps from
+  the Developer` (`Forecash` and `Clean Dial`) sections. `HostAppPresentationTests` verifies that
   `PrivacyPolicyView.policyText` stays verbatim in sync with `PRIVACY.md`.
 - **Provenance & Rationale:** Satisfies App Store Review Guideline 5.1.1(iv) by deferring the system
   Photo Library permission prompt to the moment of saving in the Share Extension and never
   pressuring users who choose Limited Access to upgrade. Inline About and Other Apps sections mirror
   the developer's other open-source iOS apps for transparency, easy issue reporting, and cross-app
-  discovery without requiring a separate modal sheet.
+  discovery without requiring a separate modal sheet. Using explicit `Color.primary` (instead of
+  hierarchical `.primary`, which inherits `Button`/`ShareLink` tint inside a `Form`) keeps all About
+  row titles visually consistent with `Privacy Policy` and Apple HIG navigation-row conventions.
 - **Key Files:** `Montage/ContentView.swift`, `Montage/PrivacyPolicyView.swift`, `PRIVACY.md`,
   `Shared/UICompatibility.swift`, `MontageTests/HostAppPresentationTests.swift`,
   `ios-shared` (`OtherApps` and `UICompatibility` Swift Package libraries).
