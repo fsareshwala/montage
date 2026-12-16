@@ -179,8 +179,9 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
   starts/completions/failures (preset tier `passthrough` / `highest_quality` / `1080p`, passthrough
   eligibility, fallback, latency, trimmed duration, date/location preservation booleans without
   timestamps/coordinates), source cleanup outcomes, and sanitized error categories.
-- Declares unlinked product interaction, coarse location, and app-instance device ID analytics in
-  `Shared/PrivacyInfo.xcprivacy`, `PRIVACY.md`, `PrivacyPolicyView`, and `README.md`.
+- Declares unlinked product interaction, coarse location, and app-instance device ID analytics
+  (plus `UserDefaults`, `FileTimestamp`, and `SystemBootTime` Required Reason APIs) in
+  `Shared/PrivacyInfo.xcprivacy`, alongside `PRIVACY.md`, `PrivacyPolicyView`, and `README.md`.
 - **Rationale:** App Store Connect misses Share Extension funnels and passthrough vs. re-encode
   rates. Keeping Firebase out of `ShareExtension.appex` preserves one unified `app_instance_id`,
   adds zero extension memory overhead (`AGENTS.md §3`), and prevents losing events logged right
