@@ -11,10 +11,16 @@ import Foundation
 nonisolated struct FirebaseAnalyticsLogger: AnalyticsLogging {
   static let shared = FirebaseAnalyticsLogger()
 
+  private static let configurationLock = NSLock()
   private static let registrationLock = NSLock()
   nonisolated(unsafe) private static var didRegisterBackgroundTask = false
 
   static var isConfigured: Bool {
+    configurationLock.lock()
+    defer {
+      configurationLock.unlock()
+    }
+
     return FirebaseApp.app() != nil
   }
 
@@ -24,6 +30,11 @@ nonisolated struct FirebaseAnalyticsLogger: AnalyticsLogging {
   static func configureIfPossible(in bundle: Bundle = .main) -> Bool {
     guard !AppSettings.isRunningInPreviews else {
       return false
+    }
+
+    configurationLock.lock()
+    defer {
+      configurationLock.unlock()
     }
 
     if FirebaseApp.app() != nil {
@@ -69,12 +80,25 @@ nonisolated struct FirebaseAnalyticsLogger: AnalyticsLogging {
       forTaskWithIdentifier: AnalyticsBackgroundFlushScheduler.taskIdentifier,
       using: nil
     ) { task in
+      let taskBox = UncheckedSendableBox(task)
+      let taskState = BackgroundFlushTaskState { success in
+        taskBox.value.setTaskCompleted(success: success)
+      }
       AnalyticsBackgroundFlushScheduler.scheduleFlushIfSupported()
-      task.expirationHandler = {}
+      task.expirationHandler = {
+        taskState.markExpiredAndCompleteIfNeeded()
+      }
 
-      _ = Self.configureIfPossible()
-      _ = Self.shared.flushQueuedEvents()
-      task.setTaskCompleted(success: true)
+      if taskState.shouldContinueDraining {
+        _ = Self.configureIfPossible()
+        _ = Self.shared.flushQueuedEvents(
+          while: {
+            return taskState.shouldContinueDraining
+          }
+        )
+      }
+
+      taskState.markFinishedIfNeeded()
     }
   }
 
@@ -97,12 +121,17 @@ nonisolated struct FirebaseAnalyticsLogger: AnalyticsLogging {
   /// Drains spooled Share Extension events and user properties from the shared App Group queue
   /// into Firebase Analytics once Firebase is configured.
   @discardableResult
-  func flushQueuedEvents(from queue: AppGroupAnalyticsQueue = .shared) -> Int {
+  func flushQueuedEvents(
+    from queue: AppGroupAnalyticsQueue = .shared,
+    while shouldContinue: () -> Bool = {
+      return true
+    }
+  ) -> Int {
     guard !AppSettings.isRunningInPreviews, Self.isConfigured else {
       return 0
     }
 
-    return queue.drain { record in
+    return queue.drain(while: shouldContinue) { record in
       switch record.kind {
       case .event:
         let parameters = AnalyticsEvent.makeFirebaseParameters(from: record.parameters ?? [:])
@@ -111,6 +140,73 @@ nonisolated struct FirebaseAnalyticsLogger: AnalyticsLogging {
       case .userProperty:
         Analytics.setUserProperty(record.userPropertyValue, forName: record.name)
       }
+    }
+  }
+}
+
+/// Thread-safe completion and expiration coordinator ensuring `BGTask.setTaskCompleted(success:)`
+/// is invoked at most once and halts in-flight queue draining immediately on task expiration.
+nonisolated final class BackgroundFlushTaskState: @unchecked Sendable {
+  private let lock = NSLock()
+  private var expired = false
+  private var completed = false
+  private let onComplete: @Sendable (Bool) -> Void
+
+  init(onComplete: @escaping @Sendable (Bool) -> Void) {
+    self.onComplete = onComplete
+  }
+
+  var shouldContinueDraining: Bool {
+    lock.lock()
+    let isExpired = expired
+    lock.unlock()
+
+    if isExpired {
+      return false
+    } else {
+      return true
+    }
+  }
+
+  func markExpiredAndCompleteIfNeeded() {
+    let shouldInvokeComplete: Bool
+    lock.lock()
+    expired = true
+    if completed {
+      shouldInvokeComplete = false
+    } else {
+      completed = true
+      shouldInvokeComplete = true
+    }
+
+    lock.unlock()
+
+    if shouldInvokeComplete {
+      onComplete(false)
+    }
+  }
+
+  func markFinishedIfNeeded() {
+    let shouldInvokeComplete: Bool
+    let succeeded: Bool
+    lock.lock()
+    if completed {
+      shouldInvokeComplete = false
+      succeeded = false
+    } else {
+      completed = true
+      shouldInvokeComplete = true
+      if expired {
+        succeeded = false
+      } else {
+        succeeded = true
+      }
+    }
+
+    lock.unlock()
+
+    if shouldInvokeComplete {
+      onComplete(succeeded)
     }
   }
 }
