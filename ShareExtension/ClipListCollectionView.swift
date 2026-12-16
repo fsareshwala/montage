@@ -8,7 +8,6 @@ import UIKit
 struct ClipListCollectionView: UIViewControllerRepresentable {
   let clipState: ShareClipListState
   let configuration: MergeConfiguration
-  let autoTrimOverrideInterval: TrimInterval?
   let errorMessage: String?
   let isInteractionDisabled: Bool
   let isAddingClips: Bool
@@ -17,7 +16,6 @@ struct ClipListCollectionView: UIViewControllerRepresentable {
   let onReorder: ([UUID]) -> Void
   let onRemove: (UUID) -> Void
   let onAddClips: () -> Void
-  let onToggleAutoTrimForMerge: () -> Void
 
   func makeUIViewController(context: Context) -> ClipListCollectionViewController {
     let controller = ClipListCollectionViewController()
@@ -46,7 +44,6 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
   private var onReorder: (([UUID]) -> Void)?
   private var onRemove: ((UUID) -> Void)?
   private var onAddClips: (() -> Void)?
-  private var onToggleAutoTrimForMerge: (() -> Void)?
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -69,7 +66,6 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     ])
 
     setContentScrollView(collectionView, for: .top)
-    setContentScrollView(collectionView, for: .bottom)
 
     configureDataSource()
     applySnapshot(animatingDifferences: false)
@@ -82,7 +78,6 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     self.snapshotState = ClipListSnapshotState(
       clipState: props.clipState,
       configuration: props.configuration,
-      autoTrimOverrideInterval: props.autoTrimOverrideInterval,
       errorMessage: props.errorMessage,
       isInteractionDisabled: props.isInteractionDisabled,
       isAddingClips: props.isAddingClips,
@@ -91,7 +86,6 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     self.onReorder = props.onReorder
     self.onRemove = props.onRemove
     self.onAddClips = props.onAddClips
-    self.onToggleAutoTrimForMerge = props.onToggleAutoTrimForMerge
 
     guard isViewLoaded else {
       return
@@ -183,7 +177,6 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     snapshotState = ClipListSnapshotState(
       clipState: clipState,
       configuration: configuration,
-      autoTrimOverrideInterval: snapshotState.autoTrimOverrideInterval,
       errorMessage: clipState.noticeMessage(for: configuration),
       isInteractionDisabled: snapshotState.isInteractionDisabled,
       isAddingClips: snapshotState.isAddingClips,
@@ -243,36 +236,20 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       }
 
       let actions: [BannerAction]
-      if warning.kind == .heavyTrim {
+      if warning.kind == .heavyTrim && self.snapshotState.canAddMoreClips {
         let controlsEnabled = !self.snapshotState.isInteractionDisabled
           && !self.snapshotState.isAddingClips
-        var heavyTrimActions: [BannerAction] = []
-        if self.snapshotState.canAddMoreClips {
-          heavyTrimActions.append(
-            BannerAction(
-              title: "Add Video",
-              systemImage: "plus",
-              isProminent: true,
-              showsActivityIndicator: self.snapshotState.isAddingClips,
-              isEnabled: controlsEnabled
-            ) { [weak self] in
-              self?.onAddClips?()
-            }
-          )
-        }
-
-        heavyTrimActions.append(
+        actions = [
           BannerAction(
-            title: "Skip Auto-Trim",
-            systemImage: "scissors",
-            isProminent: false,
-            showsActivityIndicator: false,
+            title: "Add Video",
+            systemImage: "plus",
+            isProminent: true,
+            showsActivityIndicator: self.snapshotState.isAddingClips,
             isEnabled: controlsEnabled
           ) { [weak self] in
-            self?.onToggleAutoTrimForMerge?()
-          }
-        )
-        actions = heavyTrimActions
+            self?.onAddClips?()
+          },
+        ]
       } else {
         actions = []
       }
@@ -285,39 +262,6 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
         actions: actions
       )
       self.configureBannerCell(cell, content: content, tinted: true)
-    }
-
-    let autoTrimOverrideRegistration = UICollectionView.CellRegistration<
-      UICollectionViewListCell, Void
-    > {
-      [weak self] cell, _, _ in
-      guard let self, let interval = self.snapshotState.autoTrimOverrideInterval else {
-        return
-      }
-
-      let controlsEnabled = !self.snapshotState.isInteractionDisabled
-        && !self.snapshotState.isAddingClips
-      let actions = [
-        BannerAction(
-          title: "Enable Auto-Trim",
-          systemImage: "scissors",
-          isProminent: true,
-          showsActivityIndicator: false,
-          isEnabled: controlsEnabled
-        ) { [weak self] in
-          self?.onToggleAutoTrimForMerge?()
-        },
-      ]
-
-      let content = BannerContentConfiguration(
-        symbolName: "scissors",
-        iconColor: .secondaryLabel,
-        title: "Auto-Trim Off for This Merge",
-        message:
-          "Your \(interval.displayName) Auto-Trim setting is still enabled in the Montage app.",
-        actions: actions
-      )
-      self.configureBannerCell(cell, content: content, tinted: false)
     }
 
     let clipRegistration = UICollectionView.CellRegistration<UICollectionViewListCell, UUID> {
@@ -384,12 +328,6 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
           for: indexPath,
           item: kind
         )
-      case .autoTrimOverride:
-        return collectionView.dequeueConfiguredReusableCell(
-          using: autoTrimOverrideRegistration,
-          for: indexPath,
-          item: ()
-        )
       case .clip(let clipID):
         return collectionView.dequeueConfiguredReusableCell(
           using: clipRegistration,
@@ -453,7 +391,6 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       self.snapshotState = ClipListSnapshotState(
         clipState: self.clipState,
         configuration: self.configuration,
-        autoTrimOverrideInterval: self.snapshotState.autoTrimOverrideInterval,
         errorMessage: self.clipState.noticeMessage(for: self.configuration),
         isInteractionDisabled: self.snapshotState.isInteractionDisabled,
         isAddingClips: self.snapshotState.isAddingClips,
@@ -489,11 +426,8 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       snapshot.appendItems([.error], toSection: .error)
     }
 
-    var warningRows: [ClipListRowID] = snapshotState.warningBanners.map {
+    let warningRows: [ClipListRowID] = snapshotState.warningBanners.map {
       ClipListRowID.warning($0.kind)
-    }
-    if snapshotState.autoTrimOverrideInterval != nil {
-      warningRows.append(.autoTrimOverride)
     }
 
     if !warningRows.isEmpty {

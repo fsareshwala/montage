@@ -40,7 +40,6 @@ enum ClipListSectionID: Hashable, Sendable {
 enum ClipListRowID: Hashable, Sendable {
   case error
   case warning(ShareSheetWarningBanner.Kind)
-  case autoTrimOverride
   case clip(UUID)
 }
 
@@ -57,17 +56,10 @@ struct WarningBannerDisplayState: Equatable {
   let canAddMoreClips: Bool
 }
 
-struct AutoTrimOverrideDisplayState: Equatable {
-  let interval: TrimInterval
-  let isInteractionDisabled: Bool
-  let isAddingClips: Bool
-}
-
 struct ClipListSnapshotState: Equatable {
   var clips: [ClipItem] = []
   var errorMessage: String?
   var warningBanners: [ShareSheetWarningBanner] = []
-  var autoTrimOverrideInterval: TrimInterval?
   var orientationAudit: ClipOrientationAudit?
   var trimImpacts: [ClipTrimImpact] = []
   var sectionHeaderTitle = "Video Clips"
@@ -80,7 +72,6 @@ struct ClipListSnapshotState: Equatable {
   init(
     clipState: ShareClipListState,
     configuration: MergeConfiguration,
-    autoTrimOverrideInterval: TrimInterval?,
     errorMessage: String?,
     isInteractionDisabled: Bool,
     isAddingClips: Bool,
@@ -89,7 +80,6 @@ struct ClipListSnapshotState: Equatable {
     self.clips = clipState.clips
     self.errorMessage = errorMessage
     self.warningBanners = clipState.warningBanners(for: configuration)
-    self.autoTrimOverrideInterval = autoTrimOverrideInterval
     self.orientationAudit = clipState.orientationAudit
     self.trimImpacts = clipState.trimImpacts(for: configuration)
     self.sectionHeaderTitle = clipState.sectionHeaderTitle
@@ -105,10 +95,6 @@ struct ClipListSnapshotState: Equatable {
     }
 
     rows.append(contentsOf: warningBanners.map { ClipListRowID.warning($0.kind) })
-    if autoTrimOverrideInterval != nil {
-      rows.append(.autoTrimOverride)
-    }
-
     rows.append(contentsOf: clips.map { ClipListRowID.clip($0.id) })
     return rows
   }
@@ -139,8 +125,6 @@ struct ClipListSnapshotState: Equatable {
       return previousState.errorMessage != errorMessage
     case .warning(let kind):
       return previousState.warningDisplayState(for: kind) != warningDisplayState(for: kind)
-    case .autoTrimOverride:
-      return previousState.autoTrimOverrideDisplayState() != autoTrimOverrideDisplayState()
     case .clip(let clipID):
       return previousState.clipDisplayState(for: clipID) != clipDisplayState(for: clipID)
     }
@@ -181,18 +165,6 @@ struct ClipListSnapshotState: Equatable {
       isInteractionDisabled: isInteractionDisabled,
       isAddingClips: isAddingClips,
       canAddMoreClips: canAddMoreClips
-    )
-  }
-
-  func autoTrimOverrideDisplayState() -> AutoTrimOverrideDisplayState? {
-    guard let interval = autoTrimOverrideInterval else {
-      return nil
-    }
-
-    return AutoTrimOverrideDisplayState(
-      interval: interval,
-      isInteractionDisabled: isInteractionDisabled,
-      isAddingClips: isAddingClips
     )
   }
 }

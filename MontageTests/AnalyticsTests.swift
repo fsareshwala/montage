@@ -215,7 +215,7 @@ struct AnalyticsTests {
         resolvedHeavyTrim: true
       ),
       .shareAutoTrimToggled(
-        isSkippedForMerge: true,
+        isEnabledForMerge: false,
         clipCount: 3,
         autoTrimInterval: .fifteenSeconds
       ),
@@ -627,6 +627,11 @@ struct AnalyticsTests {
     let addedParams = events[6].typedParameters
     #expect(addedParams["added_clip_count"] == .int(1))
     #expect(addedParams["resolved_heavy_trim"] == .bool(true))
+
+    let disabledTrimParams = events[8].typedParameters
+    #expect(disabledTrimParams["action"] == .string("disabled_for_merge"))
+    let enabledTrimParams = events[9].typedParameters
+    #expect(enabledTrimParams["action"] == .string("enabled_for_merge"))
 
     let completedParams = events[12].typedParameters
     #expect(completedParams["export_preset"] == .string("highest_quality"))

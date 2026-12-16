@@ -36,9 +36,10 @@ Sheet—without opening a timeline editor like iMovie.
   - **Share Extension (`com.sareshwala.faraaz.montage.share`):** Loaded directly via
     `NSExtensionPrincipalClass` (`ShareViewController`, no storyboard) and driven by
     `ShareExtensionViewModel`. Focused on reordering clips, swiping left to remove clips, handling
-    contextual warning actions (such as adding extra video clips or skipping Auto-Trim for that
-    merge only), and tapping **Merge and Save** / **Trim and Save**. Never add persistent global
-    settings toggles, gear icons, or configuration menus to the Share Sheet.
+    contextual warning actions (such as adding extra video clips), toggling per-merge Auto-Trim
+    (initialized from the host-app setting without mutating it) in the docked bottom section, and
+    tapping **Merge and Save** / **Trim and Save**. Never add persistent global settings toggles,
+    gear icons, or configuration menus to the Share Sheet.
   - **Host App (`com.sareshwala.faraaz.montage`):** All persistent user preferences live exclusively
     in the main app's `.insetGrouped` settings screen.
 - **Share Extension Memory Safety & Export Performance:** iOS enforces a strict ~120 MB memory

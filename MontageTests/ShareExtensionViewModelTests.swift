@@ -213,7 +213,7 @@ struct ShareExtensionViewModelTests {
     viewModel.presentVideoPicker()
     #expect(viewModel.isShowingVideoPicker == false)
     viewModel.toggleAutoTrimForMerge()
-    #expect(viewModel.isAutoTrimDisabledForMerge == false)
+    #expect(viewModel.isAutoTrimEnabledForMerge == true)
     #expect(viewModel.startMerge() == nil)
     viewModel.isAddingClips = false
 
@@ -225,7 +225,7 @@ struct ShareExtensionViewModelTests {
     viewModel.presentVideoPicker()
     #expect(viewModel.isShowingVideoPicker == false)
     viewModel.toggleAutoTrimForMerge()
-    #expect(viewModel.isAutoTrimDisabledForMerge == false)
+    #expect(viewModel.isAutoTrimEnabledForMerge == true)
     #expect(viewModel.startMerge() == nil)
 
     // Once completed, isMerging is false but interaction remains disabled.
@@ -236,17 +236,18 @@ struct ShareExtensionViewModelTests {
     viewModel.presentVideoPicker()
     #expect(viewModel.isShowingVideoPicker == false)
     viewModel.toggleAutoTrimForMerge()
-    #expect(viewModel.isAutoTrimDisabledForMerge == false)
+    #expect(viewModel.isAutoTrimEnabledForMerge == true)
     #expect(viewModel.startMerge() == nil)
   }
 
-  @Test("toggleAutoTrimForMerge overrides effective configuration without mutating AppSettings")
+  @Test("Per-merge Auto-Trim toggle defaults from AppSettings and overrides in both directions without mutating AppSettings")
   func perMergeAutoTrimOverrideDoesNotMutateSettings() async {
-    let (settings, cleanup) = makeIsolatedSettings(
+    // 1. Default ON from host settings: user can toggle OFF and back ON without changing AppSettings.
+    let (enabledSettings, cleanupEnabled) = makeIsolatedSettings(
       autoTrimEnabled: true,
       autoTrimInterval: .fifteenSeconds
     )
-    defer { cleanup() }
+    defer { cleanupEnabled() }
 
     let mockEngine = MockVideoMergeEngine(initialClips: [
       makeClip(name: "c1", duration: 10.0),
@@ -254,7 +255,7 @@ struct ShareExtensionViewModelTests {
     ])
     let viewModel = ShareExtensionViewModel(
       extensionItems: [],
-      settings: settings,
+      settings: enabledSettings,
       engine: mockEngine,
       completionDismissDelayMilliseconds: 0,
       onCancel: {},
@@ -262,21 +263,62 @@ struct ShareExtensionViewModelTests {
     )
 
     await viewModel.loadSharedClips()
+    #expect(viewModel.isAutoTrimEnabledForMerge == true)
+    #expect(viewModel.autoTrimInterval == .fifteenSeconds)
     #expect(viewModel.configuration.autoTrimEnabled == true)
-    #expect(viewModel.autoTrimOverrideInterval == nil)
     #expect(viewModel.estimatedOutputDuration == 15.0)
 
-    viewModel.toggleAutoTrimForMerge()
+    // Setting the same value is a no-op.
+    let triggerBeforeNoOp = viewModel.selectionFeedbackTrigger
+    viewModel.setAutoTrimForMerge(true)
+    #expect(viewModel.selectionFeedbackTrigger == triggerBeforeNoOp)
+
+    viewModel.setAutoTrimForMerge(false)
+    #expect(viewModel.isAutoTrimEnabledForMerge == false)
     #expect(viewModel.configuration.autoTrimEnabled == false)
-    #expect(viewModel.autoTrimOverrideInterval == .fifteenSeconds)
     #expect(viewModel.estimatedOutputDuration == 20.0)
-    #expect(settings.autoTrimEnabled == true)
+    #expect(enabledSettings.autoTrimEnabled == true)
 
-    viewModel.toggleAutoTrimForMerge()
+    viewModel.setAutoTrimForMerge(true)
+    #expect(viewModel.isAutoTrimEnabledForMerge == true)
     #expect(viewModel.configuration.autoTrimEnabled == true)
-    #expect(viewModel.autoTrimOverrideInterval == nil)
     #expect(viewModel.estimatedOutputDuration == 15.0)
-    #expect(settings.autoTrimEnabled == true)
+    #expect(enabledSettings.autoTrimEnabled == true)
+
+    // 2. Default OFF from host settings: user can still opt in for this merge only.
+    let (disabledSettings, cleanupDisabled) = makeIsolatedSettings(
+      autoTrimEnabled: false,
+      autoTrimInterval: .fifteenSeconds
+    )
+    defer { cleanupDisabled() }
+
+    let optInEngine = MockVideoMergeEngine(initialClips: [
+      makeClip(name: "d1", duration: 10.0),
+      makeClip(name: "d2", duration: 10.0),
+    ])
+    let optInViewModel = ShareExtensionViewModel(
+      extensionItems: [],
+      settings: disabledSettings,
+      engine: optInEngine,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+
+    await optInViewModel.loadSharedClips()
+    #expect(optInViewModel.isAutoTrimEnabledForMerge == false)
+    #expect(optInViewModel.configuration.autoTrimEnabled == false)
+    #expect(optInViewModel.estimatedOutputDuration == 20.0)
+
+    optInViewModel.setAutoTrimForMerge(true)
+    #expect(optInViewModel.isAutoTrimEnabledForMerge == true)
+    #expect(optInViewModel.configuration.autoTrimEnabled == true)
+    #expect(optInViewModel.estimatedOutputDuration == 15.0)
+    #expect(disabledSettings.autoTrimEnabled == false)
+
+    await optInViewModel.startMerge()?.value
+    #expect(await optInEngine.lastMergeConfiguration?.autoTrimEnabled == true)
+    #expect(disabledSettings.autoTrimEnabled == false)
   }
 
   @Test("addClips clamps incoming providers, ignores empty/full states, and handles errors")
@@ -549,7 +591,6 @@ struct ClipListSnapshotStateTests {
     let initialState = ClipListSnapshotState(
       clipState: clipState,
       configuration: config,
-      autoTrimOverrideInterval: nil,
       errorMessage: "Initial error",
       isInteractionDisabled: false,
       isAddingClips: false,
@@ -573,7 +614,6 @@ struct ClipListSnapshotStateTests {
     let updatedErrorState = ClipListSnapshotState(
       clipState: clipState,
       configuration: config,
-      autoTrimOverrideInterval: nil,
       errorMessage: "Updated error",
       isInteractionDisabled: false,
       isAddingClips: false,
@@ -591,7 +631,6 @@ struct ClipListSnapshotStateTests {
     let afterTrailingRemoval = ClipListSnapshotState(
       clipState: clipState,
       configuration: config,
-      autoTrimOverrideInterval: nil,
       errorMessage: "Updated error",
       isInteractionDisabled: false,
       isAddingClips: false,
@@ -621,7 +660,6 @@ struct ClipListSnapshotStateTests {
     let beforeReorder = ClipListSnapshotState(
       clipState: clipState,
       configuration: autoTrimConfig,
-      autoTrimOverrideInterval: nil,
       errorMessage: nil,
       isInteractionDisabled: false,
       isAddingClips: false,
@@ -632,7 +670,6 @@ struct ClipListSnapshotStateTests {
     let whileAdding = ClipListSnapshotState(
       clipState: clipState,
       configuration: autoTrimConfig,
-      autoTrimOverrideInterval: nil,
       errorMessage: nil,
       isInteractionDisabled: false,
       isAddingClips: true,
@@ -653,7 +690,6 @@ struct ClipListSnapshotStateTests {
     let afterReorder = ClipListSnapshotState(
       clipState: clipState,
       configuration: autoTrimConfig,
-      autoTrimOverrideInterval: nil,
       errorMessage: nil,
       isInteractionDisabled: false,
       isAddingClips: false,
@@ -667,37 +703,8 @@ struct ClipListSnapshotStateTests {
     #expect(reorderChanged.contains(.clip(portrait.id)))
     #expect(reorderChanged.contains(.clip(untouched.id)))
 
-    // Auto-Trim override banner reconfigures when interaction state changes without touching clips
-    // when only isAddingClips toggles.
-    let overrideBefore = ClipListSnapshotState(
-      clipState: clipState,
-      configuration: autoTrimConfig.withAutoTrimEnabled(false),
-      autoTrimOverrideInterval: .fifteenSeconds,
-      errorMessage: nil,
-      isInteractionDisabled: false,
-      isAddingClips: false,
-      canAddMoreClips: true
-    )
-    let overrideAdding = ClipListSnapshotState(
-      clipState: clipState,
-      configuration: autoTrimConfig.withAutoTrimEnabled(false),
-      autoTrimOverrideInterval: .fifteenSeconds,
-      errorMessage: nil,
-      isInteractionDisabled: false,
-      isAddingClips: true,
-      canAddMoreClips: true
-    )
-    let overrideChanged = overrideAdding.reconfiguredRows(
-      comparedTo: overrideBefore,
-      previousRowIDs: Set(overrideBefore.rowIdentifiers)
-    )
-    #expect(overrideChanged.contains(.autoTrimOverride))
-    #expect(!overrideChanged.contains(.clip(landscape.id)))
-    #expect(!overrideChanged.contains(.clip(portrait.id)))
-    #expect(!overrideChanged.contains(.clip(untouched.id)))
-
     // Unknown clip ID returns nil display state.
-    #expect(overrideBefore.clipDisplayState(for: UUID()) == nil)
+    #expect(afterReorder.clipDisplayState(for: UUID()) == nil)
   }
 
   @Test("Light tail trims surface neutral row badges and reconfigure cleanly on reorder or override")
@@ -715,7 +722,6 @@ struct ClipListSnapshotStateTests {
     let initial = ClipListSnapshotState(
       clipState: clipState,
       configuration: trim30,
-      autoTrimOverrideInterval: nil,
       errorMessage: nil,
       isInteractionDisabled: false,
       isAddingClips: false,
@@ -736,7 +742,6 @@ struct ClipListSnapshotStateTests {
     let skipped = ClipListSnapshotState(
       clipState: clipState,
       configuration: trim30.withAutoTrimEnabled(false),
-      autoTrimOverrideInterval: .thirtySeconds,
       errorMessage: nil,
       isInteractionDisabled: false,
       isAddingClips: false,
@@ -754,7 +759,6 @@ struct ClipListSnapshotStateTests {
     let reordered = ClipListSnapshotState(
       clipState: clipState,
       configuration: trim30,
-      autoTrimOverrideInterval: nil,
       errorMessage: nil,
       isInteractionDisabled: false,
       isAddingClips: false,

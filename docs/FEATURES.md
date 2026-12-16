@@ -19,8 +19,10 @@ agents must keep this file synchronized with code changes.
   `UICellAccessory.reorder(displayed: .always)` for 2+ clips) with immediate
   trailing drag handles, standard iOS trailing swipe-left-to-remove actions (supporting partial
   swipe + **Remove** tap, full-swipe removal, and a VoiceOver **Remove** custom action), thumbnail
-  previews, clip durations, live summary pill updates, and a floating bottom action bar (**Merge and
-  Save** for 2+ clips, or **Trim and Save** for an eligible single clip). Removing a clip deletes
+  previews, clip durations, live summary pill updates, and a docked (non-floating) bottom bar
+  anchored strictly below the clip list containing a per-merge **Auto-Trim** toggle (defaulting to
+  the host-app setting without mutating it) above **Merge and Save** (for 2+ clips) or **Trim and
+  Save** (for an eligible single clip). Removing a clip deletes
   its temporary input copy immediately without affecting sibling clips, recalculates orientation
   mismatch and heavy-trim highlights live, and displays a **No Clips Remaining** empty state with a
   **Close** action if all clips are removed. Stale temporary exports and Share Sheet staging
@@ -43,8 +45,9 @@ agents must keep this file synchronized with code changes.
   The multi-clip section header was renamed from **Drag to Reorder** to **Video Clips** and the
   "Swipe left on a clip to remove it." section footer was removed to keep the Share Sheet clean and
   avoid explaining standard iOS drag and swipe gestures already conveyed by native UI conventions.
-  Global settings remain omitted from the Share Sheet to keep the export flow fast and
-  distraction-free.
+  The bottom section was changed from a floating overlay to a docked footer strictly below the clip
+  list so the last clip's drag handle and swipe-left controls are never obscured. Persistent global
+  settings remain omitted from the Share Sheet to keep the export flow fast and distraction-free.
 - **Key Files:** `ShareExtension/Info.plist`, `ShareExtension/ShareViewController.swift`,
   `ShareExtension/ShareExtensionView.swift`, `ShareExtension/ClipListCollectionView.swift`,
   `ShareExtension/VideoLibraryPickerView.swift`, `Shared/ShareExtensionViewModel.swift`,
@@ -135,15 +138,19 @@ agents must keep this file synchronized with code changes.
   Will Be Cut Out** warning banner whenever any clip will lose more than 50% of its duration
   (including 100% removal), stating the exact duration trimmed off the last surviving clip alongside
   the before/after output durations and minimum extra footage needed to reach the next interval mark,
-  and provides inline pill buttons to **Add Video** (via out-of-process `PHPickerViewController`) or
-  **Skip Auto-Trim** for that merge only without changing the host app setting. When Auto-Trim is
-  skipped for a merge, a neutral in-place row offers **Enable Auto-Trim** so the user can toggle back
-  and forth freely.
+  and provides an inline **Add Video** pill button (via out-of-process `PHPickerViewController`)
+  while suggesting that the user turn off Auto-Trim below. The docked bottom section always
+  displays a per-merge **Auto-Trim** toggle (showing the configured interval and initialized from
+  the host-app setting) right above **Merge and Save** / **Trim and Save** so users can disable (or
+  enable) Auto-Trim on any merge without mutating their saved host-app preference.
 - **Provenance & Rationale:** Personal workflow preference so saved videos share uniform lengths in
   the library—both when combining multiple clips and when trimming a single slightly-over-length
-  clip. Strictly opt-in (default OFF) with clear helper text, explicit single-clip warnings, and
-  per-clip heavy-trim/removal safeguards so trailing clips are never silently cut out without giving
-  the user a one-tap way to add filler footage, reorder clips, or skip Auto-Trim for that merge.
+  clip. Strictly opt-in (default OFF) in host-app settings with clear helper text, explicit
+  single-clip warnings, and per-clip heavy-trim/removal safeguards. Moving the per-merge Auto-Trim
+  control from a conditional warning-banner pill and override card into an always-available toggle
+  docked above the primary Save button lets users disable (or opt into) Auto-Trim on *any* merge—not
+  only when heavy trimming triggers—while simplifying the warning banner to a single **Add Video**
+  action and freeing up the bottom of the clip list from floating-button overlap.
   Showing the exact trimmed duration (`0:XX trimmed`) directly on the affected clip row (in neutral
   gray for routine `<= 50%` trims and amber for `> 50%` / single-clip trims) and in warning banners
   eliminates mental math—users no longer have to sum individual clip lengths and subtract the header

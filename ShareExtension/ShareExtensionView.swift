@@ -31,7 +31,11 @@ struct ShareExtensionView: View {
         } else if viewModel.clipState.clips.isEmpty {
           emptyStateView
         } else {
-          clipListView
+          VStack(spacing: 0) {
+            clipListView
+
+            dockedBottomBar
+          }
         }
       }
       .background(Color(.systemGroupedBackground))
@@ -49,11 +53,6 @@ struct ShareExtensionView: View {
           if !viewModel.clipState.clips.isEmpty {
             summaryPill
           }
-        }
-      }
-      .safeAreaInset(edge: .bottom) {
-        if !viewModel.isLoadingClips && !viewModel.clipState.clips.isEmpty {
-          floatingBottomBar
         }
       }
     }
@@ -128,7 +127,6 @@ struct ShareExtensionView: View {
     ClipListCollectionView(
       clipState: viewModel.clipState,
       configuration: viewModel.configuration,
-      autoTrimOverrideInterval: viewModel.autoTrimOverrideInterval,
       errorMessage: viewModel.displayedErrorMessage,
       isInteractionDisabled: viewModel.isInteractionDisabled,
       isAddingClips: viewModel.isAddingClips,
@@ -136,38 +134,75 @@ struct ShareExtensionView: View {
       canAddMoreClips: viewModel.canAddMoreClips,
       onReorder: viewModel.reorderClips,
       onRemove: viewModel.removeClip,
-      onAddClips: viewModel.presentVideoPicker,
-      onToggleAutoTrimForMerge: viewModel.toggleAutoTrimForMerge
+      onAddClips: viewModel.presentVideoPicker
     )
-    .ignoresSafeArea()
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .ignoresSafeArea(edges: [.top, .horizontal])
   }
 
-  // MARK: - Floating Bottom Action Bar
+  // MARK: - Docked Bottom Action Bar
 
-  private var floatingBottomBar: some View {
-    Group {
-      if viewModel.isCompleted {
-        floatingBarCard {
-          completedContent
-        }
-      } else if let mergePhase = viewModel.mergePhase {
-        floatingBarCard {
-          mergingProgressContent(phase: mergePhase)
-        }
-      } else {
-        mergeActionButton
+  private var autoTrimBinding: Binding<Bool> {
+    Binding(
+      get: { viewModel.isAutoTrimEnabledForMerge },
+      set: { isEnabled in
+        viewModel.setAutoTrimForMerge(isEnabled)
       }
-    }
-    .padding(.horizontal, 16)
-    .padding(.bottom, 8)
-    .animation(AnimationCompatibility.shared.snappy(duration: 0.25), value: viewModel.mergePhase)
+    )
   }
 
-  private func floatingBarCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-    content()
-      .padding(16)
-      .frame(maxWidth: .infinity)
-      .compatibleFloatingBar(cornerRadius: 24)
+  private var dockedBottomBar: some View {
+    VStack(spacing: 0) {
+      Divider()
+
+      Group {
+        if viewModel.isCompleted {
+          completedContent
+        } else if let mergePhase = viewModel.mergePhase {
+          mergingProgressContent(phase: mergePhase)
+        } else {
+          VStack(spacing: 12) {
+            autoTrimToggleRow
+            mergeActionButton
+          }
+        }
+      }
+      .padding(.horizontal, 16)
+      .padding(.top, 12)
+      .padding(.bottom, 12)
+      .animation(AnimationCompatibility.shared.snappy(duration: 0.25), value: viewModel.mergePhase)
+    }
+    .frame(maxWidth: .infinity)
+    .background(
+      Color(.secondarySystemGroupedBackground)
+        .ignoresSafeArea(edges: [.bottom, .horizontal])
+    )
+  }
+
+  private var autoTrimToggleRow: some View {
+    HStack(alignment: .center, spacing: 10) {
+      Image(systemName: "scissors")
+        .font(.body.weight(.semibold))
+        .foregroundStyle(Color.accentColor)
+        .frame(width: 24, height: 24)
+        .accessibilityHidden(true)
+
+      Toggle(isOn: autoTrimBinding) {
+        VStack(alignment: .leading, spacing: 1) {
+          Text("Auto-Trim")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.primary)
+
+          Text("Nearest \(viewModel.autoTrimInterval.markLabel) interval")
+            .font(.caption)
+            .monospacedDigit()
+            .foregroundStyle(.secondary)
+        }
+      }
+      .tint(.accentColor)
+      .disabled(viewModel.isInteractionDisabled)
+    }
+    .frame(minHeight: 44)
   }
 
   private var mergeActionButton: some View {
