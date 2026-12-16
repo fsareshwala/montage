@@ -4,6 +4,7 @@ import CoreLocation
 import Foundation
 import Photos
 import Testing
+import UniformTypeIdentifiers
 
 @testable import Montage
 
@@ -1033,6 +1034,41 @@ struct VideoMergeEngineTests {
     )
     let leakedDirectories = afterEntries.subtracting(beforeEntries)
     #expect(leakedDirectories.isEmpty)
+
+    // Cancelling during the final clip's load must also remove the newly created staging directory.
+    let beforeCancelEntries = Set(
+      (try? FileManager.default.contentsOfDirectory(atPath: inputRoot.path)) ?? []
+    )
+    let cancelHolder = LockedValue<Task<[ClipItem], Error>?>(nil)
+    let cancellingProvider = NSItemProvider()
+    cancellingProvider.registerFileRepresentation(
+      forTypeIdentifier: UTType.movie.identifier,
+      fileOptions: [],
+      visibility: .all
+    ) { completion in
+      cancelHolder.value?.cancel()
+      completion(validURL, false, nil)
+      return nil
+    }
+
+    let cancelItem = NSExtensionItem()
+    cancelItem.attachments = [cancellingProvider]
+    let cancelledTask = Task {
+      return try await engine.loadClips(from: [cancelItem])
+    }
+    cancelHolder.value = cancelledTask
+
+    do {
+      _ = try await cancelledTask.value
+      Issue.record("Expected loadClips to throw CancellationError when cancelled on final clip")
+    } catch is CancellationError {
+      // Expected
+    }
+
+    let afterCancelEntries = Set(
+      (try? FileManager.default.contentsOfDirectory(atPath: inputRoot.path)) ?? []
+    )
+    #expect(afterCancelEntries.subtracting(beforeCancelEntries).isEmpty)
   }
 
   @Test("loadClips clamps ClipItem duration to the video track when audio extends past an interval")

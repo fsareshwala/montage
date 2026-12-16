@@ -426,9 +426,10 @@ struct ShareExtensionViewModelTests {
     await mockEngine.resumeOldestSuspendedAdd()
     await firstTask?.value
 
-    // Stale task must NOT clear isAddingClips or append staleClip.
+    // Stale task must NOT clear isAddingClips or append staleClip, and MUST clean up staleClip.
     #expect(viewModel.isAddingClips == true)
     #expect(viewModel.clipState.clips.map(\.id) == [existing.id])
+    #expect(mockEngine.cleanedAllClipIDs == [staleClip.id])
 
     // Resume the latest call and verify only latestClip is appended.
     await mockEngine.resumeOldestSuspendedAdd()
@@ -436,6 +437,55 @@ struct ShareExtensionViewModelTests {
 
     #expect(viewModel.isAddingClips == false)
     #expect(viewModel.clipState.clips.map(\.id) == [existing.id, latestClip.id])
+  }
+
+  @Test("Dismissing while loadSharedClips is in flight cleans up late clips and suppresses post-dismissal telemetry")
+  func dismissingDuringInitialLoadCleansUpLateClipsAndSuppressesTelemetry() async {
+    let (settings, cleanup) = makeIsolatedSettings()
+    defer {
+      cleanup()
+    }
+
+    let lateClip1 = makeClip(name: "late1", duration: 6.0)
+    let lateClip2 = makeClip(name: "late2", duration: 8.0)
+    let mockEngine = MockVideoMergeEngine(initialClips: [lateClip1, lateClip2])
+    await mockEngine.setSuspendInitialLoad(true)
+
+    let analyticsRecorder = LockedRecorder<AnalyticsEvent>()
+    let analytics = ClosureAnalyticsLogger { event in
+      analyticsRecorder.record(event)
+    }
+
+    var didCancel = false
+    let viewModel = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: mockEngine,
+      analytics: analytics,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {
+        didCancel = true
+      },
+      onComplete: {}
+    )
+
+    let loadTask = Task {
+      await viewModel.loadSharedClips()
+    }
+    await mockEngine.waitForSuspendedInitialLoad()
+
+    // User cancels the Share Sheet before engine.loadClips returns.
+    viewModel.cancelAndDismiss()
+    #expect(didCancel == true)
+
+    await mockEngine.resumeSuspendedInitialLoad()
+    await loadTask.value
+
+    // Late-loaded clips must be deleted immediately and must not populate clipState or emit share_sheet_opened.
+    #expect(viewModel.clipState.clips.isEmpty)
+    #expect(mockEngine.cleanedAllClipIDs == [lateClip1.id, lateClip2.id])
+    let eventNames = analyticsRecorder.snapshot().map(\.name)
+    #expect(eventNames == ["screen_view", "share_dismissed"])
   }
 
   @Test("startMerge completes, deletes source assets when enabled, cleans temp files, and ignores late phase updates")
@@ -858,6 +908,9 @@ private actor MockVideoMergeEngine: VideoMerging {
   private var suspendedAddWaiters: [(target: Int, continuation: CheckedContinuation<Void, Never>)] =
     []
   private var totalSuspendedAdds = 0
+  private var shouldSuspendInitialLoad = false
+  private var suspendedInitialLoadContinuation: CheckedContinuation<Void, Never>?
+  private var initialLoadWaiters: [CheckedContinuation<Void, Never>] = []
 
   private let singleCleanupRecorder = LockedRecorder<UUID>()
   private let allCleanupRecorder = LockedRecorder<[UUID]>()
@@ -911,6 +964,26 @@ private actor MockVideoMergeEngine: VideoMerging {
     continuation.resume()
   }
 
+  func setSuspendInitialLoad(_ suspend: Bool) {
+    shouldSuspendInitialLoad = suspend
+  }
+
+  func waitForSuspendedInitialLoad() async {
+    if suspendedInitialLoadContinuation != nil {
+      return
+    }
+
+    await withCheckedContinuation { continuation in
+      initialLoadWaiters.append(continuation)
+    }
+  }
+
+  func resumeSuspendedInitialLoad() {
+    let continuation = suspendedInitialLoadContinuation
+    suspendedInitialLoadContinuation = nil
+    continuation?.resume()
+  }
+
   nonisolated var cleanedSingleClipIDs: [UUID] {
     singleCleanupRecorder.snapshot()
   }
@@ -923,6 +996,17 @@ private actor MockVideoMergeEngine: VideoMerging {
     from extensionItems: [NSExtensionItem],
     onProgress: (@Sendable (Int, Int) -> Void)?
   ) async throws -> [ClipItem] {
+    if shouldSuspendInitialLoad {
+      await withCheckedContinuation { continuation in
+        suspendedInitialLoadContinuation = continuation
+        for waiter in initialLoadWaiters {
+          waiter.resume()
+        }
+
+        initialLoadWaiters.removeAll()
+      }
+    }
+
     if let initialLoadError {
       throw initialLoadError
     }
