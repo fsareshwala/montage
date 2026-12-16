@@ -1064,11 +1064,27 @@ public actor VideoMergeEngine {
       audioSchedules = [laneZero, laneOne]
     }
 
-    // Compute clamped per-boundary transition durations.
-    let transitionDurations: [CMTime] = (0..<max(0, trackInfos.count - 1)).map { index in
+    // Quantize clip and transition durations into `compositionTimescale` so all timeline
+    // boundaries stay exact integer ticks without LCM timescale overflow across instructions.
+    var timelineDurations: [CMTime] = []
+    timelineDurations.reserveCapacity(trackInfos.count)
+    for info in trackInfos {
+      let quantized = CMTimeConvertScale(
+        info.duration,
+        timescale: Self.compositionTimescale,
+        method: .roundTowardZero
+      )
+      guard quantized.isValid, quantized.value > 0 else {
+        throw VideoMergeError.unreadableVideo
+      }
+
+      timelineDurations.append(quantized)
+    }
+
+    let transitionDurations: [CMTime] = (0..<max(0, timelineDurations.count - 1)).map { index in
       let seconds = configuration.effectiveTransitionDuration(
-        between: trackInfos[index].duration.seconds,
-        and: trackInfos[index + 1].duration.seconds
+        between: timelineDurations[index].seconds,
+        and: timelineDurations[index + 1].seconds
       )
       return CMTime(seconds: seconds, preferredTimescale: Self.compositionTimescale)
     }
@@ -1080,19 +1096,20 @@ public actor VideoMergeEngine {
     clipEnds.reserveCapacity(trackInfos.count)
 
     for (index, info) in trackInfos.enumerated() {
+      let clipDuration = timelineDurations[index]
       let start: CMTime
       if index == 0 {
-        start = .zero
+        start = CMTime(value: 0, timescale: Self.compositionTimescale)
       } else {
         start = CMTimeSubtract(clipEnds[index - 1], transitionDurations[index - 1])
       }
 
-      let end = CMTimeAdd(start, info.duration)
+      let end = CMTimeAdd(start, clipDuration)
       clipStarts.append(start)
       clipEnds.append(end)
 
       let lane = index % 2
-      let sourceRange = CMTimeRange(start: .zero, duration: info.duration)
+      let sourceRange = CMTimeRange(start: .zero, duration: clipDuration)
       try videoTracks[lane].insertTimeRange(sourceRange, of: info.videoTrack, at: start)
 
       let destinationAudioTrack: AVMutableCompositionTrack?
@@ -1104,7 +1121,7 @@ public actor VideoMergeEngine {
 
       try await insertClampedAudio(
         from: info.audioTrack,
-        maxDuration: info.duration,
+        maxDuration: clipDuration,
         into: destinationAudioTrack,
         at: start
       )
@@ -1116,7 +1133,7 @@ public actor VideoMergeEngine {
       let lane = index % 2
       let passStart: CMTime
       if index == 0 {
-        passStart = .zero
+        passStart = CMTime(value: 0, timescale: Self.compositionTimescale)
       } else {
         passStart = clipEnds[index - 1]
       }
@@ -1162,7 +1179,7 @@ public actor VideoMergeEngine {
         continue
       }
 
-      let transRange = CMTimeRange(start: clipStarts[index + 1], duration: transDuration)
+      let transRange = CMTimeRange(start: clipStarts[index + 1], end: clipEnds[index])
       let nextLane = (index + 1) % 2
       videoInstructions.append(
         contentsOf: makeTransitionInstructions(
@@ -1229,8 +1246,11 @@ public actor VideoMergeEngine {
       ]
 
     case .dipToBlack:
-      let halfDuration = CMTimeMultiplyByFloat64(timeRange.duration, multiplier: 0.5)
-      let midTime = CMTimeAdd(timeRange.start, halfDuration)
+      let firstHalfDuration = CMTime(
+        value: timeRange.duration.value / 2,
+        timescale: timeRange.duration.timescale
+      )
+      let midTime = CMTimeAdd(timeRange.start, firstHalfDuration)
       let halves: [(AVMutableCompositionTrack, CGAffineTransform, Float, Float, CMTimeRange)] = [
         (fromTrack, fromTransform, 1.0, 0.0, CMTimeRange(start: timeRange.start, end: midTime)),
         (toTrack, toTransform, 0.0, 1.0, CMTimeRange(start: midTime, end: timeRange.end)),
