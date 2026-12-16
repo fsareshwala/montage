@@ -47,6 +47,7 @@ enum TestVideoFixtureFactory {
     color: RGBAColor = .blue,
     transform: CGAffineTransform = .identity,
     includeAudio: Bool = false,
+    audioDuration: TimeInterval? = nil,
     creationDate: Date? = nil,
     locationISO6709: String? = nil
   ) async throws -> URL {
@@ -101,6 +102,7 @@ enum TestVideoFixtureFactory {
 
     let pixelBuffer = try makeSolidPixelBuffer(width: width, height: height, color: color)
     let totalFrames = max(1, Int((duration * Double(fps)).rounded()))
+    let effectiveAudioDuration = audioDuration ?? duration
 
     if #available(iOS 26, *) {
       try await writeModern(
@@ -110,7 +112,7 @@ enum TestVideoFixtureFactory {
         pixelBuffer: pixelBuffer,
         totalFrames: totalFrames,
         fps: fps,
-        duration: duration
+        duration: effectiveAudioDuration
       )
     } else {
       try await writeLegacy(
@@ -120,7 +122,7 @@ enum TestVideoFixtureFactory {
         pixelBuffer: pixelBuffer,
         totalFrames: totalFrames,
         fps: fps,
-        duration: duration
+        duration: effectiveAudioDuration
       )
     }
 

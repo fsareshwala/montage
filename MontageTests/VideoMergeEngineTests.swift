@@ -948,6 +948,45 @@ struct VideoMergeEngineTests {
     #expect(leakedDirectories.isEmpty)
   }
 
+  @Test("loadClips clamps ClipItem duration to the video track when audio extends past an interval")
+  func loadClipsAlignsDurationWithVideoTrackWhenAudioExtendsPastVideo() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let overhangingAudioURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "overhanging_audio.mov",
+      size: CGSize(width: 96, height: 64),
+      duration: 4.8,
+      fps: 10,
+      color: .blue,
+      includeAudio: true,
+      audioDuration: 5.4
+    )
+
+    let rawContainerDuration = try await AVURLAsset(url: overhangingAudioURL).load(.duration).seconds
+    #expect(rawContainerDuration > 5.2)
+
+    let item = NSExtensionItem()
+    item.attachments = [makeMovieItemProvider(url: overhangingAudioURL)]
+
+    let engine = VideoMergeEngine()
+    let loaded = try await engine.loadClips(from: [item])
+    defer {
+      engine.cleanupTemporaryFiles(for: loaded)
+    }
+
+    let clip = try #require(loaded.first)
+    #expect(abs(clip.duration - 4.8) < 0.15)
+    #expect(clip.duration < 5.0)
+
+    let fiveSecondTrim = MergeConfiguration(autoTrimEnabled: true, autoTrimInterval: .fiveSeconds)
+    #expect(fiveSecondTrim.singleClipTrimPlan(for: clip.duration) == nil)
+    #expect(fiveSecondTrim.canProcess(clipDurations: [clip.duration]) == false)
+  }
+
   @Test("loadClips preserves track transforms so ClipOrientationAudit flags mixed orientations")
   func loadClipsDetectsMixedOrientationsAndUpdatesAuditOnReorder() async throws {
     let dir = try makeTempDirectory()
