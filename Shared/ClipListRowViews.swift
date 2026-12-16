@@ -31,13 +31,13 @@ enum ClipListStyle {
 
 // MARK: - Collection View Snapshot & Scoped Reconfigure Diffing
 
-enum ClipListSectionID: Hashable, Sendable {
+nonisolated enum ClipListSectionID: Hashable, Sendable {
   case error
   case warning
   case clips
 }
 
-enum ClipListRowID: Hashable, Sendable {
+nonisolated enum ClipListRowID: Hashable, Sendable {
   case error
   case warning(ShareSheetWarningBanner.Kind)
   case clip(UUID)
