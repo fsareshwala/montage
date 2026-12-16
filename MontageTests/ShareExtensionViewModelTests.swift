@@ -539,6 +539,89 @@ struct ShareExtensionViewModelTests {
     #expect(viewModel.mergePhase == .completed)
   }
 
+  @Test("Cancelling during source cleanup or completion delay suppresses onComplete and duplicate telemetry")
+  func cancelDuringCleanupOrCompletionDelaySuppressesCompletion() async {
+    let (settings, cleanup) = makeIsolatedSettings(deleteSourceClipsAfterMerge: true)
+    defer {
+      cleanup()
+    }
+
+    let clip1 = makeClip(name: "c1", duration: 6.0, assetID: "ASSET-1")
+    let clip2 = makeClip(name: "c2", duration: 6.0, assetID: "ASSET-2")
+    let mockEngine = MockVideoMergeEngine(initialClips: [clip1, clip2])
+    await mockEngine.setSuspendSourceDelete(true)
+
+    let analyticsRecorder = LockedRecorder<AnalyticsEvent>()
+    let analytics = ClosureAnalyticsLogger { event in
+      analyticsRecorder.record(event)
+    }
+
+    var cancelCount = 0
+    var completeCount = 0
+    let viewModel = ShareExtensionViewModel(
+      extensionItems: [],
+      settings: settings,
+      engine: mockEngine,
+      analytics: analytics,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {
+        cancelCount += 1
+      },
+      onComplete: {
+        completeCount += 1
+      }
+    )
+
+    await viewModel.loadSharedClips()
+    let mergeTask = viewModel.startMerge()
+    await mockEngine.waitForSuspendedSourceDelete()
+    #expect(viewModel.mergePhase == .cleaningUp)
+
+    // User cancels while the PhotoKit source-deletion prompt is awaiting response.
+    viewModel.cancelAndDismiss()
+    await mockEngine.resumeSuspendedSourceDelete()
+    await mergeTask?.value
+
+    #expect(cancelCount == 1)
+    #expect(completeCount == 0)
+    #expect(viewModel.mergePhase == nil)
+    let eventNames = analyticsRecorder.snapshot().map(\.name)
+    #expect(eventNames.contains("share_dismissed"))
+    #expect(!eventNames.contains("source_cleanup_prompted"))
+    #expect(!eventNames.contains("merge_completed"))
+
+    // Also verify cancelling active tasks during the completion dismiss delay suppresses onComplete.
+    let (delaySettings, delayCleanup) = makeIsolatedSettings(deleteSourceClipsAfterMerge: false)
+    defer {
+      delayCleanup()
+    }
+
+    let delayEngine = MockVideoMergeEngine(initialClips: [clip1, clip2])
+    var delayCompleteCount = 0
+    let delayViewModel = ShareExtensionViewModel(
+      extensionItems: [],
+      settings: delaySettings,
+      engine: delayEngine,
+      completionDismissDelayMilliseconds: 5000,
+      onCancel: {},
+      onComplete: {
+        delayCompleteCount += 1
+      }
+    )
+
+    await delayViewModel.loadSharedClips()
+    let delayTask = delayViewModel.startMerge()
+    while delayViewModel.mergePhase != .completed {
+      await Task.yield()
+    }
+
+    delayViewModel.cancelActiveTasks()
+    await delayTask?.value
+
+    #expect(delayCompleteCount == 0)
+    #expect(delayEngine.cleanedAllClipIDs == [clip1.id, clip2.id])
+  }
+
   @Test("startMerge guards insufficient clips, clears phase on cancellation, and surfaces errors")
   func mergeErrorAndCancelHandling() async {
     let (settings, cleanup) = makeIsolatedSettings()
@@ -911,6 +994,9 @@ private actor MockVideoMergeEngine: VideoMerging {
   private var shouldSuspendInitialLoad = false
   private var suspendedInitialLoadContinuation: CheckedContinuation<Void, Never>?
   private var initialLoadWaiters: [CheckedContinuation<Void, Never>] = []
+  private var shouldSuspendSourceDelete = false
+  private var suspendedSourceDeleteContinuation: CheckedContinuation<Void, Never>?
+  private var sourceDeleteWaiters: [CheckedContinuation<Void, Never>] = []
 
   private let singleCleanupRecorder = LockedRecorder<UUID>()
   private let allCleanupRecorder = LockedRecorder<[UUID]>()
@@ -981,6 +1067,26 @@ private actor MockVideoMergeEngine: VideoMerging {
   func resumeSuspendedInitialLoad() {
     let continuation = suspendedInitialLoadContinuation
     suspendedInitialLoadContinuation = nil
+    continuation?.resume()
+  }
+
+  func setSuspendSourceDelete(_ suspend: Bool) {
+    shouldSuspendSourceDelete = suspend
+  }
+
+  func waitForSuspendedSourceDelete() async {
+    if suspendedSourceDeleteContinuation != nil {
+      return
+    }
+
+    await withCheckedContinuation { continuation in
+      sourceDeleteWaiters.append(continuation)
+    }
+  }
+
+  func resumeSuspendedSourceDelete() {
+    let continuation = suspendedSourceDeleteContinuation
+    suspendedSourceDeleteContinuation = nil
     continuation?.resume()
   }
 
@@ -1071,6 +1177,17 @@ private actor MockVideoMergeEngine: VideoMerging {
 
   func deleteSourceAssets(localIdentifiers: [String]) async throws -> Bool {
     deletedSourceAssetIdentifiers = localIdentifiers
+    if shouldSuspendSourceDelete {
+      await withCheckedContinuation { continuation in
+        suspendedSourceDeleteContinuation = continuation
+        for waiter in sourceDeleteWaiters {
+          waiter.resume()
+        }
+
+        sourceDeleteWaiters.removeAll()
+      }
+    }
+
     return true
   }
 

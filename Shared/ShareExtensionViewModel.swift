@@ -516,7 +516,7 @@ final class ShareExtensionViewModel: ObservableObject {
 
         // Invalidate the merge progress token immediately so any late export-progress callbacks
         // queued on MainActor cannot overwrite `.cleaningUp` or `.completed`.
-        guard self.activeMergeToken == token else {
+        guard !Task.isCancelled, !self.hasFinalizedSession, self.activeMergeToken == token else {
           return
         }
 
@@ -529,6 +529,14 @@ final class ShareExtensionViewModel: ObservableObject {
             let deleted = try await self.engine.deleteSourceAssets(
               localIdentifiers: result.sourceAssetIdentifiers
             )
+            guard !Task.isCancelled, !self.hasFinalizedSession else {
+              if self.mergePhase == .cleaningUp {
+                self.mergePhase = nil
+              }
+
+              return
+            }
+
             let outcome: SourceCleanupOutcome
             if deleted {
               outcome = .confirmed
@@ -542,7 +550,21 @@ final class ShareExtensionViewModel: ObservableObject {
                 sourceClipCount: result.sourceAssetIdentifiers.count
               )
             )
+          } catch is CancellationError {
+            if self.mergePhase == .cleaningUp {
+              self.mergePhase = nil
+            }
+
+            return
           } catch {
+            guard !Task.isCancelled, !self.hasFinalizedSession else {
+              if self.mergePhase == .cleaningUp {
+                self.mergePhase = nil
+              }
+
+              return
+            }
+
             self.analytics.log(
               .sourceCleanupPrompted(
                 outcome: .error,
@@ -550,6 +572,10 @@ final class ShareExtensionViewModel: ObservableObject {
               )
             )
           }
+        }
+
+        guard !Task.isCancelled, !self.hasFinalizedSession else {
+          return
         }
 
         self.analytics.log(
@@ -581,12 +607,21 @@ final class ShareExtensionViewModel: ObservableObject {
         self.completionFeedbackTrigger += 1
 
         if self.completionDismissDelayMilliseconds > 0 {
-          try? await TaskSleepCompatibility.shared.sleep(
-            milliseconds: self.completionDismissDelayMilliseconds
-          )
+          do {
+            try await TaskSleepCompatibility.shared.sleep(
+              milliseconds: self.completionDismissDelayMilliseconds
+            )
+          } catch {
+            self.engine.cleanupTemporaryFiles(for: allLoadedClips)
+            return
+          }
         }
 
         self.engine.cleanupTemporaryFiles(for: allLoadedClips)
+        guard !Task.isCancelled else {
+          return
+        }
+
         self.onComplete()
       } catch is CancellationError {
         self.clearMergePhaseIfActive(for: token)
