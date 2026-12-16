@@ -151,7 +151,7 @@ enum HostAppContent {
   static let shareMontageTitle = "Share Montage"
   static let shareMontageMessage =
     "Check out Montage, the easiest way to merge clips from Photos!"
-  static let reportBugTitle = "Report a Bug"
+  static let bugsOrFeatureRequestsTitle = "Bugs or Feature Requests"
   static let sourceCodeTitle = "Source Code"
   static let sourceCodeSubtitle =
     "This app is fully open source. You can read the code on GitHub."
@@ -181,7 +181,7 @@ enum HostAppContent {
       privacyPolicyTitle,
       shareMontageTitle,
       shareMontageMessage,
-      reportBugTitle,
+      bugsOrFeatureRequestsTitle,
       sourceCodeTitle,
       sourceCodeSubtitle,
       otherAppsSectionTitle,
@@ -412,12 +412,12 @@ struct ContentView: View {
       )
 
       Button {
-        analytics.log(.aboutActionTapped(.reportBug))
+        analytics.log(.aboutActionTapped(.bugsOrFeatureRequests))
         openURL(HostAppContent.issuesURL)
       } label: {
         SettingActionLabel(
-          title: HostAppContent.reportBugTitle,
-          systemImage: "exclamationmark.circle"
+          title: HostAppContent.bugsOrFeatureRequestsTitle,
+          systemImage: "text.bubble"
         )
       }
 

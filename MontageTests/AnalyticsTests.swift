@@ -317,6 +317,11 @@ struct AnalyticsTests {
       #expect(property.value.count <= AnalyticsUserProperty.maxValueLength)
       #expect(!property.value.isEmpty)
     }
+
+    for aboutAction in AnalyticsAboutAction.allCases {
+      #expect(Self.isValidGA4Identifier(aboutAction.rawValue))
+      #expect(aboutAction.rawValue.count <= AnalyticsParameterValue.maxStringLength)
+    }
   }
 
   @Test("AnalyticsBuckets and AnalyticsErrorClassifier produce low-cardinality, path-free values")

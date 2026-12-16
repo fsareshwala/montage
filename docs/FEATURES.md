@@ -131,10 +131,10 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
 - No pre-prompt for Photo Library access before saving. `PhotoAccessPresentation` hides **Status**
   for `.notDetermined` / `.authorized` and shows neutral info (+ **Open Settings** for `.limited` /
   `.denied`) when limited, denied, or restricted.
-- Host `Form` shows inline `About` (`Privacy Policy`, `Share Montage`, `Report a Bug`, `Source Code`
-  — all `Color.primary` titles with accent icons) and `Other Apps from the Developer` (`Forecash`,
-  `Clean Dial`) below `Settings`. `HostAppPresentationTests` enforces verbatim sync between
-  `PrivacyPolicyView.policyText` and `PRIVACY.md`.
+- Host `Form` shows inline `About` (`Privacy Policy`, `Share Montage`, `Bugs or Feature Requests`,
+  `Source Code` — all `Color.primary` titles with accent icons) and `Other Apps from the Developer`
+  (`Forecash`, `Clean Dial`) below `Settings`. `HostAppPresentationTests` enforces verbatim sync
+  between `PrivacyPolicyView.policyText` and `PRIVACY.md`.
 - **Rationale:** Satisfies App Store Review Guideline 5.1.1(iv) by deferring Photo access to save
   time without pressuring Limited Access users. Inline About/Other Apps mirror sibling apps without
   extra modal sheets; explicit `Color.primary` avoids SwiftUI hierarchical `.primary` inheriting

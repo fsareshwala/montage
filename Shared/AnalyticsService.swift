@@ -343,7 +343,7 @@ public nonisolated enum AnalyticsSettingName: String, Sendable, Equatable, CaseI
 public nonisolated enum AnalyticsAboutAction: String, Sendable, Equatable, CaseIterable {
   case privacyPolicy = "privacy_policy"
   case shareMontage = "share_montage"
-  case reportBug = "report_bug"
+  case bugsOrFeatureRequests = "bugs_or_feature_requests"
   case sourceCode = "source_code"
 }
 
