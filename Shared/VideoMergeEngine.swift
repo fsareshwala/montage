@@ -1209,6 +1209,8 @@ public actor VideoMergeEngine {
           style: configuration.transitionStyle,
           fromTrack: videoTracks[lane],
           toTrack: videoTracks[nextLane],
+          fromNaturalSize: trackInfos[index].naturalSize,
+          toNaturalSize: trackInfos[index + 1].naturalSize,
           fromTransform: transforms[index],
           toTransform: transforms[index + 1],
           renderSize: renderSize,
@@ -1238,6 +1240,8 @@ public actor VideoMergeEngine {
     style: TransitionStyle,
     fromTrack: AVMutableCompositionTrack,
     toTrack: AVMutableCompositionTrack,
+    fromNaturalSize: CGSize,
+    toNaturalSize: CGSize,
     fromTransform: CGAffineTransform,
     toTransform: CGAffineTransform,
     renderSize: CGSize,
@@ -1254,12 +1258,31 @@ public actor VideoMergeEngine {
         at: timeRange.start,
         opacityRamp: (1.0, 0.0, timeRange)
       )
-      let toLayer = compositionBuilder.makeLayerInstruction(
-        track: toTrack,
-        transform: toTransform,
-        at: timeRange.start,
-        opacityRamp: (0.0, 1.0, timeRange)
-      )
+      let outgoingRect = CGRect(origin: .zero, size: fromNaturalSize)
+        .applying(fromTransform)
+        .standardized
+      let incomingRect = CGRect(origin: .zero, size: toNaturalSize)
+        .applying(toTransform)
+        .standardized
+      let outgoingCoversIncoming = outgoingRect.insetBy(dx: -1.0, dy: -1.0).contains(incomingRect)
+
+      let toLayer: AVVideoCompositionLayerInstruction
+      if outgoingCoversIncoming {
+        toLayer = compositionBuilder.makeLayerInstruction(
+          track: toTrack,
+          transform: toTransform,
+          at: timeRange.start,
+          opacity: 1.0
+        )
+      } else {
+        toLayer = compositionBuilder.makeLayerInstruction(
+          track: toTrack,
+          transform: toTransform,
+          at: timeRange.start,
+          opacityRamp: (0.0, 1.0, timeRange)
+        )
+      }
+
       return [
         compositionBuilder.makeVideoInstruction(
           timeRange: timeRange,

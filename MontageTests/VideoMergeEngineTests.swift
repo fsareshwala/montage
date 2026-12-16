@@ -453,6 +453,87 @@ struct VideoMergeEngineTests {
     #expect(try await exportedAsset.loadTracks(withMediaType: .audio).count == 1)
   }
 
+  @Test("Cross Dissolve preserves full brightness at transition midpoint without dipping toward black")
+  func crossDissolvePreservesMidpointBrightness() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let brightWhite = TestVideoFixtureFactory.RGBAColor(r: 235, g: 235, b: 235, a: 255)
+    let url1 = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "bright1.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 2.0,
+      fps: 30,
+      color: brightWhite
+    )
+    let url2 = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "bright2.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 2.0,
+      fps: 30,
+      color: brightWhite
+    )
+
+    let outputURL = dir.appendingPathComponent("bright_cross_dissolve.mov")
+    _ = try await VideoMergeEngine().mergeToFile(
+      clips: [
+        makeClipItem(from: url1, duration: 2.0),
+        makeClipItem(from: url2, duration: 2.0),
+      ],
+      configuration: MergeConfiguration(transitionStyle: .crossDissolve),
+      outputURL: outputURL
+    )
+
+    let generator = AVAssetImageGenerator(asset: AVURLAsset(url: outputURL))
+    generator.requestedTimeToleranceBefore = .zero
+    generator.requestedTimeToleranceAfter = .zero
+
+    let steadyFrame = try await generator.image(
+      at: CMTime(seconds: 0.5, preferredTimescale: 600)
+    ).image
+    let midpointFrame = try await generator.image(
+      at: CMTime(seconds: 1.75, preferredTimescale: 600)
+    ).image
+
+    let steadyLuma = try #require(Self.centerGreenChannel(of: steadyFrame))
+    let midpointLuma = try #require(Self.centerGreenChannel(of: midpointFrame))
+    #expect(steadyLuma > 200)
+    #expect(abs(Int(midpointLuma) - Int(steadyLuma)) <= 12)
+  }
+
+  private static func centerGreenChannel(of image: CGImage) -> UInt8? {
+    var pixel = [UInt8](repeating: 0, count: 4)
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    guard
+      let context = CGContext(
+        data: &pixel,
+        width: 1,
+        height: 1,
+        bitsPerComponent: 8,
+        bytesPerRow: 4,
+        space: colorSpace,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+      )
+    else {
+      return nil
+    }
+
+    context.draw(
+      image,
+      in: CGRect(
+        x: -CGFloat(image.width / 2),
+        y: -CGFloat(image.height / 2),
+        width: CGFloat(image.width),
+        height: CGFloat(image.height)
+      )
+    )
+    return pixel[1]
+  }
+
   @Test("Three-clip merge with cross dissolve handles alternating A/B lanes accurately")
   func mergeThreeClipsPingPongLanes() async throws {
     let dir = try makeTempDirectory()
