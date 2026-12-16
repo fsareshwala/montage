@@ -1074,6 +1074,118 @@ struct VideoMergeEngineTests {
     #expect(fiveSecondTrim.canProcess(clipDurations: [clip.duration]) == false)
   }
 
+  @Test("loadClips and mergeToFile honor non-zero video and audio track start times")
+  func loadAndMergeClipsWithNonZeroTrackStartAndDelayedAudio() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let rawSourceURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "raw_source.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 2.0,
+      color: .red,
+      includeAudio: true
+    )
+    let normalSecondURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "normal_second.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 2.0,
+      color: .blue,
+      includeAudio: true
+    )
+
+    // Stage an edit-list .mov whose video track starts at 1.2s (duration 2.0s -> [1.2, 3.2])
+    // and whose audio track starts 0.3s later at 1.5s (duration 1.7s -> [1.5, 3.2]).
+    let rawAsset = AVURLAsset(url: rawSourceURL)
+    let rawVideo = try #require(try await rawAsset.loadTracks(withMediaType: .video).first)
+    let rawAudio = try #require(try await rawAsset.loadTracks(withMediaType: .audio).first)
+
+    let stagedComposition = AVMutableComposition()
+    let stagedVideo = try #require(
+      stagedComposition.addMutableTrack(
+        withMediaType: .video,
+        preferredTrackID: kCMPersistentTrackID_Invalid
+      )
+    )
+    let stagedAudio = try #require(
+      stagedComposition.addMutableTrack(
+        withMediaType: .audio,
+        preferredTrackID: kCMPersistentTrackID_Invalid
+      )
+    )
+    try stagedVideo.insertTimeRange(
+      CMTimeRange(start: .zero, duration: CMTime(seconds: 2.0, preferredTimescale: 600)),
+      of: rawVideo,
+      at: CMTime(seconds: 1.2, preferredTimescale: 600)
+    )
+    try stagedAudio.insertTimeRange(
+      CMTimeRange(start: .zero, duration: CMTime(seconds: 1.7, preferredTimescale: 600)),
+      of: rawAudio,
+      at: CMTime(seconds: 1.5, preferredTimescale: 600)
+    )
+
+    let offsetClipURL = dir.appendingPathComponent("offset_clip.mov")
+    try await VideoAssetExporter.shared.export(
+      composition: stagedComposition,
+      presetName: AVAssetExportPresetPassthrough,
+      videoComposition: nil,
+      audioMix: nil,
+      timeRange: nil,
+      outputURL: offsetClipURL,
+      fileType: .mov,
+      onProgress: { _ in }
+    )
+
+    let offsetAsset = AVURLAsset(url: offsetClipURL)
+    let offsetVideoTrack = try #require(
+      try await offsetAsset.loadTracks(withMediaType: .video).first
+    )
+    let offsetSegments = try await offsetVideoTrack.load(.segments)
+    #expect(offsetSegments.first?.isEmpty == true)
+
+    let item = NSExtensionItem()
+    item.attachments = [
+      makeMovieItemProvider(url: offsetClipURL),
+      makeMovieItemProvider(url: normalSecondURL),
+    ]
+
+    let engine = VideoMergeEngine()
+    let loaded = try await engine.loadClips(from: [item])
+    defer {
+      engine.cleanupTemporaryFiles(for: loaded)
+    }
+
+    #expect(loaded.count == 2)
+    #expect(loaded[0].thumbnail != nil)
+    #expect(abs(loaded[0].duration - 2.0) < 0.25)
+
+    // Verify both sequential (instant-cut) and animated transition merges strip the 1.2s empty
+    // lead-in and preserve the full 2.0s active media span without tail truncation.
+    let sequentialURL = dir.appendingPathComponent("merged_offset_sequential.mov")
+    let sequentialDuration = try await engine.mergeToFile(
+      clips: loaded,
+      configuration: MergeConfiguration(),
+      outputURL: sequentialURL
+    )
+    let sequentialExported = try await AVURLAsset(url: sequentialURL).load(.duration).seconds
+    #expect(abs(sequentialDuration - 4.0) < 0.25)
+    #expect(abs(sequentialExported - 4.0) < 0.25)
+
+    let transitionURL = dir.appendingPathComponent("merged_offset_transition.mov")
+    let transitionDuration = try await engine.mergeToFile(
+      clips: loaded,
+      configuration: MergeConfiguration(transitionStyle: .crossDissolve),
+      outputURL: transitionURL
+    )
+    let transitionExported = try await AVURLAsset(url: transitionURL).load(.duration).seconds
+    #expect(abs(transitionDuration - 3.5) < 0.25)
+    #expect(abs(transitionExported - 3.5) < 0.25)
+  }
+
   @Test("loadClips preserves track transforms so ClipOrientationAudit flags mixed orientations")
   func loadClipsDetectsMixedOrientationsAndUpdatesAuditOnReorder() async throws {
     let dir = try makeTempDirectory()

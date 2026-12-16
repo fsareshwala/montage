@@ -562,12 +562,16 @@ public actor VideoMergeEngine {
     let asset: AVURLAsset
     let videoTrack: AVAssetTrack
     let audioTrack: AVAssetTrack?
-    let duration: CMTime
+    let videoTimeRange: CMTimeRange
     let naturalSize: CGSize
     let preferredTransform: CGAffineTransform
     let nominalFrameRate: Float
     let videoCodecType: FourCharCode?
     let audioCodecType: FourCharCode?
+
+    var duration: CMTime {
+      videoTimeRange.duration
+    }
   }
 
   private struct PreparedComposition {
@@ -811,6 +815,7 @@ public actor VideoMergeEngine {
 
       async let audioTracksTask = asset.loadTracks(withMediaType: .audio)
       async let trackTimeRangeTask = videoTrack.load(.timeRange)
+      async let trackSegmentsTask = videoTrack.load(.segments)
       async let assetDurationTask = asset.load(.duration)
       async let naturalSizeTask = videoTrack.load(.naturalSize)
       async let preferredTransformTask = videoTrack.load(.preferredTransform)
@@ -819,6 +824,7 @@ public actor VideoMergeEngine {
 
       let audioTrack = try await audioTracksTask.first
       let trackTimeRange = try await trackTimeRangeTask
+      let trackSegments = (try? await trackSegmentsTask) ?? []
       let assetDuration = try await assetDurationTask
       let naturalSize = try await naturalSizeTask
       let preferredTransform = try await preferredTransformTask
@@ -833,10 +839,11 @@ public actor VideoMergeEngine {
         audioCodecType = nil
       }
 
-      // Prefer the video track's valid duration when available to avoid trailing blank frames.
+      // Prefer the video track's active non-empty presentation range to avoid leading/trailing blank frames.
       guard
-        let duration = Self.effectiveVideoDuration(
+        let videoTimeRange = Self.effectiveVideoTimeRange(
           trackTimeRange: trackTimeRange,
+          segments: trackSegments,
           assetDuration: assetDuration
         )
       else {
@@ -848,7 +855,7 @@ public actor VideoMergeEngine {
           asset: asset,
           videoTrack: videoTrack,
           audioTrack: audioTrack,
-          duration: duration,
+          videoTimeRange: videoTimeRange,
           naturalSize: naturalSize,
           preferredTransform: preferredTransform,
           nominalFrameRate: frameRate,
@@ -966,16 +973,29 @@ public actor VideoMergeEngine {
 
   private func insertClampedAudio(
     from sourceAudio: AVAssetTrack?,
-    maxDuration: CMTime,
+    matchingVideoRange videoRange: CMTimeRange,
     into destinationTrack: AVMutableCompositionTrack?,
-    at time: CMTime
+    at insertionTime: CMTime
   ) async throws {
     guard let sourceAudio, let destinationTrack else {
       return
     }
 
-    let audioRange = try await clampedAudioRange(for: sourceAudio, maxDuration: maxDuration)
-    try? destinationTrack.insertTimeRange(audioRange, of: sourceAudio, at: time)
+    guard
+      let placement = try await clampedAudioPlacement(
+        for: sourceAudio,
+        matchingVideoRange: videoRange,
+        at: insertionTime
+      )
+    else {
+      return
+    }
+
+    try? destinationTrack.insertTimeRange(
+      placement.sourceRange,
+      of: sourceAudio,
+      at: placement.destinationStart
+    )
   }
 
   private func buildSequentialTracks(
@@ -1005,11 +1025,11 @@ public actor VideoMergeEngine {
     var cursor = CMTime.zero
 
     for (index, info) in trackInfos.enumerated() {
-      let sourceRange = CMTimeRange(start: .zero, duration: info.duration)
+      let sourceRange = info.videoTimeRange
       try compVideoTrack.insertTimeRange(sourceRange, of: info.videoTrack, at: cursor)
       try await insertClampedAudio(
         from: info.audioTrack,
-        maxDuration: info.duration,
+        matchingVideoRange: sourceRange,
         into: compAudioTrack,
         at: cursor
       )
@@ -1109,7 +1129,7 @@ public actor VideoMergeEngine {
       clipEnds.append(end)
 
       let lane = index % 2
-      let sourceRange = CMTimeRange(start: .zero, duration: clipDuration)
+      let sourceRange = CMTimeRange(start: info.videoTimeRange.start, duration: clipDuration)
       try videoTracks[lane].insertTimeRange(sourceRange, of: info.videoTrack, at: start)
 
       let destinationAudioTrack: AVMutableCompositionTrack?
@@ -1121,7 +1141,7 @@ public actor VideoMergeEngine {
 
       try await insertClampedAudio(
         from: info.audioTrack,
-        maxDuration: clipDuration,
+        matchingVideoRange: sourceRange,
         into: destinationAudioTrack,
         at: start
       )
@@ -1808,29 +1828,34 @@ public actor VideoMergeEngine {
 
     async let durationTask = asset.load(.duration)
     async let trackTimeRangeTask = videoTrack.load(.timeRange)
+    async let trackSegmentsTask = videoTrack.load(.segments)
     async let naturalSizeTask = videoTrack.load(.naturalSize)
     async let preferredTransformTask = videoTrack.load(.preferredTransform)
     async let creationDateTask = loadCreationDate(from: asset)
     async let locationTask = extractLocation(from: asset)
-    async let thumbnailTask = generateThumbnail(for: asset)
 
     let assetDuration = try await durationTask
     let trackTimeRange = try await trackTimeRangeTask
-    let naturalSize = try await naturalSizeTask
-    let preferredTransform = try await preferredTransformTask
-    let creationDate = await creationDateTask
-    let location = await locationTask
-    let thumbnail = await thumbnailTask
+    let trackSegments = (try? await trackSegmentsTask) ?? []
 
     guard
-      let effectiveDuration = Self.effectiveVideoDuration(
+      let effectiveRange = Self.effectiveVideoTimeRange(
         trackTimeRange: trackTimeRange,
+        segments: trackSegments,
         assetDuration: assetDuration
       )
     else {
       try? FileManager.default.removeItem(at: copiedURL)
       throw VideoMergeError.unreadableVideo
     }
+
+    async let thumbnailTask = generateThumbnail(for: asset, at: effectiveRange.start)
+
+    let naturalSize = try await naturalSizeTask
+    let preferredTransform = try await preferredTransformTask
+    let creationDate = await creationDateTask
+    let location = await locationTask
+    let thumbnail = await thumbnailTask
 
     let resolvedFilename: String
     if let suggestedName = provider.suggestedName, !suggestedName.isEmpty {
@@ -1842,7 +1867,7 @@ public actor VideoMergeEngine {
     return ClipItem(
       fileURL: copiedURL,
       assetLocalIdentifier: assetLocalIdentifier,
-      duration: effectiveDuration.seconds,
+      duration: effectiveRange.duration.seconds,
       thumbnail: thumbnail,
       naturalSize: naturalSize,
       preferredTransform: preferredTransform,
@@ -1899,10 +1924,10 @@ public actor VideoMergeEngine {
     }
   }
 
-  private func generateThumbnail(for asset: AVURLAsset) async -> UIImage? {
+  private func generateThumbnail(for asset: AVURLAsset, at time: CMTime = .zero) async -> UIImage? {
     await thumbnailGenerator.generateThumbnail(
       for: asset,
-      at: .zero,
+      at: time,
       maximumSize: Self.thumbnailMaxSize
     )
   }
@@ -2067,22 +2092,94 @@ public actor VideoMergeEngine {
 
   // MARK: - Composition Utility Helpers
 
-  private nonisolated static func effectiveVideoDuration(
+  private nonisolated static func activeTrackTimeRange(
     trackTimeRange: CMTimeRange,
+    segments: [AVAssetTrackSegment]
+  ) -> CMTimeRange {
+    var firstNonEmptyStart: CMTime?
+    var lastNonEmptyEnd: CMTime?
+
+    for segment in segments where !segment.isEmpty {
+      let target = segment.timeMapping.target
+      guard
+        target.isValid,
+        target.start.isNumeric,
+        target.duration.isNumeric,
+        CMTimeCompare(target.duration, .zero) > 0
+      else {
+        continue
+      }
+
+      if let currentStart = firstNonEmptyStart {
+        firstNonEmptyStart = CMTimeMinimum(currentStart, target.start)
+      } else {
+        firstNonEmptyStart = target.start
+      }
+
+      if let currentEnd = lastNonEmptyEnd {
+        lastNonEmptyEnd = CMTimeMaximum(currentEnd, target.end)
+      } else {
+        lastNonEmptyEnd = target.end
+      }
+    }
+
+    if let firstNonEmptyStart, let lastNonEmptyEnd, CMTimeCompare(lastNonEmptyEnd, firstNonEmptyStart) > 0 {
+      return CMTimeRange(start: firstNonEmptyStart, end: lastNonEmptyEnd)
+    }
+
+    return trackTimeRange
+  }
+
+  private nonisolated static func effectiveVideoTimeRange(
+    trackTimeRange: CMTimeRange,
+    segments: [AVAssetTrackSegment] = [],
     assetDuration: CMTime
-  ) -> CMTime? {
-    let duration: CMTime
-    if trackTimeRange.duration.isValid, trackTimeRange.duration.seconds > 0.05 {
-      duration = CMTimeMinimum(trackTimeRange.duration, assetDuration)
+  ) -> CMTimeRange? {
+    let activeRange = activeTrackTimeRange(trackTimeRange: trackTimeRange, segments: segments)
+
+    let start: CMTime
+    if activeRange.start.isValid,
+      activeRange.start.isNumeric,
+      CMTimeCompare(activeRange.start, .zero) > 0
+    {
+      start = activeRange.start
     } else {
-      duration = assetDuration
+      start = .zero
+    }
+
+    let remainingAssetDuration: CMTime?
+    if assetDuration.isValid, assetDuration.isNumeric {
+      let remaining = CMTimeSubtract(assetDuration, start)
+      if CMTimeCompare(remaining, .zero) > 0 {
+        remainingAssetDuration = remaining
+      } else {
+        return nil
+      }
+    } else {
+      remainingAssetDuration = nil
+    }
+
+    let duration: CMTime
+    if activeRange.duration.isValid,
+      activeRange.duration.isNumeric,
+      activeRange.duration.seconds > 0.05
+    {
+      if let remainingAssetDuration {
+        duration = CMTimeMinimum(activeRange.duration, remainingAssetDuration)
+      } else {
+        duration = activeRange.duration
+      }
+    } else if let remainingAssetDuration {
+      duration = remainingAssetDuration
+    } else {
+      return nil
     }
 
     guard duration.isValid, duration.isNumeric, duration.seconds > 0 else {
       return nil
     }
 
-    return duration
+    return CMTimeRange(start: start, duration: duration)
   }
 
   private func evenRenderSize(for firstTrack: LoadedTrackInfo) -> CGSize {
@@ -2117,13 +2214,33 @@ public actor VideoMergeEngine {
     return CMTime(value: 1, timescale: clampedFPS)
   }
 
-  private func clampedAudioRange(
+  private func clampedAudioPlacement(
     for audioTrack: AVAssetTrack,
-    maxDuration: CMTime
-  ) async throws -> CMTimeRange {
-    let trackRange = try await audioTrack.load(.timeRange)
-    let effectiveDuration = CMTimeMinimum(trackRange.duration, maxDuration)
-    return CMTimeRange(start: .zero, duration: effectiveDuration)
+    matchingVideoRange videoRange: CMTimeRange,
+    at insertionTime: CMTime
+  ) async throws -> (sourceRange: CMTimeRange, destinationStart: CMTime)? {
+    async let trackRangeTask = audioTrack.load(.timeRange)
+    async let segmentsTask = audioTrack.load(.segments)
+    let rawTrackRange = try await trackRangeTask
+    let segments = (try? await segmentsTask) ?? []
+    let trackRange = Self.activeTrackTimeRange(trackTimeRange: rawTrackRange, segments: segments)
+    guard trackRange.isValid, videoRange.isValid else {
+      return nil
+    }
+
+    let overlap = CMTimeRangeGetIntersection(trackRange, otherRange: videoRange)
+    guard
+      overlap.isValid,
+      !overlap.isEmpty,
+      overlap.duration.isNumeric,
+      CMTimeCompare(overlap.duration, .zero) > 0
+    else {
+      return nil
+    }
+
+    let relativeOffset = CMTimeMaximum(.zero, CMTimeSubtract(overlap.start, videoRange.start))
+    let destinationStart = CMTimeAdd(insertionTime, relativeOffset)
+    return (sourceRange: overlap, destinationStart: destinationStart)
   }
 }
 
