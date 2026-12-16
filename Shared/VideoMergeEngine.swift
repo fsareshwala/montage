@@ -155,9 +155,10 @@ public actor VideoMergeEngine {
   /// Brief fade-out applied at the cut point when auto-trim shortens the output.
   private static let autoTrimFadeOutSeconds: TimeInterval = 0.3
 
-  /// Compiled ISO 6709 coordinate regex reused across clip metadata extractions.
+  /// Compiled anchored ISO 6709 coordinate regex supporting decimal degrees, degrees-minutes,
+  /// degrees-minutes-seconds, optional altitude, and optional CRS suffix (e.g. `CRSWGS_84`).
   private nonisolated static let iso6709Regex = try? NSRegularExpression(
-    pattern: #"([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)?"#
+    pattern: #"^([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)?(?:CRS[A-Za-z0-9_.-]+)?$"#
   )
 
   private let assetExporter: any VideoAssetExporting
@@ -1902,7 +1903,9 @@ public actor VideoMergeEngine {
     return Self.parseISO6709Location(isoString)
   }
 
-  /// Parses QuickTime ISO 6709 GPS coordinates such as `+37.7749-122.4194+015.000/`.
+  /// Parses QuickTime ISO 6709 GPS coordinates in decimal degrees (`+37.7749-122.4194+015.000/`),
+  /// degrees-minutes (`+3746.494-12225.164/`), or degrees-minutes-seconds (`+374629.64-1222509.84/`),
+  /// returning `nil` for malformed or out-of-range coordinates.
   nonisolated static func parseISO6709Location(_ isoString: String) -> CLLocation? {
     let trimmed = isoString.trimmingCharacters(in: CharacterSet(charactersIn: "/ \n\t"))
     guard let regex = Self.iso6709Regex,
@@ -1912,18 +1915,36 @@ public actor VideoMergeEngine {
       ),
       let latRange = Range(match.range(at: 1), in: trimmed),
       let lonRange = Range(match.range(at: 2), in: trimmed),
-      let latitude = Double(trimmed[latRange]),
-      let longitude = Double(trimmed[lonRange])
+      let latitude = parseISO6709Angle(
+        trimmed[latRange],
+        maxDegreeDigits: 2,
+        maxAbsDegrees: 90.0
+      ),
+      let longitude = parseISO6709Angle(
+        trimmed[lonRange],
+        maxDegreeDigits: 3,
+        maxAbsDegrees: 180.0
+      )
     else {
       return nil
     }
 
-    if match.range(at: 3).location != NSNotFound,
-      let altRange = Range(match.range(at: 3), in: trimmed),
-      let altitude = Double(trimmed[altRange])
-    {
+    let coordinate = CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    guard CLLocationCoordinate2DIsValid(coordinate) else {
+      return nil
+    }
+
+    if match.range(at: 3).location != NSNotFound {
+      guard
+        let altRange = Range(match.range(at: 3), in: trimmed),
+        let altitude = Double(trimmed[altRange]),
+        altitude.isFinite
+      else {
+        return nil
+      }
+
       return CLLocation(
-        coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: longitude),
+        coordinate: coordinate,
         altitude: altitude,
         horizontalAccuracy: kCLLocationAccuracyBest,
         verticalAccuracy: kCLLocationAccuracyBest,
@@ -1932,6 +1953,92 @@ public actor VideoMergeEngine {
     }
 
     return CLLocation(latitude: latitude, longitude: longitude)
+  }
+
+  private nonisolated static func parseISO6709Angle(
+    _ token: Substring,
+    maxDegreeDigits: Int,
+    maxAbsDegrees: Double
+  ) -> Double? {
+    guard let signChar = token.first else {
+      return nil
+    }
+
+    let sign: Double
+    if signChar == "-" {
+      sign = -1.0
+    } else if signChar == "+" {
+      sign = 1.0
+    } else {
+      return nil
+    }
+
+    let unsigned = token.dropFirst()
+    let integerDigits: Substring
+    let fractionSuffix: String
+    if let dotIndex = unsigned.firstIndex(of: ".") {
+      integerDigits = unsigned[..<dotIndex]
+      fractionSuffix = String(unsigned[dotIndex...])
+    } else {
+      integerDigits = unsigned
+      fractionSuffix = ""
+    }
+
+    let digitCount = integerDigits.count
+    if digitCount >= 1 && digitCount <= maxDegreeDigits {
+      guard let degrees = Double(unsigned), degrees >= 0, degrees <= maxAbsDegrees else {
+        return nil
+      }
+
+      return sign * degrees
+    }
+
+    if digitCount == maxDegreeDigits + 2 {
+      let degreesText = integerDigits.prefix(maxDegreeDigits)
+      let minutesText = String(integerDigits.suffix(2)) + fractionSuffix
+      guard
+        let degrees = Double(degreesText),
+        let minutes = Double(minutesText),
+        minutes >= 0,
+        minutes < 60
+      else {
+        return nil
+      }
+
+      let totalDegrees = degrees + (minutes / 60.0)
+      guard totalDegrees <= maxAbsDegrees else {
+        return nil
+      }
+
+      return sign * totalDegrees
+    }
+
+    if digitCount == maxDegreeDigits + 4 {
+      let degreesText = integerDigits.prefix(maxDegreeDigits)
+      let afterDegrees = integerDigits.dropFirst(maxDegreeDigits)
+      let minutesText = afterDegrees.prefix(2)
+      let secondsText = String(afterDegrees.suffix(2)) + fractionSuffix
+      guard
+        let degrees = Double(degreesText),
+        let minutes = Double(minutesText),
+        let seconds = Double(secondsText),
+        minutes >= 0,
+        minutes < 60,
+        seconds >= 0,
+        seconds < 60
+      else {
+        return nil
+      }
+
+      let totalDegrees = degrees + (minutes / 60.0) + (seconds / 3600.0)
+      guard totalDegrees <= maxAbsDegrees else {
+        return nil
+      }
+
+      return sign * totalDegrees
+    }
+
+    return nil
   }
 
   // MARK: - Composition Utility Helpers
@@ -2055,7 +2162,7 @@ nonisolated final class SystemPhotoLibraryController: PhotoLibraryControlling {
         creationRequest.creationDate = creationDate
       }
 
-      if let location {
+      if let location, CLLocationCoordinate2DIsValid(location.coordinate) {
         creationRequest.location = location
       }
 
