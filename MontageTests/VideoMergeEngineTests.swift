@@ -1591,6 +1591,15 @@ struct VideoMergeEngineTests {
       creationDate: rawCameraDate,
       filename: "IMG_9999.MOV"
     )
+    // Clip 5: Untimestamped clip (or Limited Photo Access clip absent from visible PHAssets)
+    // whose duration and 1080p dimensions match an unrelated library video, but filename does not.
+    let untimestampedUnrelatedClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/04_forwarded_clip.mp4"),
+      duration: 11.05,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      creationDate: nil,
+      filename: "forwarded_clip.mp4"
+    )
 
     let olderCandidate = VideoMergeEngine.PhotoAssetCandidate(
       localIdentifier: "ASSET-OLDER",
@@ -1631,7 +1640,7 @@ struct VideoMergeEngineTests {
       pixelWidth: 1080,
       pixelHeight: 1920,
       creationDate: adjustedPhotosDate,
-      location: nil
+      location: adjustedLocation
     ) {
       ["IMG_3109.MOV"]
     }
@@ -1643,6 +1652,7 @@ struct VideoMergeEngineTests {
         olderTimestampedClip,
         untimestampedClip,
         unrelatedDateMismatchClip,
+        untimestampedUnrelatedClip,
       ],
       directCandidatesByID: [:],
       timestampedCandidates: [olderCandidate],
@@ -1652,9 +1662,9 @@ struct VideoMergeEngineTests {
       }
     )
 
-    // Older timestamped clip matched in Phase 1, so only the 3 remaining clips enter fallback.
+    // Older timestamped clip matched in Phase 1, so only the 4 remaining clips enter fallback.
     #expect(!fallbackRequestedIDs.contains(olderTimestampedClip.id))
-    #expect(fallbackRequestedIDs.count == 3)
+    #expect(fallbackRequestedIDs.count == 4)
 
     // Clip 1 adopts the Photos-adjusted date and GPS location.
     #expect(resolved[0].assetLocalIdentifier == "ASSET-ADJUSTED")
@@ -1672,6 +1682,11 @@ struct VideoMergeEngineTests {
     // Clip 4 must NOT false-match an unrelated video of identical duration/dimensions when dates differ.
     #expect(resolved[3].assetLocalIdentifier == nil)
     #expect(resolved[3].creationDate == rawCameraDate)
+
+    // Clip 5 must NOT false-match an unrelated 1080p video of identical duration when untimestamped.
+    #expect(resolved[4].assetLocalIdentifier == nil)
+    #expect(resolved[4].creationDate == nil)
+    #expect(resolved[4].location == nil)
   }
 }
 

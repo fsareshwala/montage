@@ -1678,17 +1678,21 @@ public actor VideoMergeEngine {
       }
 
       var score = 0
+      var hasDateMatch = false
       var hasLargeDateMismatch = false
 
       // Strongest signal: matching creation timestamp within 2 seconds.
-      // If the user adjusted the clip's date in Apple Photos (> 10s delta), only allow a match
-      // when both pixel dimensions and original filename match.
+      // If the user adjusted the clip's date in Apple Photos (> 10s delta) or either side lacks a
+      // timestamp, require an original filename match so duration + dimensions alone cannot
+      // false-match an unrelated video.
       if let clipDate = clip.creationDate, let assetDate = candidate.creationDate {
         let dateDelta = abs(assetDate.timeIntervalSince(clipDate))
         if dateDelta <= 2.0 {
           score += 60
+          hasDateMatch = true
         } else if dateDelta <= 10.0 {
           score += 20
+          hasDateMatch = true
         } else {
           hasLargeDateMismatch = true
         }
@@ -1736,7 +1740,7 @@ public actor VideoMergeEngine {
         }
       }
 
-      if hasLargeDateMismatch, !hasNameMatch {
+      if !hasDateMatch, !hasNameMatch {
         continue
       }
 
