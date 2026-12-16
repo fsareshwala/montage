@@ -833,14 +833,12 @@ public actor VideoMergeEngine {
       }
 
       // Prefer the video track's valid duration when available to avoid trailing blank frames.
-      let duration: CMTime
-      if trackTimeRange.duration.isValid, trackTimeRange.duration.seconds > 0.05 {
-        duration = CMTimeMinimum(trackTimeRange.duration, assetDuration)
-      } else {
-        duration = assetDuration
-      }
-
-      guard duration.isValid, duration.seconds > 0 else {
+      guard
+        let duration = Self.effectiveVideoDuration(
+          trackTimeRange: trackTimeRange,
+          assetDuration: assetDuration
+        )
+      else {
         throw VideoMergeError.unreadableVideo
       }
 
@@ -1623,18 +1621,30 @@ public actor VideoMergeEngine {
     }
 
     async let durationTask = asset.load(.duration)
+    async let trackTimeRangeTask = videoTrack.load(.timeRange)
     async let naturalSizeTask = videoTrack.load(.naturalSize)
     async let preferredTransformTask = videoTrack.load(.preferredTransform)
     async let creationDateTask = loadCreationDate(from: asset)
     async let locationTask = extractLocation(from: asset)
     async let thumbnailTask = generateThumbnail(for: asset)
 
-    let duration = try await durationTask
+    let assetDuration = try await durationTask
+    let trackTimeRange = try await trackTimeRangeTask
     let naturalSize = try await naturalSizeTask
     let preferredTransform = try await preferredTransformTask
     let creationDate = await creationDateTask
     let location = await locationTask
     let thumbnail = await thumbnailTask
+
+    guard
+      let effectiveDuration = Self.effectiveVideoDuration(
+        trackTimeRange: trackTimeRange,
+        assetDuration: assetDuration
+      )
+    else {
+      try? FileManager.default.removeItem(at: copiedURL)
+      throw VideoMergeError.unreadableVideo
+    }
 
     let resolvedFilename: String
     if let suggestedName = provider.suggestedName, !suggestedName.isEmpty {
@@ -1646,7 +1656,7 @@ public actor VideoMergeEngine {
     return ClipItem(
       fileURL: copiedURL,
       assetLocalIdentifier: assetLocalIdentifier,
-      duration: max(0, duration.seconds),
+      duration: effectiveDuration.seconds,
       thumbnail: thumbnail,
       naturalSize: naturalSize,
       preferredTransform: preferredTransform,
@@ -1764,6 +1774,24 @@ public actor VideoMergeEngine {
   }
 
   // MARK: - Composition Utility Helpers
+
+  private nonisolated static func effectiveVideoDuration(
+    trackTimeRange: CMTimeRange,
+    assetDuration: CMTime
+  ) -> CMTime? {
+    let duration: CMTime
+    if trackTimeRange.duration.isValid, trackTimeRange.duration.seconds > 0.05 {
+      duration = CMTimeMinimum(trackTimeRange.duration, assetDuration)
+    } else {
+      duration = assetDuration
+    }
+
+    guard duration.isValid, duration.isNumeric, duration.seconds > 0 else {
+      return nil
+    }
+
+    return duration
+  }
 
   private func evenRenderSize(for firstTrack: LoadedTrackInfo) -> CGSize {
     let oriented = ClipItem.orientedSize(
