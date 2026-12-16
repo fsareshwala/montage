@@ -1354,6 +1354,84 @@ struct VideoMergeEngineTests {
     #expect(abs(transitionExported - 3.5) < 0.25)
   }
 
+  @Test("Clips with non-overlapping audio tracks prune empty composition audio lanes and export cleanly")
+  func mergeClipsWithDisjointAudioTrackPrunesEmptyAudioLanes() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let rawSourceURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "disjoint_raw.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 3.0,
+      color: .red,
+      includeAudio: true
+    )
+
+    // Stage a clip whose audio track occupies [0.0s, 1.0s] while the active video track
+    // starts at 2.0s ([2.0s, 5.0s]), yielding zero audio/video intersection.
+    let rawAsset = AVURLAsset(url: rawSourceURL)
+    let rawVideo = try #require(try await rawAsset.loadTracks(withMediaType: .video).first)
+    let rawAudio = try #require(try await rawAsset.loadTracks(withMediaType: .audio).first)
+
+    let stagedComposition = AVMutableComposition()
+    let stagedVideo = try #require(
+      stagedComposition.addMutableTrack(
+        withMediaType: .video,
+        preferredTrackID: kCMPersistentTrackID_Invalid
+      )
+    )
+    let stagedAudio = try #require(
+      stagedComposition.addMutableTrack(
+        withMediaType: .audio,
+        preferredTrackID: kCMPersistentTrackID_Invalid
+      )
+    )
+    try stagedVideo.insertTimeRange(
+      CMTimeRange(start: .zero, duration: CMTime(seconds: 3.0, preferredTimescale: 600)),
+      of: rawVideo,
+      at: CMTime(seconds: 2.0, preferredTimescale: 600)
+    )
+    try stagedAudio.insertTimeRange(
+      CMTimeRange(start: .zero, duration: CMTime(seconds: 1.0, preferredTimescale: 600)),
+      of: rawAudio,
+      at: .zero
+    )
+
+    let disjointURL = dir.appendingPathComponent("disjoint_audio.mov")
+    try await VideoAssetExporter.shared.export(
+      composition: stagedComposition,
+      presetName: AVAssetExportPresetPassthrough,
+      videoComposition: nil,
+      audioMix: nil,
+      timeRange: nil,
+      outputURL: disjointURL,
+      fileType: .mov,
+      onProgress: { _ in }
+    )
+
+    let clip1 = makeClipItem(from: disjointURL, duration: 3.0)
+    let clip2 = makeClipItem(from: disjointURL, duration: 3.0)
+    let outputURL = dir.appendingPathComponent("merged_disjoint_audio.mov")
+    let config = MergeConfiguration(
+      transitionStyle: .crossDissolve,
+      autoTrimEnabled: true,
+      autoTrimInterval: .fiveSeconds
+    )
+
+    let outputDuration = try await VideoMergeEngine().mergeToFile(
+      clips: [clip1, clip2],
+      configuration: config,
+      outputURL: outputURL
+    )
+    let exportedAsset = AVURLAsset(url: outputURL)
+    #expect(abs(outputDuration - 5.0) < 0.25)
+    #expect(try await exportedAsset.loadTracks(withMediaType: .video).count == 1)
+    #expect(try await exportedAsset.loadTracks(withMediaType: .audio).isEmpty)
+  }
+
   @Test("loadClips preserves track transforms so ClipOrientationAudit flags mixed orientations")
   func loadClipsDetectsMixedOrientationsAndUpdatesAuditOnReorder() async throws {
     let dir = try makeTempDirectory()
