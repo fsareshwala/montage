@@ -747,13 +747,16 @@ struct ShareExtensionViewModelTests {
       analyticsRecorder.record(event)
     }
 
+    var cancelCount = 0
     let viewModel = ShareExtensionViewModel(
       extensionItems: [],
       settings: settings,
       engine: mockEngine,
       analytics: analytics,
       completionDismissDelayMilliseconds: 0,
-      onCancel: {},
+      onCancel: {
+        cancelCount += 1
+      },
       onComplete: {}
     )
 
@@ -764,6 +767,7 @@ struct ShareExtensionViewModelTests {
     viewModel.presentVideoPicker()
     #expect(viewModel.isShowingVideoPicker == true)
     viewModel.handleExtensionDisappear()
+    #expect(cancelCount == 0)
     #expect(mockEngine.cleanedAllClipIDs.isEmpty)
     #expect(!analyticsRecorder.snapshot().contains(where: { $0.name == "share_dismissed" }))
     viewModel.handlePickedVideos([])
@@ -776,16 +780,19 @@ struct ShareExtensionViewModelTests {
     viewModel.mergePhase = nil
     #expect(viewModel.blocksInteractiveDismissal == false)
 
-    // Swipe-down dismissal cleans up staged files and logs share_dismissed exactly once.
+    // Swipe-down dismissal cancels the extension request, cleans up staged files, and logs share_dismissed once.
     viewModel.handleExtensionDisappear()
+    #expect(cancelCount == 1)
     #expect(mockEngine.cleanedAllClipIDs == [clip1.id, clip2.id])
     let dismissEventsAfterDisappear = analyticsRecorder.snapshot().filter {
       return $0.name == "share_dismissed"
     }
     #expect(dismissEventsAfterDisappear.count == 1)
 
-    // Subsequent cancelAndDismiss or repeated disappear must not double-log share_dismissed.
+    // Subsequent cancelAndDismiss or repeated disappear must not double-cancel or double-log share_dismissed.
     viewModel.cancelAndDismiss()
+    viewModel.handleExtensionDisappear()
+    #expect(cancelCount == 1)
     let dismissEventsAfterCancel = analyticsRecorder.snapshot().filter {
       return $0.name == "share_dismissed"
     }
