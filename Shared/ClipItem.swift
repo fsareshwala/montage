@@ -624,6 +624,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
   public let id: UUID
   public let fileURL: URL
   public let assetLocalIdentifier: String?
+  public let hasResolvedPhotoAsset: Bool
   public let duration: TimeInterval
   public let thumbnail: UIImage?
   public let naturalSize: CGSize
@@ -636,6 +637,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     id: UUID = UUID(),
     fileURL: URL,
     assetLocalIdentifier: String? = nil,
+    hasResolvedPhotoAsset: Bool = false,
     duration: TimeInterval,
     thumbnail: UIImage? = nil,
     naturalSize: CGSize,
@@ -647,6 +649,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     self.id = id
     self.fileURL = fileURL
     self.assetLocalIdentifier = assetLocalIdentifier
+    self.hasResolvedPhotoAsset = hasResolvedPhotoAsset
     self.duration = duration
     self.thumbnail = thumbnail
     self.naturalSize = naturalSize
@@ -708,6 +711,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       id: id,
       fileURL: fileURL,
       assetLocalIdentifier: localIdentifier,
+      hasResolvedPhotoAsset: true,
       duration: duration,
       thumbnail: thumbnail,
       naturalSize: naturalSize,

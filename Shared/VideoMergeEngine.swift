@@ -371,9 +371,18 @@ public actor VideoMergeEngine {
     try Task.checkCancellation()
 
     // Resolve PHAsset identifiers and metadata when authorization was just granted at save time
-    // (or when any shared clip could not be matched before authorization was available).
+    // or when any clip (including PHPicker clips carrying an identifier loaded while
+    // authorization was .notDetermined) has not yet been enriched from PhotoKit.
+    let needsPhotoAssetResolution = clips.contains { clip in
+      if clip.hasResolvedPhotoAsset {
+        return false
+      } else {
+        return true
+      }
+    }
+
     let resolvedClips: [ClipItem]
-    if !wasAuthorizedBeforePrompt || clips.contains(where: { $0.assetLocalIdentifier == nil }) {
+    if !wasAuthorizedBeforePrompt || needsPhotoAssetResolution {
       resolvedClips = photoLibrary.resolvePhotoAssets(
         for: clips,
         defaultResolver: { [self] pendingClips in
@@ -418,7 +427,15 @@ public actor VideoMergeEngine {
       0,
       Int(((ProcessInfo.processInfo.systemUptime - processingStartTime) * 1000.0).rounded())
     )
-    let sourceAssetIdentifiers = resolvedClips.compactMap(\.assetLocalIdentifier)
+    var seenSourceIdentifiers: Set<String> = []
+    var sourceAssetIdentifiers: [String] = []
+    for clip in resolvedClips {
+      if let identifier = clip.assetLocalIdentifier,
+        seenSourceIdentifiers.insert(identifier).inserted
+      {
+        sourceAssetIdentifiers.append(identifier)
+      }
+    }
 
     return MergeResult(
       savedAssetIdentifier: savedID,
@@ -1704,26 +1721,42 @@ public actor VideoMergeEngine {
 
     let remainingClips = fallbackIndices.map { resolvedClips[$0] }
     let fallbackCandidates = fallbackCandidatesLoader(remainingClips)
-    guard !fallbackCandidates.isEmpty else {
-      return resolvedClips
-    }
 
     var combinedCandidates = timestampedCandidates
     var seenCandidateIDs = Set(timestampedCandidates.map(\.localIdentifier))
+
+    let sortedDirectCandidates = directCandidatesByID.values.sorted { lhs, rhs in
+      return lhs.localIdentifier < rhs.localIdentifier
+    }
+
+    for candidate in sortedDirectCandidates where !seenCandidateIDs.contains(candidate.localIdentifier) {
+      seenCandidateIDs.insert(candidate.localIdentifier)
+      combinedCandidates.append(candidate)
+    }
+
     for candidate in fallbackCandidates where !seenCandidateIDs.contains(candidate.localIdentifier) {
       seenCandidateIDs.insert(candidate.localIdentifier)
       combinedCandidates.append(candidate)
     }
 
+    guard !combinedCandidates.isEmpty else {
+      return resolvedClips
+    }
+
     for index in fallbackIndices {
       let clip = resolvedClips[index]
-      guard
-        let matched = bestMatchingCandidate(
+      let matched =
+        bestMatchingCandidate(
           for: clip,
           candidates: combinedCandidates,
           excluding: claimedIdentifiers
         )
-      else {
+        ?? bestMatchingCandidate(
+          for: clip,
+          candidates: combinedCandidates,
+          excluding: []
+        )
+      guard let matched else {
         continue
       }
 

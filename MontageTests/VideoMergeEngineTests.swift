@@ -1831,15 +1831,24 @@ struct VideoMergeEngineTests {
       promptResult: .authorized
     ) { clips in
       return clips.enumerated().map { index, clip in
-        if index == 0 {
+        let resolvedID: String
+        if let existingID = clip.assetLocalIdentifier {
+          resolvedID = existingID
+        } else if index == 0 {
+          resolvedID = "ASSET-FIRST"
+        } else {
+          resolvedID = "ASSET-SECOND"
+        }
+
+        if resolvedID == "ASSET-FIRST" {
           return clip.updatingPhotoAsset(
-            localIdentifier: "ASSET-FIRST",
+            localIdentifier: resolvedID,
             creationDate: resolvedDate,
             location: resolvedLocation
           )
         } else {
           return clip.updatingPhotoAsset(
-            localIdentifier: "ASSET-SECOND",
+            localIdentifier: resolvedID,
             creationDate: nil,
             location: nil
           )
@@ -1890,7 +1899,52 @@ struct VideoMergeEngineTests {
       Issue.record("Expected saveVideo to receive a temporary export URL")
     }
 
-    // 3. Denied Photo Library authorization fails early before exporting.
+    // 3. Retrying mergeAndSave for PHPicker clips carrying assetLocalIdentifier without resolved
+    // metadata still resolves Clip 1's date and GPS even after authorization is already granted,
+    // and deduplicates repeated source asset IDs.
+    let pickerDuplicateClips = [
+      ClipItem(
+        fileURL: loadedClips[0].fileURL,
+        assetLocalIdentifier: "ASSET-FIRST",
+        duration: loadedClips[0].duration,
+        naturalSize: loadedClips[0].naturalSize
+      ),
+      ClipItem(
+        fileURL: loadedClips[1].fileURL,
+        assetLocalIdentifier: "ASSET-FIRST",
+        duration: loadedClips[1].duration,
+        naturalSize: loadedClips[1].naturalSize
+      ),
+    ]
+    let retryResult = try await engine.mergeAndSave(
+      clips: pickerDuplicateClips,
+      configuration: MergeConfiguration()
+    )
+    #expect(mockPhotoLibrary.resolveCallCount == 2)
+    #expect(retryResult.preservedCreationDate == true)
+    #expect(retryResult.preservedLocation == true)
+    #expect(retryResult.sourceAssetIdentifiers == ["ASSET-FIRST"])
+
+    // Already-resolved clips skip redundant PhotoKit resolution calls.
+    let alreadyResolvedClips = [
+      pickerDuplicateClips[0].updatingPhotoAsset(
+        localIdentifier: "ASSET-FIRST",
+        creationDate: resolvedDate,
+        location: resolvedLocation
+      ),
+      pickerDuplicateClips[1].updatingPhotoAsset(
+        localIdentifier: "ASSET-SECOND",
+        creationDate: nil,
+        location: nil
+      ),
+    ]
+    _ = try await engine.mergeAndSave(
+      clips: alreadyResolvedClips,
+      configuration: MergeConfiguration()
+    )
+    #expect(mockPhotoLibrary.resolveCallCount == 2)
+
+    // 4. Denied Photo Library authorization fails early before exporting.
     let deniedExporter = MockVideoAssetExporter(results: [.success])
     let deniedEngine = VideoMergeEngine(
       assetExporter: deniedExporter,
@@ -2048,6 +2102,30 @@ struct VideoMergeEngineTests {
     #expect(resolved[4].assetLocalIdentifier == nil)
     #expect(resolved[4].creationDate == nil)
     #expect(resolved[4].location == nil)
+
+    // Duplicate-clip case: Clip 1 shared while .notDetermined (assetLocalIdentifier == nil)
+    // alongside the same video picked via Add Video (assetLocalIdentifier == "ASSET-ADJUSTED")
+    // still enriches Clip 1 with its Photos-adjusted creationDate and GPS location.
+    let pickerCopyOfAdjustedClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/05_IMG_4821.MOV"),
+      assetLocalIdentifier: "ASSET-ADJUSTED",
+      duration: 14.2,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      creationDate: rawCameraDate,
+      filename: "IMG_4821.MOV"
+    )
+    let duplicateResolved = VideoMergeEngine.matchClipsToCandidates(
+      clips: [adjustedDateClip, olderTimestampedClip, pickerCopyOfAdjustedClip],
+      directCandidatesByID: ["ASSET-ADJUSTED": adjustedCandidate],
+      timestampedCandidates: [olderCandidate],
+      fallbackCandidatesLoader: { _ in
+        return []
+      }
+    )
+    #expect(duplicateResolved[0].assetLocalIdentifier == "ASSET-ADJUSTED")
+    #expect(duplicateResolved[0].creationDate == adjustedPhotosDate)
+    #expect(duplicateResolved[0].location?.coordinate.latitude == 34.0522)
+    #expect(duplicateResolved[2].assetLocalIdentifier == "ASSET-ADJUSTED")
   }
 }
 
