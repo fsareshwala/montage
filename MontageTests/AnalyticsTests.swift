@@ -555,6 +555,155 @@ struct AnalyticsTests {
     #expect(normalOutcomes.snapshot() == [true])
   }
 
+  @Test("Background flush awaits Firebase worker barrier, skips empty reschedules, and handles barrier expiration")
+  func backgroundFlushWorkerBarrierAndConditionalScheduling() {
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("MontageAnalyticsBGFlush-\(UUID().uuidString)", isDirectory: true)
+    defer {
+      try? FileManager.default.removeItem(at: tempDir)
+    }
+
+    let queue = AppGroupAnalyticsQueue(directoryURL: tempDir, maxQueuedRecords: 10)
+    #expect(AnalyticsBackgroundFlushScheduler.shouldScheduleFlush(for: queue) == false)
+
+    // 1. Empty queue completes synchronously without hopping to worker barrier or rescheduling.
+    let emptyOutcomes = LockedRecorder<Bool>()
+    let emptyState = BackgroundFlushTaskState { success in
+      emptyOutcomes.record(success)
+    }
+    var emptyBarrierCalled = false
+    var emptyRescheduled = false
+    FirebaseAnalyticsLogger.performBackgroundFlush(
+      from: queue,
+      taskState: emptyState,
+      configure: {
+        return true
+      },
+      drainQueue: { targetQueue, shouldContinue in
+        return targetQueue.drain(while: shouldContinue) { _ in }
+      },
+      scheduleRemainingFlush: { targetQueue in
+        if AnalyticsBackgroundFlushScheduler.shouldScheduleFlush(for: targetQueue) {
+          emptyRescheduled = true
+        }
+      },
+      awaitWorkerBarrier: { completion in
+        emptyBarrierCalled = true
+        completion()
+      }
+    )
+
+    #expect(emptyBarrierCalled == false)
+    #expect(emptyRescheduled == false)
+    #expect(emptyOutcomes.snapshot() == [true])
+
+    // 2. Non-empty drain defers task completion until the worker-queue barrier fires and skips empty reschedule.
+    queue.enqueue(.otherAppTapped(appName: "Clean Dial"))
+    queue.enqueue(.aboutActionTapped(.privacyPolicy))
+    #expect(AnalyticsBackgroundFlushScheduler.shouldScheduleFlush(for: queue) == true)
+
+    let barrierOutcomes = LockedRecorder<Bool>()
+    let barrierState = BackgroundFlushTaskState { success in
+      barrierOutcomes.record(success)
+    }
+    var pendingBarrierCompletion: (@Sendable () -> Void)?
+    var barrierRescheduled = false
+
+    FirebaseAnalyticsLogger.performBackgroundFlush(
+      from: queue,
+      taskState: barrierState,
+      configure: {
+        return true
+      },
+      drainQueue: { targetQueue, shouldContinue in
+        return targetQueue.drain(while: shouldContinue) { _ in }
+      },
+      scheduleRemainingFlush: { targetQueue in
+        if AnalyticsBackgroundFlushScheduler.shouldScheduleFlush(for: targetQueue) {
+          barrierRescheduled = true
+        }
+      },
+      awaitWorkerBarrier: { completion in
+        pendingBarrierCompletion = completion
+      }
+    )
+
+    #expect(queue.pendingCount() == 0)
+    #expect(AnalyticsBackgroundFlushScheduler.shouldScheduleFlush(for: queue) == false)
+    #expect(barrierRescheduled == false)
+    #expect(barrierOutcomes.snapshot().isEmpty)
+
+    pendingBarrierCompletion?()
+    #expect(barrierOutcomes.snapshot() == [true])
+
+    // 3. Expiration while worker barrier is in flight completes once with false; mid-drain expiry reschedules remaining items.
+    queue.enqueue(.otherAppTapped(appName: "Item-1"))
+    queue.enqueue(.otherAppTapped(appName: "Item-2"))
+
+    let expiredBarrierOutcomes = LockedRecorder<Bool>()
+    let expiredBarrierState = BackgroundFlushTaskState { success in
+      expiredBarrierOutcomes.record(success)
+    }
+    var lateBarrierCompletion: (@Sendable () -> Void)?
+    var partialRescheduled = false
+    var drainedSoFar = 0
+
+    FirebaseAnalyticsLogger.performBackgroundFlush(
+      from: queue,
+      taskState: expiredBarrierState,
+      configure: {
+        return true
+      },
+      drainQueue: { targetQueue, shouldContinue in
+        return targetQueue.drain(while: shouldContinue) { _ in
+          drainedSoFar += 1
+          if drainedSoFar == 1 {
+            expiredBarrierState.markExpiredAndCompleteIfNeeded()
+          }
+        }
+      },
+      scheduleRemainingFlush: { targetQueue in
+        if AnalyticsBackgroundFlushScheduler.shouldScheduleFlush(for: targetQueue) {
+          partialRescheduled = true
+        }
+      },
+      awaitWorkerBarrier: { completion in
+        lateBarrierCompletion = completion
+      }
+    )
+
+    #expect(queue.pendingCount() == 1)
+    #expect(partialRescheduled == true)
+    #expect(lateBarrierCompletion == nil)
+    #expect(expiredBarrierOutcomes.snapshot() == [false])
+
+    // Drain last item and expire AFTER drain while awaiting the worker barrier.
+    let inFlightExpiryOutcomes = LockedRecorder<Bool>()
+    let inFlightExpiryState = BackgroundFlushTaskState { success in
+      inFlightExpiryOutcomes.record(success)
+    }
+    FirebaseAnalyticsLogger.performBackgroundFlush(
+      from: queue,
+      taskState: inFlightExpiryState,
+      configure: {
+        return true
+      },
+      drainQueue: { targetQueue, shouldContinue in
+        return targetQueue.drain(while: shouldContinue) { _ in }
+      },
+      scheduleRemainingFlush: { _ in },
+      awaitWorkerBarrier: { completion in
+        lateBarrierCompletion = completion
+      }
+    )
+
+    #expect(inFlightExpiryOutcomes.snapshot().isEmpty)
+    inFlightExpiryState.markExpiredAndCompleteIfNeeded()
+    #expect(inFlightExpiryOutcomes.snapshot() == [false])
+    lateBarrierCompletion?()
+    #expect(inFlightExpiryOutcomes.snapshot() == [false])
+  }
+
   @Test("Host app setting helpers persist values, sync user properties, and emit setting_changed only on real changes")
   @MainActor
   func hostAppSettingChangesEmitEventsAndUserProperties() {

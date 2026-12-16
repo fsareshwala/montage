@@ -12,9 +12,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     }
 
     FirebaseAnalyticsLogger.registerBackgroundFlushTaskIfNeeded()
-    _ = FirebaseAnalyticsLogger.configureIfPossible()
-    _ = FirebaseAnalyticsLogger.shared.flushQueuedEvents()
-    AnalyticsBackgroundFlushScheduler.scheduleFlushIfSupported()
+    if FirebaseAnalyticsLogger.configureIfPossible() {
+      _ = FirebaseAnalyticsLogger.shared.flushQueuedEvents()
+      AnalyticsBackgroundFlushScheduler.scheduleFlushIfNeeded()
+    }
+
     return true
   }
 }
@@ -43,8 +45,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
           if newPhase == .active {
             _ = FirebaseAnalyticsLogger.configureIfPossible()
             _ = FirebaseAnalyticsLogger.shared.flushQueuedEvents()
-          } else if newPhase == .background {
-            AnalyticsBackgroundFlushScheduler.scheduleFlushIfSupported()
+          } else if newPhase == .background, FirebaseAnalyticsLogger.isConfigured {
+            AnalyticsBackgroundFlushScheduler.scheduleFlushIfNeeded()
           }
         }
     }

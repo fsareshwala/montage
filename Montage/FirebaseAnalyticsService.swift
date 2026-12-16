@@ -91,20 +91,56 @@ nonisolated struct FirebaseAnalyticsLogger: AnalyticsLogging {
       let taskState = BackgroundFlushTaskState { success in
         taskBox.value.setTaskCompleted(success: success)
       }
-      AnalyticsBackgroundFlushScheduler.scheduleFlushIfSupported()
       task.expirationHandler = {
         taskState.markExpiredAndCompleteIfNeeded()
       }
 
-      if taskState.shouldContinueDraining {
-        _ = Self.configureIfPossible()
-        _ = Self.shared.flushQueuedEvents(
-          while: {
-            return taskState.shouldContinueDraining
-          }
-        )
-      }
+      Self.performBackgroundFlush(taskState: taskState)
+    }
+  }
 
+  /// Coordinates one background analytics drain pass: configures Firebase, drains spooled App
+  /// Group records while the task remains unexpired, reschedules a follow-up refresh only when
+  /// records remain queued, and awaits Firebase's serial worker queue before marking the task
+  /// finished whenever records were logged.
+  static func performBackgroundFlush(
+    from queue: AppGroupAnalyticsQueue = .shared,
+    taskState: BackgroundFlushTaskState,
+    configure: () -> Bool = {
+      return Self.configureIfPossible()
+    },
+    drainQueue: (AppGroupAnalyticsQueue, () -> Bool) -> Int = { targetQueue, shouldContinue in
+      return Self.shared.flushQueuedEvents(from: targetQueue, while: shouldContinue)
+    },
+    scheduleRemainingFlush: (AppGroupAnalyticsQueue) -> Void = { targetQueue in
+      AnalyticsBackgroundFlushScheduler.scheduleFlushIfNeeded(for: targetQueue)
+    },
+    awaitWorkerBarrier: (@escaping @Sendable () -> Void) -> Void = { completion in
+      Analytics.sessionID { _, _ in
+        completion()
+      }
+    }
+  ) {
+    var drainedCount = 0
+    var isConfigured = false
+    if taskState.shouldContinueDraining {
+      isConfigured = configure()
+      if isConfigured {
+        drainedCount = drainQueue(queue) {
+          return taskState.shouldContinueDraining
+        }
+      }
+    }
+
+    if isConfigured {
+      scheduleRemainingFlush(queue)
+    }
+
+    if drainedCount > 0 && isConfigured && taskState.shouldContinueDraining {
+      awaitWorkerBarrier {
+        taskState.markFinishedIfNeeded()
+      }
+    } else {
       taskState.markFinishedIfNeeded()
     }
   }
