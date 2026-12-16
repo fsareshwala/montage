@@ -453,6 +453,90 @@ struct AnalyticsTests {
     #expect(drained[1].userPropertyValue == "slide")
   }
 
+  @Test("AppGroupAnalyticsQueue serializes concurrent drains and stops cleanly on background task expiration")
+  func appGroupQueueConcurrentSerializationAndExpiration() async {
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("MontageAnalyticsQueueRace-\(UUID().uuidString)", isDirectory: true)
+    defer {
+      try? FileManager.default.removeItem(at: tempDir)
+    }
+
+    let queue = AppGroupAnalyticsQueue(directoryURL: tempDir, maxQueuedRecords: 50)
+    let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
+    for index in 0..<20 {
+      queue.enqueue(
+        .otherAppTapped(appName: "App-\(index)"),
+        now: baseDate.addingTimeInterval(TimeInterval(index))
+      )
+    }
+
+    // 1. Concurrent drains across multiple tasks must never double-deliver any record.
+    let deliveredRecorder = LockedRecorder<String>()
+    await withTaskGroup(of: Int.self) { group in
+      for _ in 0..<6 {
+        group.addTask {
+          return queue.drain { record in
+            if case .string(let name) = record.parameters?["app_name"] {
+              deliveredRecorder.record(name)
+            }
+          }
+        }
+      }
+    }
+
+    let delivered = deliveredRecorder.snapshot()
+    #expect(delivered.count == 20)
+    #expect(Set(delivered).count == 20)
+    #expect(queue.pendingCount() == 0)
+
+    // 2. Expiring BackgroundFlushTaskState mid-drain stops remaining files and completes once with false.
+    for index in 0..<4 {
+      queue.enqueue(
+        .otherAppTapped(appName: "Batch2-\(index)"),
+        now: baseDate.addingTimeInterval(TimeInterval(100 + index))
+      )
+    }
+
+    let completionOutcomes = LockedRecorder<Bool>()
+    let taskState = BackgroundFlushTaskState { success in
+      completionOutcomes.record(success)
+    }
+
+    var consumedBeforeExpiry = 0
+    let drainedBeforeExpiry = queue.drain(
+      while: {
+        return taskState.shouldContinueDraining
+      }
+    ) { _ in
+      consumedBeforeExpiry += 1
+      if consumedBeforeExpiry == 2 {
+        taskState.markExpiredAndCompleteIfNeeded()
+      }
+    }
+    taskState.markFinishedIfNeeded()
+
+    #expect(drainedBeforeExpiry == 2)
+    #expect(queue.pendingCount() == 2)
+    #expect(completionOutcomes.snapshot() == [false])
+
+    // 3. Normal non-expired completion reports true once and ignores subsequent expiration.
+    let normalOutcomes = LockedRecorder<Bool>()
+    let normalState = BackgroundFlushTaskState { success in
+      normalOutcomes.record(success)
+    }
+    let remainingDrained = queue.drain(
+      while: {
+        return normalState.shouldContinueDraining
+      }
+    ) { _ in }
+    normalState.markFinishedIfNeeded()
+    normalState.markExpiredAndCompleteIfNeeded()
+
+    #expect(remainingDrained == 2)
+    #expect(queue.pendingCount() == 0)
+    #expect(normalOutcomes.snapshot() == [true])
+  }
+
   @Test("Host app setting helpers persist values, sync user properties, and emit setting_changed only on real changes")
   @MainActor
   func hostAppSettingChangesEmitEventsAndUserProperties() {

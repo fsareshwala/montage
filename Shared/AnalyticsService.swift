@@ -977,6 +977,7 @@ public nonisolated struct QueuedAnalyticsRecord: Sendable, Codable, Equatable {
 public nonisolated struct AppGroupAnalyticsQueue: Sendable {
   public static let directoryName = "MontageAnalyticsQueue"
   public static let defaultMaxQueuedRecords = 500
+  private static let drainLock = NSLock()
 
   public static var shared: AppGroupAnalyticsQueue {
     AppGroupAnalyticsQueue(
@@ -1034,10 +1035,22 @@ public nonisolated struct AppGroupAnalyticsQueue: Sendable {
     return sortedRecordFileURLs().count
   }
 
-  /// Reads all spooled records in chronological order, invokes `consumer` for each valid record,
-  /// and deletes processed (or corrupt) files individually without disturbing concurrent writes.
+  /// Reads spooled records in chronological order while `shouldContinue` returns `true`, invokes
+  /// `consumer` for each valid record, and deletes processed (or corrupt) files individually.
+  /// Serialized across threads in the same process so concurrent foreground and background flushes
+  /// cannot double-deliver the same spooled files.
   @discardableResult
-  public func drain(into consumer: (QueuedAnalyticsRecord) -> Void) -> Int {
+  public func drain(
+    while shouldContinue: () -> Bool = {
+      return true
+    },
+    into consumer: (QueuedAnalyticsRecord) -> Void
+  ) -> Int {
+    Self.drainLock.lock()
+    defer {
+      Self.drainLock.unlock()
+    }
+
     let files = sortedRecordFileURLs()
     guard !files.isEmpty else {
       return 0
@@ -1048,6 +1061,10 @@ public nonisolated struct AppGroupAnalyticsQueue: Sendable {
     var drainedCount = 0
 
     for fileURL in files {
+      guard shouldContinue() else {
+        break
+      }
+
       guard let data = try? Data(contentsOf: fileURL) else {
         continue
       }
