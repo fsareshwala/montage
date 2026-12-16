@@ -552,6 +552,57 @@ struct VideoMergeEngineTests {
     #expect(abs(exportedDuration - expected) < 0.25)
   }
 
+  @Test("frameDuration preserves 24, 25, 30, 50, and 60 fps camera rates on re-encoded exports")
+  func palAndStandardFrameRatesPreservedOnReencode() async throws {
+    #expect(VideoMergeEngine.frameDuration(forMaxNominalFrameRate: 60.0).timescale == 60)
+    #expect(VideoMergeEngine.frameDuration(forMaxNominalFrameRate: 59.94).timescale == 60)
+    #expect(VideoMergeEngine.frameDuration(forMaxNominalFrameRate: 50.0).timescale == 50)
+    #expect(VideoMergeEngine.frameDuration(forMaxNominalFrameRate: 49.9).timescale == 50)
+    #expect(VideoMergeEngine.frameDuration(forMaxNominalFrameRate: 30.0).timescale == 30)
+    #expect(VideoMergeEngine.frameDuration(forMaxNominalFrameRate: 29.97).timescale == 30)
+    #expect(VideoMergeEngine.frameDuration(forMaxNominalFrameRate: 25.0).timescale == 25)
+    #expect(VideoMergeEngine.frameDuration(forMaxNominalFrameRate: 24.9).timescale == 25)
+    #expect(VideoMergeEngine.frameDuration(forMaxNominalFrameRate: 24.0).timescale == 24)
+    #expect(VideoMergeEngine.frameDuration(forMaxNominalFrameRate: 23.976).timescale == 24)
+    #expect(VideoMergeEngine.frameDuration(forMaxNominalFrameRate: 15.0).timescale == 30)
+
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let pal25First = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "pal25_1.mov",
+      duration: 1.6,
+      fps: 25,
+      color: .red
+    )
+    let pal25Second = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "pal25_2.mov",
+      duration: 1.6,
+      fps: 25,
+      color: .blue
+    )
+
+    let pal25Output = dir.appendingPathComponent("merged_pal25.mov")
+    _ = try await VideoMergeEngine().mergeToFile(
+      clips: [
+        makeClipItem(from: pal25First, duration: 1.6),
+        makeClipItem(from: pal25Second, duration: 1.6),
+      ],
+      configuration: MergeConfiguration(transitionStyle: .crossDissolve),
+      outputURL: pal25Output
+    )
+
+    let exportedTrack = try #require(
+      try await AVURLAsset(url: pal25Output).loadTracks(withMediaType: .video).first
+    )
+    let exportedFPS = try await exportedTrack.load(.nominalFrameRate)
+    #expect(abs(exportedFPS - 25.0) < 0.6)
+  }
+
   @Test("Mixed portrait and landscape clips adopt the first clip's oriented canvas size")
   func mergeMixedOrientationsFollowsClipOrder() async throws {
     let dir = try makeTempDirectory()
