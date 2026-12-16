@@ -146,7 +146,7 @@ public actor VideoMergeEngine {
   /// Default age threshold (1 hour) after which abandoned temporary files are swept.
   public nonisolated static let staleTemporaryFileAge: TimeInterval = 3600
 
-  /// Standard 600 Hz timescale evenly divisible by 24, 25, 30, and 60 fps.
+  /// Standard 600 Hz timescale evenly divisible by 24, 25, 30, 50, and 60 fps.
   private static let compositionTimescale: CMTimeScale = 600
 
   /// Solid black letterbox/pillarbox fill for mismatched clip orientations and dip-to-black.
@@ -2203,11 +2203,19 @@ public actor VideoMergeEngine {
 
   private func bestFrameDuration(from tracks: [LoadedTrackInfo]) -> CMTime {
     let maxFPS = tracks.map(\.nominalFrameRate).max() ?? 30
+    return Self.frameDuration(forMaxNominalFrameRate: maxFPS)
+  }
+
+  nonisolated static func frameDuration(forMaxNominalFrameRate maxFPS: Float) -> CMTime {
     let clampedFPS: Int32
     if maxFPS >= 55 {
       clampedFPS = 60
+    } else if maxFPS >= 45 {
+      clampedFPS = 50
     } else if maxFPS >= 28 {
       clampedFPS = 30
+    } else if maxFPS >= 24.5 {
+      clampedFPS = 25
     } else if maxFPS >= 22 {
       clampedFPS = 24
     } else {
