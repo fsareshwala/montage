@@ -77,9 +77,11 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
 
 - Host-app `Picker` for transition style (`None` [Default], `Cross Dissolve`, `Dip to Black`,
   `Slide`) with fixed `0.5`s duration using A/B `AVMutableCompositionTrack` lanes and audio
-  crossfades.
+  crossfades (holding full-opacity incoming layers beneath `Cross Dissolve` fade-outs when covered
+  by the outgoing frame so dissolves do not dip toward black).
 - **Rationale:** Adds optional polish without a duration knob, defaulting to instant cuts for speed.
-- **Files:** `Shared/AppSettings.swift`, `Shared/VideoMergeEngine.swift`.
+- **Files:** `Shared/AppSettings.swift`, `Shared/VideoMergeEngine.swift`,
+  `MontageTests/VideoMergeEngineTests.swift`.
 
 ### 4. Automatic Date and Location Preservation (Always On)
 
