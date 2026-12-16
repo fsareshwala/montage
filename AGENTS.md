@@ -28,8 +28,9 @@ Sheet—without opening a timeline editor like iMovie.
 
 - **Shared Code & Persistence:** Both `com.sareshwala.faraaz.montage` and
   `com.sareshwala.faraaz.montage.share` share code via `Shared/` (`AnalyticsService.swift`,
-  `AppSettings.swift`, `ClipItem.swift`, `ClipListRowViews.swift`, `MediaCompatibility.swift`,
-  `ShareExtensionViewModel.swift`, `UICompatibility.swift`, `VideoMergeEngine.swift`), consume the
+  `AppSettings.swift`, `ClipItem.swift`, `ClipListRowViews.swift`, `ClipPreviewViewController.swift`,
+  `MediaCompatibility.swift`, `ShareExtensionViewModel.swift`, `UICompatibility.swift`,
+  `VideoMergeEngine.swift`), consume the
   shared `ios-shared` Swift Package (`OtherApps` and `UICompatibility` libraries), and read/write
   settings through `UserDefaults(suiteName: "group.com.sareshwala.faraaz.montage")`.
 - **Strict Separation of UI:**

@@ -44,6 +44,7 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
   private var onReorder: (([UUID]) -> Void)?
   private var onRemove: ((UUID) -> Void)?
   private var onAddClips: (() -> Void)?
+  private weak var activePreviewController: ClipPreviewViewController?
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -71,6 +72,11 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     applySnapshot(animatingDifferences: false)
   }
 
+  override func viewWillDisappear(_ animated: Bool) {
+    super.viewWillDisappear(animated)
+    activePreviewController?.stopAndReleasePlayer()
+  }
+
   func apply(_ props: ClipListCollectionView) {
     let previousState = snapshotState
     self.clipState = props.clipState
@@ -92,6 +98,9 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     }
 
     collectionView.isScrollEnabled = !props.isScrollDisabled
+    if props.isInteractionDisabled {
+      activePreviewController?.stopAndReleasePlayer()
+    }
 
     if lastAppliedSnapshotState == nil || previousState != snapshotState {
       let shouldAnimate = lastAppliedSnapshotState != nil
@@ -518,5 +527,174 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       let lastItem = max(0, itemCount - 1)
       return IndexPath(item: lastItem, section: originalIndexPath.section)
     }
+  }
+
+  @available(iOS 16, *)
+  func collectionView(
+    _ collectionView: UICollectionView,
+    contextMenuConfigurationForItemsAt indexPaths: [IndexPath],
+    point: CGPoint
+  ) -> UIContextMenuConfiguration? {
+    guard indexPaths.count == 1, let indexPath = indexPaths.first else {
+      return nil
+    }
+
+    return makeContextMenuConfiguration(for: indexPath, at: point, in: collectionView)
+  }
+
+  func collectionView(
+    _ collectionView: UICollectionView,
+    contextMenuConfigurationForItemAt indexPath: IndexPath,
+    point: CGPoint
+  ) -> UIContextMenuConfiguration? {
+    return makeContextMenuConfiguration(for: indexPath, at: point, in: collectionView)
+  }
+
+  @available(iOS 16, *)
+  func collectionView(
+    _ collectionView: UICollectionView,
+    contextMenuConfiguration configuration: UIContextMenuConfiguration,
+    highlightPreviewForItemAt indexPath: IndexPath
+  ) -> UITargetedPreview? {
+    return makeTargetedThumbnailPreview(for: indexPath, in: collectionView)
+  }
+
+  @available(iOS 16, *)
+  func collectionView(
+    _ collectionView: UICollectionView,
+    contextMenuConfiguration configuration: UIContextMenuConfiguration,
+    dismissalPreviewForItemAt indexPath: IndexPath
+  ) -> UITargetedPreview? {
+    return makeTargetedThumbnailPreview(for: configuration, in: collectionView)
+  }
+
+  func collectionView(
+    _ collectionView: UICollectionView,
+    previewForHighlightingContextMenuWithConfiguration configuration: UIContextMenuConfiguration
+  ) -> UITargetedPreview? {
+    return makeTargetedThumbnailPreview(for: configuration, in: collectionView)
+  }
+
+  func collectionView(
+    _ collectionView: UICollectionView,
+    previewForDismissingContextMenuWithConfiguration configuration: UIContextMenuConfiguration
+  ) -> UITargetedPreview? {
+    return makeTargetedThumbnailPreview(for: configuration, in: collectionView)
+  }
+
+  func collectionView(
+    _ collectionView: UICollectionView,
+    willEndContextMenuInteraction configuration: UIContextMenuConfiguration,
+    animator: (any UIContextMenuInteractionAnimating)?
+  ) {
+    activePreviewController?.stopAndReleasePlayer()
+    animator?.addCompletion { [weak self] in
+      self?.activePreviewController?.stopAndReleasePlayer()
+      self?.activePreviewController = nil
+    }
+  }
+
+  // MARK: - Press-and-Hold Video Preview
+
+  private func makeContextMenuConfiguration(
+    for indexPath: IndexPath,
+    at point: CGPoint,
+    in collectionView: UICollectionView
+  ) -> UIContextMenuConfiguration? {
+    guard !snapshotState.isInteractionDisabled else {
+      return nil
+    }
+
+    guard let row = dataSource.itemIdentifier(for: indexPath), case .clip(let clipID) = row else {
+      return nil
+    }
+
+    guard let clip = snapshotState.clips.first(where: { $0.id == clipID }) else {
+      return nil
+    }
+
+    // Do not intercept presses on the trailing reorder drag handle so reordering stays immediate.
+    if let cell = collectionView.cellForItem(at: indexPath) {
+      let pointInContent = collectionView.convert(point, to: cell.contentView)
+      guard cell.contentView.bounds.contains(pointInContent) else {
+        return nil
+      }
+    }
+
+    return UIContextMenuConfiguration(
+      identifier: clipID.uuidString as NSString,
+      previewProvider: { [weak self] in
+        guard let self else {
+          return nil
+        }
+
+        let previewController = ClipPreviewViewController(
+          clip: clip,
+          containerSize: self.view.bounds.size
+        )
+        self.activePreviewController = previewController
+        return previewController
+      },
+      actionProvider: { [weak self] _ in
+        let removeAction = UIAction(
+          title: "Remove Clip",
+          image: UIImage(systemName: "trash"),
+          attributes: .destructive
+        ) { [weak self] _ in
+          self?.performRemoval(of: clipID, completion: nil)
+        }
+        return UIMenu(children: [removeAction])
+      }
+    )
+  }
+
+  private func makeTargetedThumbnailPreview(
+    for configuration: UIContextMenuConfiguration,
+    in collectionView: UICollectionView
+  ) -> UITargetedPreview? {
+    guard
+      let idString = configuration.identifier as? String,
+      let clipID = UUID(uuidString: idString),
+      let indexPath = dataSource.indexPath(for: .clip(clipID))
+    else {
+      return nil
+    }
+
+    return makeTargetedThumbnailPreview(for: indexPath, in: collectionView)
+  }
+
+  private func makeTargetedThumbnailPreview(
+    for indexPath: IndexPath,
+    in collectionView: UICollectionView
+  ) -> UITargetedPreview? {
+    guard
+      let cell = collectionView.cellForItem(at: indexPath),
+      cell.window != nil
+    else {
+      return nil
+    }
+
+    let rowView: ClipRowContentView?
+    if let direct = cell.contentView as? ClipRowContentView {
+      rowView = direct
+    } else {
+      rowView =
+        cell.contentView.subviews.first(where: { $0 is ClipRowContentView }) as? ClipRowContentView
+    }
+
+    guard
+      let thumbnailContainer = rowView?.thumbnailContainer,
+      thumbnailContainer.window != nil
+    else {
+      return nil
+    }
+
+    let parameters = UIPreviewParameters()
+    parameters.backgroundColor = .clear
+    parameters.visiblePath = UIBezierPath(
+      roundedRect: thumbnailContainer.bounds,
+      cornerRadius: 8
+    )
+    return UITargetedPreview(view: thumbnailContainer, parameters: parameters)
   }
 }
