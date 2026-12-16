@@ -579,6 +579,82 @@ struct VideoMergeEngineTests {
     #expect(abs(untouchedActual - 4.0) < 0.25)
   }
 
+  @Test("Auto-trim fade-out truncates and replaces overlapping transition audio crossfades cleanly")
+  func mergeAutoTrimOverlappingTransitionAudioCrossfades() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let config = MergeConfiguration(
+      transitionStyle: .crossDissolve,
+      autoTrimEnabled: true,
+      autoTrimInterval: .fiveSeconds
+    )
+    let engine = VideoMergeEngine()
+    let clipSize = CGSize(width: 96, height: 64)
+
+    // Case 1: Transition [4.4, 4.9] straddles fadeStart (4.7) of the [4.7, 5.0] auto-trim fade.
+    let straddleFirst = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "straddle_4_9s.mov",
+      size: clipSize,
+      duration: 4.9,
+      fps: 10,
+      color: .red,
+      includeAudio: true
+    )
+    let tailClip = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "tail_2s.mov",
+      size: clipSize,
+      duration: 2.0,
+      fps: 10,
+      color: .blue,
+      includeAudio: true
+    )
+
+    let straddleOutputURL = dir.appendingPathComponent("trimmed_straddle_5s.mov")
+    let straddleReported = try await engine.mergeToFile(
+      clips: [
+        makeClipItem(from: straddleFirst, duration: 4.9, size: clipSize),
+        makeClipItem(from: tailClip, duration: 2.0, size: clipSize),
+      ],
+      configuration: config,
+      outputURL: straddleOutputURL
+    )
+    let straddleAsset = AVURLAsset(url: straddleOutputURL)
+    let straddleActual = try await straddleAsset.load(.duration).seconds
+    #expect(abs(straddleReported - 5.0) < 0.1)
+    #expect(abs(straddleActual - 5.0) < 0.35)
+    #expect(try await straddleAsset.loadTracks(withMediaType: .audio).count == 1)
+
+    // Case 2: Transition [4.8, 5.3] starts inside the [4.7, 5.0] auto-trim fade window.
+    let lateFirst = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "late_5_3s.mov",
+      size: clipSize,
+      duration: 5.3,
+      fps: 10,
+      color: .green,
+      includeAudio: true
+    )
+    let lateOutputURL = dir.appendingPathComponent("trimmed_late_5s.mov")
+    let lateReported = try await engine.mergeToFile(
+      clips: [
+        makeClipItem(from: lateFirst, duration: 5.3, size: clipSize),
+        makeClipItem(from: tailClip, duration: 2.0, size: clipSize),
+      ],
+      configuration: config,
+      outputURL: lateOutputURL
+    )
+    let lateAsset = AVURLAsset(url: lateOutputURL)
+    let lateActual = try await lateAsset.load(.duration).seconds
+    #expect(abs(lateReported - 5.0) < 0.1)
+    #expect(abs(lateActual - 5.0) < 0.35)
+    #expect(try await lateAsset.loadTracks(withMediaType: .audio).count == 1)
+  }
+
   @Test("Single clip trims excess footage when auto-trim is enabled and rejects ineligible clips")
   func mergeSingleClipAutoTrim() async throws {
     let dir = try makeTempDirectory()

@@ -98,7 +98,8 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
 
 - Opt-in host-app toggle with inline helper text. Trims merged outputs (and eligible single clips)
   to the nearest completed interval (`5 seconds`, `15 seconds`, or `30 seconds` [Default]) with a
-  0.3s audio fade-out; clips shorter than one interval are untouched.
+  0.3s audio fade-out (truncating or replacing any overlapping transition crossfades so audio ramps
+  remain continuous and non-overlapping); clips shorter than one interval are untouched.
 - **Row badges (`ClipTrimImpact`):** Affected rows keep their original duration headline and show a
   monospaced-digit scissors badge (`0:XX trimmed`, `< 0:01 trimmed`, or `Removed by Auto-Trim`):
   neutral gray for multi-clip cuts `<= 50%`, amber highlight + badge for cuts `> 50%`, `100%`
@@ -124,7 +125,7 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
   `ShareExtension/ShareExtensionView.swift`, `ShareExtension/ClipListCollectionView.swift`,
   `ShareExtension/VideoLibraryPickerView.swift`, `MontageTests/MergeConfigurationAndClipTests.swift`,
   `MontageTests/CompatibilityLayerTests.swift`, `MontageTests/ShareExtensionViewModelTests.swift`,
-  `MontageUITests/PhotosShareSheetUITests.swift`.
+  `MontageTests/VideoMergeEngineTests.swift`, `MontageUITests/PhotosShareSheetUITests.swift`.
 
 ### 7. Host App Photo Access Status, About, and Other Apps Sections
 

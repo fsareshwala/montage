@@ -560,6 +560,122 @@ public actor VideoMergeEngine {
     let usedFallbackPreset: Bool
   }
 
+  private struct AudioLaneVolumeSchedule {
+    enum Event {
+      case point(time: CMTime, volume: Float)
+      case ramp(timeRange: CMTimeRange, startVolume: Float, endVolume: Float)
+    }
+
+    let track: AVMutableCompositionTrack
+    private let initialVolume: Float
+    private var events: [Event] = []
+
+    init(track: AVMutableCompositionTrack, initialVolume: Float) {
+      self.track = track
+      self.initialVolume = initialVolume
+    }
+
+    mutating func setVolume(_ volume: Float, at time: CMTime) {
+      events.append(.point(time: time, volume: volume))
+    }
+
+    mutating func addRamp(from startVolume: Float, to endVolume: Float, timeRange: CMTimeRange) {
+      events.append(.ramp(timeRange: timeRange, startVolume: startVolume, endVolume: endVolume))
+    }
+
+    func volume(at queryTime: CMTime) -> Float {
+      var currentVolume = initialVolume
+      for event in events {
+        switch event {
+        case .point(let time, let volume):
+          if CMTimeCompare(time, queryTime) <= 0 {
+            currentVolume = volume
+          }
+
+        case .ramp(let range, let startVolume, let endVolume):
+          if CMTimeCompare(queryTime, range.start) < 0 {
+            continue
+          }
+
+          if CMTimeCompare(queryTime, range.end) >= 0 {
+            currentVolume = endVolume
+          } else {
+            let durationSeconds = range.duration.seconds
+            if durationSeconds > 0 {
+              let elapsedSeconds = CMTimeSubtract(queryTime, range.start).seconds
+              let fraction = Float(max(0.0, min(1.0, elapsedSeconds / durationSeconds)))
+              currentVolume = startVolume + ((endVolume - startVolume) * fraction)
+            } else {
+              currentVolume = endVolume
+            }
+          }
+        }
+      }
+
+      return currentVolume
+    }
+
+    mutating func applyFadeOut(over fadeRange: CMTimeRange) {
+      let fadeStart = fadeRange.start
+      let startVolume = volume(at: fadeStart)
+      var trimmedEvents: [Event] = []
+      trimmedEvents.reserveCapacity(events.count + 1)
+
+      for event in events {
+        switch event {
+        case .point(let time, _):
+          if CMTimeCompare(time, fadeStart) < 0 {
+            trimmedEvents.append(event)
+          }
+
+        case .ramp(let range, let rampStartVolume, _):
+          if CMTimeCompare(range.end, fadeStart) <= 0 {
+            trimmedEvents.append(event)
+          } else if CMTimeCompare(range.start, fadeStart) < 0 {
+            let truncatedRange = CMTimeRange(start: range.start, end: fadeStart)
+            if CMTimeCompare(truncatedRange.duration, .zero) > 0 {
+              trimmedEvents.append(
+                .ramp(
+                  timeRange: truncatedRange,
+                  startVolume: rampStartVolume,
+                  endVolume: startVolume
+                )
+              )
+            }
+          }
+        }
+      }
+
+      trimmedEvents.append(
+        .ramp(
+          timeRange: fadeRange,
+          startVolume: startVolume,
+          endVolume: 0.0
+        )
+      )
+      events = trimmedEvents
+    }
+
+    func makeInputParameters() -> AVMutableAudioMixInputParameters {
+      let parameters = AVMutableAudioMixInputParameters(track: track)
+      for event in events {
+        switch event {
+        case .point(let time, let volume):
+          parameters.setVolume(volume, at: time)
+
+        case .ramp(let range, let startVolume, let endVolume):
+          parameters.setVolumeRamp(
+            fromStartVolume: startVolume,
+            toEndVolume: endVolume,
+            timeRange: range
+          )
+        }
+      }
+
+      return parameters
+    }
+  }
+
   private func buildComposition(
     clips: [ClipItem],
     configuration: MergeConfiguration
@@ -578,9 +694,9 @@ public actor VideoMergeEngine {
     }
 
     let composition = AVMutableComposition()
-    let (videoInstructions, audioInputParameters):
+    var (videoInstructions, audioSchedules):
       (
-        [AVVideoCompositionInstruction], [AVMutableAudioMixInputParameters]
+        [AVVideoCompositionInstruction], [AudioLaneVolumeSchedule]
       ) =
         if configuration.transitionStyle == .none || trackInfos.count == 1 {
           try await buildSequentialTracks(
@@ -602,12 +718,12 @@ public actor VideoMergeEngine {
     let trimResult = applyAutoTrim(
       fullDuration: composition.duration,
       configuration: configuration,
-      audioInputParameters: audioInputParameters
+      audioSchedules: &audioSchedules
     )
     let needsAudioMix =
       (configuration.transitionStyle != .none
         && trackInfos.count > 1
-        && !audioInputParameters.isEmpty)
+        && !audioSchedules.isEmpty)
       || trimResult.appliedAudioFade
 
     let videoComposition = compositionBuilder.makeVideoComposition(
@@ -619,7 +735,7 @@ public actor VideoMergeEngine {
     let audioMix: AVMutableAudioMix?
     if needsAudioMix {
       let mix = AVMutableAudioMix()
-      mix.inputParameters = audioInputParameters
+      mix.inputParameters = audioSchedules.map { $0.makeInputParameters() }
       audioMix = mix
     } else {
       audioMix = nil
@@ -833,7 +949,7 @@ public actor VideoMergeEngine {
     in composition: AVMutableComposition,
     trackInfos: [LoadedTrackInfo],
     transforms: [CGAffineTransform]
-  ) async throws -> ([AVVideoCompositionInstruction], [AVMutableAudioMixInputParameters]) {
+  ) async throws -> ([AVVideoCompositionInstruction], [AudioLaneVolumeSchedule]) {
     guard let compVideoTrack = addTracks(to: composition, mediaType: .video, count: 1).first else {
       throw VideoMergeError.compositionFailed("Unable to create video track.")
     }
@@ -881,9 +997,9 @@ public actor VideoMergeEngine {
       cursor = CMTimeAdd(cursor, info.duration)
     }
 
-    let audioInputParameters =
-      compAudioTrack.map { [AVMutableAudioMixInputParameters(track: $0)] } ?? []
-    return (videoInstructions, audioInputParameters)
+    let audioSchedules =
+      compAudioTrack.map { [AudioLaneVolumeSchedule(track: $0, initialVolume: 1.0)] } ?? []
+    return (videoInstructions, audioSchedules)
   }
 
   private func buildTransitionTracks(
@@ -892,7 +1008,7 @@ public actor VideoMergeEngine {
     transforms: [CGAffineTransform],
     renderSize: CGSize,
     configuration: MergeConfiguration
-  ) async throws -> ([AVVideoCompositionInstruction], [AVMutableAudioMixInputParameters]) {
+  ) async throws -> ([AVVideoCompositionInstruction], [AudioLaneVolumeSchedule]) {
     let videoTracks = addTracks(to: composition, mediaType: .video, count: 2)
     guard videoTracks.count == 2 else {
       throw VideoMergeError.compositionFailed("Unable to create A/B video tracks.")
@@ -906,7 +1022,14 @@ public actor VideoMergeEngine {
       audioTracks = []
     }
 
-    let audioInputParameters = audioTracks.map(AVMutableAudioMixInputParameters.init(track:))
+    var audioSchedules: [AudioLaneVolumeSchedule] = []
+    if audioTracks.count == 2 {
+      var laneZero = AudioLaneVolumeSchedule(track: audioTracks[0], initialVolume: 1.0)
+      laneZero.setVolume(1.0, at: .zero)
+      var laneOne = AudioLaneVolumeSchedule(track: audioTracks[1], initialVolume: 0.0)
+      laneOne.setVolume(0.0, at: .zero)
+      audioSchedules = [laneZero, laneOne]
+    }
 
     // Compute clamped per-boundary transition durations.
     let transitionDurations: [CMTime] = (0..<max(0, trackInfos.count - 1)).map { index in
@@ -990,11 +1113,9 @@ public actor VideoMergeEngine {
       }
 
       // Reset audio volume at the start of a clip if no incoming ramp handled it.
-      if audioInputParameters.count == 2 {
-        if index == 0 {
-          audioInputParameters[0].setVolume(1.0, at: .zero)
-        } else if CMTimeCompare(transitionDurations[index - 1], .zero) <= 0 {
-          audioInputParameters[lane].setVolume(1.0, at: clipStarts[index])
+      if audioSchedules.count == 2 {
+        if index > 0, CMTimeCompare(transitionDurations[index - 1], .zero) <= 0 {
+          audioSchedules[lane].setVolume(1.0, at: clipStarts[index])
         }
       }
 
@@ -1023,21 +1144,21 @@ public actor VideoMergeEngine {
       )
 
       // Audio crossfade across the transition window.
-      if audioInputParameters.count == 2 {
-        audioInputParameters[lane].setVolumeRamp(
-          fromStartVolume: 1.0,
-          toEndVolume: 0.0,
+      if audioSchedules.count == 2 {
+        audioSchedules[lane].addRamp(
+          from: 1.0,
+          to: 0.0,
           timeRange: transRange
         )
-        audioInputParameters[nextLane].setVolumeRamp(
-          fromStartVolume: 0.0,
-          toEndVolume: 1.0,
+        audioSchedules[nextLane].addRamp(
+          from: 0.0,
+          to: 1.0,
           timeRange: transRange
         )
       }
     }
 
-    return (videoInstructions, audioInputParameters)
+    return (videoInstructions, audioSchedules)
   }
 
   private func makeTransitionInstructions(
@@ -1127,7 +1248,7 @@ public actor VideoMergeEngine {
   private func applyAutoTrim(
     fullDuration: CMTime,
     configuration: MergeConfiguration,
-    audioInputParameters: [AVMutableAudioMixInputParameters]
+    audioSchedules: inout [AudioLaneVolumeSchedule]
   ) -> (exportTimeRange: CMTimeRange?, outputDuration: TimeInterval, appliedAudioFade: Bool) {
     guard
       let targetSeconds = configuration.trimmedDuration(for: fullDuration.seconds),
@@ -1141,15 +1262,15 @@ public actor VideoMergeEngine {
     let exportTimeRange = CMTimeRange(start: .zero, duration: targetTime)
     var appliedAudioFade = false
 
-    if !audioInputParameters.isEmpty {
+    if !audioSchedules.isEmpty {
       let fadeLength = min(Self.autoTrimFadeOutSeconds, targetSeconds)
       let fadeStart = CMTime(
         seconds: targetSeconds - fadeLength,
         preferredTimescale: Self.compositionTimescale
       )
       let fadeRange = CMTimeRange(start: fadeStart, end: targetTime)
-      for params in audioInputParameters {
-        params.setVolumeRamp(fromStartVolume: 1.0, toEndVolume: 0.0, timeRange: fadeRange)
+      for index in audioSchedules.indices {
+        audioSchedules[index].applyFadeOut(over: fadeRange)
       }
 
       appliedAudioFade = true
