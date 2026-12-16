@@ -154,11 +154,35 @@ struct VideoMergeEngineTests {
     )
     #expect(abs(withWhitespace.coordinate.latitude - 40.7128) < 0.0001)
     #expect(abs(withWhitespace.coordinate.longitude - (-74.0060)) < 0.0001)
+
+    let degreesMinutes = try #require(
+      VideoMergeEngine.parseISO6709Location("+3746.494-12225.164/")
+    )
+    #expect(abs(degreesMinutes.coordinate.latitude - 37.7749) < 0.0002)
+    #expect(abs(degreesMinutes.coordinate.longitude - (-122.4194)) < 0.0002)
+
+    let degreesMinutesSeconds = try #require(
+      VideoMergeEngine.parseISO6709Location("+374629.64-1222509.84+015.500CRSWGS_84/")
+    )
+    #expect(abs(degreesMinutesSeconds.coordinate.latitude - 37.7749) < 0.0002)
+    #expect(abs(degreesMinutesSeconds.coordinate.longitude - (-122.4194)) < 0.0002)
+    #expect(abs(degreesMinutesSeconds.altitude - 15.5) < 0.01)
   }
 
   @Test(
-    "parseISO6709Location returns nil for invalid strings",
-    arguments: ["", "invalid", "+37.7749", "37.7749, -122.4194"]
+    "parseISO6709Location returns nil for invalid or out-of-range strings",
+    arguments: [
+      "",
+      "invalid",
+      "+37.7749",
+      "37.7749, -122.4194",
+      "+95.0000-122.4194/",
+      "+37.7749-185.0000/",
+      "+3765.00-12225.00/",
+      "+374699.00-1222509.00/",
+      "prefix+37.7749-122.4194/",
+      "+37.7749-122.4194suffix/",
+    ]
   )
   func parseISO6709InvalidStrings(input: String) {
     #expect(VideoMergeEngine.parseISO6709Location(input) == nil)
