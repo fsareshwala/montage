@@ -78,7 +78,6 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
   }
 
   func apply(_ props: ClipListCollectionView) {
-    let previousState = snapshotState
     self.clipState = props.clipState
     self.configuration = props.configuration
     self.snapshotState = ClipListSnapshotState(
@@ -102,7 +101,7 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       activePreviewController?.stopAndReleasePlayer()
     }
 
-    if lastAppliedSnapshotState == nil || previousState != snapshotState {
+    if lastAppliedSnapshotState != snapshotState {
       let shouldAnimate = lastAppliedSnapshotState != nil
       applySnapshot(animatingDifferences: shouldAnimate)
     }
@@ -386,6 +385,14 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
         return
       }
 
+      guard !self.snapshotState.isInteractionDisabled else {
+        DispatchQueue.main.async { [weak self] in
+          self?.applySnapshot(animatingDifferences: true)
+        }
+
+        return
+      }
+
       let orderedIDs: [UUID] = transaction.finalSnapshot
         .itemIdentifiers(inSection: .clips)
         .compactMap { row in
@@ -403,19 +410,22 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
         errorMessage: self.clipState.noticeMessage(for: self.configuration),
         isInteractionDisabled: self.snapshotState.isInteractionDisabled,
         isAddingClips: self.snapshotState.isAddingClips,
-        canAddMoreClips: self.clipState.clips.count < ShareExtensionLimits.maxClipCount
+        canAddMoreClips: self.snapshotState.canAddMoreClips
       )
+      self.onReorder?(orderedIDs)
 
       // UIKit invokes `didReorder` while still inside its diffable data source apply queue.
-      // Deferring the post-reorder refresh and SwiftUI callback to the next main run-loop turn
-      // avoids re-entrant `apply(_:)` calls while still updating orientation warnings and labels.
+      // Synchronously forwarding `onReorder` keeps `ShareExtensionViewModel` aligned with the
+      // visual order immediately, while deferring the post-reorder snapshot refresh updates row
+      // badges and warnings on the next turn if SwiftUI has not already re-applied it.
       DispatchQueue.main.async { [weak self] in
         guard let self else {
           return
         }
 
-        self.applySnapshot(animatingDifferences: true)
-        self.onReorder?(orderedIDs)
+        if self.lastAppliedSnapshotState != self.snapshotState {
+          self.applySnapshot(animatingDifferences: true)
+        }
       }
     }
   }
