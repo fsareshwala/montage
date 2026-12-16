@@ -18,7 +18,10 @@ agents must keep this file synchronized with code changes.
   inset-grouped list under the **Video Clips** section header with no section footer and
   `UICellAccessory.reorder(displayed: .always)` for 2+ clips) with immediate
   trailing drag handles, standard iOS trailing swipe-left-to-remove actions (supporting partial
-  swipe + **Remove** tap, full-swipe removal, and a VoiceOver **Remove** custom action), thumbnail
+  swipe + **Remove** tap, full-swipe removal, and a VoiceOver **Remove** custom action), press-and-hold
+  video previews (`UIContextMenuConfiguration` + lightweight looping `ClipPreviewViewController`
+  zooming from the clip thumbnail with an instant poster frame, aspect-matched dimensions, a
+  **Remove Clip** action, and reorder-handle exclusion), thumbnail
   previews, clip durations, live summary pill updates, and a docked (non-floating) bottom bar
   anchored strictly below the clip list containing a per-merge **Auto-Trim** toggle (defaulting to
   the host-app setting without mutating it) above **Merge and Save** (for 2+ clips) or **Trim and
@@ -46,14 +49,20 @@ agents must keep this file synchronized with code changes.
   "Swipe left on a clip to remove it." section footer was removed to keep the Share Sheet clean and
   avoid explaining standard iOS drag and swipe gestures already conveyed by native UI conventions.
   The bottom section was changed from a floating overlay to a docked footer strictly below the clip
-  list so the last clip's drag handle and swipe-left controls are never obscured. Persistent global
-  settings remain omitted from the Share Sheet to keep the export flow fast and distraction-free.
+  list so the last clip's drag handle and swipe-left controls are never obscured. Press-and-hold
+  clip previews let users quickly verify which video is which when static thumbnails look similar—
+  using a lightweight `AVQueuePlayer` + `AVPlayerLooper` + `AVPlayerLayer` with a 1-second forward
+  buffer and immediate teardown on dismissal to stay safely within the ~120 MB Share Extension
+  memory ceiling while ignoring presses on the trailing drag handle so reordering stays effortless.
+  Persistent global settings remain omitted from the Share Sheet to keep the export flow fast and
+  distraction-free.
 - **Key Files:** `ShareExtension/Info.plist`, `ShareExtension/ShareViewController.swift`,
   `ShareExtension/ShareExtensionView.swift`, `ShareExtension/ClipListCollectionView.swift`,
   `ShareExtension/VideoLibraryPickerView.swift`, `Shared/ShareExtensionViewModel.swift`,
-  `Shared/ClipListRowViews.swift`, `Shared/AppSettings.swift`, `Shared/ClipItem.swift`,
-  `Shared/VideoMergeEngine.swift`, `Shared/MediaCompatibility.swift`, `Shared/UICompatibility.swift`,
-  `ios-shared` (`UICompatibility` Swift Package), `MontageTests/MergeConfigurationAndClipTests.swift`,
+  `Shared/ClipListRowViews.swift`, `Shared/ClipPreviewViewController.swift`, `Shared/AppSettings.swift`,
+  `Shared/ClipItem.swift`, `Shared/VideoMergeEngine.swift`, `Shared/MediaCompatibility.swift`,
+  `Shared/UICompatibility.swift`, `ios-shared` (`UICompatibility` Swift Package),
+  `MontageTests/CompatibilityLayerTests.swift`, `MontageTests/MergeConfigurationAndClipTests.swift`,
   `MontageTests/ShareExtensionViewModelTests.swift`, `MontageUITests/PhotosShareSheetUITests.swift`.
 
 ### 2. Mixed Orientation Normalization, Passthrough Fast Path, & Share Sheet Mismatch Warning (`VideoMergeEngine`, `ShareExtensionView`)

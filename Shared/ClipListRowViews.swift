@@ -272,7 +272,7 @@ final class ClipRowContentView: UIView, UIContentView {
 
   private var currentConfig: ClipRowContentConfiguration
 
-  private let thumbnailContainer = UIView()
+  let thumbnailContainer = UIView()
   let thumbnailImageView = UIImageView()
   let placeholderIconView = UIImageView()
   private let durationLabel = UILabel()

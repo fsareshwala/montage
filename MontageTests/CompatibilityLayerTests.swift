@@ -489,4 +489,105 @@ struct CompatibilityLayerTests {
     #expect(bannerView.isAccessibilityElement == true)
     #expect(bannerView.accessibilityLabel == "Select at least 2 videos to merge.")
   }
+
+  @Test("ClipPreviewLayout computes aspect-matched preview sizes across orientations")
+  func clipPreviewLayoutSizing() {
+    let sheetBounds = CGSize(width: 393, height: 750)
+
+    let portraitSize = ClipPreviewLayout.preferredSize(
+      forOrientedSize: CGSize(width: 1080, height: 1920),
+      in: sheetBounds
+    )
+    #expect(portraitSize.height > portraitSize.width)
+    #expect(portraitSize.width <= ClipPreviewLayout.maxPreviewWidth)
+    #expect(portraitSize.height <= 435)
+
+    let landscapeSize = ClipPreviewLayout.preferredSize(
+      forOrientedSize: CGSize(width: 1920, height: 1080),
+      in: sheetBounds
+    )
+    #expect(landscapeSize.width > landscapeSize.height)
+    #expect(landscapeSize.width == 320)
+    #expect(landscapeSize.height == 180)
+
+    let squareSize = ClipPreviewLayout.preferredSize(
+      forOrientedSize: CGSize(width: 1080, height: 1080),
+      in: sheetBounds
+    )
+    #expect(squareSize.width == squareSize.height)
+    #expect(squareSize.width == 320)
+
+    // Zero or invalid dimensions fall back cleanly to a 16:9 aspect ratio.
+    let fallbackSize = ClipPreviewLayout.preferredSize(
+      forOrientedSize: .zero,
+      in: .zero
+    )
+    #expect(fallbackSize.width == 320)
+    #expect(fallbackSize.height == 180)
+  }
+
+  @Test("ClipPreviewViewController configures looping playback and releases player cleanly on disappear")
+  @MainActor
+  func clipPreviewViewControllerLifecycleAndTeardown() async throws {
+    let tempDir = try TestVideoFixtureFactory.makeTempDirectory(named: "ClipPreviewTests")
+    defer {
+      try? FileManager.default.removeItem(at: tempDir)
+    }
+
+    let videoURL = try await TestVideoFixtureFactory.makeVideo(
+      in: tempDir,
+      filename: "preview_portrait.mov",
+      size: CGSize(width: 192, height: 108),
+      duration: 1.5,
+      transform: CGAffineTransform(rotationAngle: .pi / 2),
+      includeAudio: false
+    )
+
+    let thumbnail = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 60)).image { context in
+      UIColor.systemBlue.setFill()
+      context.fill(CGRect(x: 0, y: 0, width: 40, height: 60))
+    }
+
+    let portraitClip = ClipItem(
+      fileURL: videoURL,
+      duration: 1.5,
+      thumbnail: thumbnail,
+      naturalSize: CGSize(width: 192, height: 108),
+      preferredTransform: CGAffineTransform(rotationAngle: .pi / 2)
+    )
+
+    let controller = ClipPreviewViewController(
+      clip: portraitClip,
+      containerSize: CGSize(width: 393, height: 750)
+    )
+    #expect(controller.preferredContentSize.height > controller.preferredContentSize.width)
+
+    controller.loadViewIfNeeded()
+    #expect(controller.posterImageView.image != nil)
+    #expect(controller.placeholderIconView.isHidden == true)
+    #expect(controller.hasActivePlayer == true)
+    #expect(controller.view.accessibilityLabel == "Video preview, duration 0:02")
+
+    controller.viewWillAppear(false)
+    #expect(controller.hasActivePlayer == true)
+
+    controller.viewWillDisappear(false)
+    #expect(controller.hasActivePlayer == false)
+
+    // Without a thumbnail, the fallback video placeholder icon stays visible.
+    let noThumbClip = ClipItem(
+      fileURL: videoURL,
+      duration: 1.5,
+      thumbnail: nil,
+      naturalSize: CGSize(width: 192, height: 108)
+    )
+    let noThumbController = ClipPreviewViewController(
+      clip: noThumbClip,
+      containerSize: CGSize(width: 393, height: 750)
+    )
+    noThumbController.loadViewIfNeeded()
+    #expect(noThumbController.placeholderIconView.isHidden == false)
+    noThumbController.stopAndReleasePlayer()
+    #expect(noThumbController.hasActivePlayer == false)
+  }
 }
