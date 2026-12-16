@@ -902,6 +902,48 @@ struct VideoMergeEngineTests {
     #expect(loaded[0].thumbnail != nil)
   }
 
+  @Test("loadClips removes its staging directory when a later attachment in the batch fails")
+  func loadClipsCleansUpStagingDirectoryOnMidBatchFailure() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let validURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "first_valid.mov",
+      duration: 1.0,
+      color: .red
+    )
+    let missingURL = dir.appendingPathComponent("missing_second.mov")
+
+    let inputRoot = FileManager.default.temporaryDirectory
+      .appendingPathComponent(VideoMergeEngine.inputDirectoryName, isDirectory: true)
+    let beforeEntries = Set(
+      (try? FileManager.default.contentsOfDirectory(atPath: inputRoot.path)) ?? []
+    )
+
+    let item = NSExtensionItem()
+    item.attachments = [
+      makeMovieItemProvider(url: validURL),
+      makeMovieItemProvider(url: missingURL),
+    ]
+
+    let engine = VideoMergeEngine()
+    do {
+      _ = try await engine.loadClips(from: [item])
+      Issue.record("Expected loadClips to fail on missing second attachment")
+    } catch {
+      // Expected failure after first clip was already copied into sessionDir
+    }
+
+    let afterEntries = Set(
+      (try? FileManager.default.contentsOfDirectory(atPath: inputRoot.path)) ?? []
+    )
+    let leakedDirectories = afterEntries.subtracting(beforeEntries)
+    #expect(leakedDirectories.isEmpty)
+  }
+
   @Test("loadClips preserves track transforms so ClipOrientationAudit flags mixed orientations")
   func loadClipsDetectsMixedOrientationsAndUpdatesAuditOnReorder() async throws {
     let dir = try makeTempDirectory()

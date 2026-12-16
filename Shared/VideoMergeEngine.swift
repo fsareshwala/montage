@@ -229,6 +229,13 @@ public actor VideoMergeEngine {
       .appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: sessionDir, withIntermediateDirectories: true)
 
+    var shouldRetainSessionDirectory = false
+    defer {
+      if !shouldRetainSessionDirectory {
+        try? FileManager.default.removeItem(at: sessionDir)
+      }
+    }
+
     var loadedClips: [ClipItem] = []
     loadedClips.reserveCapacity(movieEntries.count)
 
@@ -257,6 +264,7 @@ public actor VideoMergeEngine {
       )
     }
 
+    shouldRetainSessionDirectory = !loadedClips.isEmpty
     return loadedClips
   }
 

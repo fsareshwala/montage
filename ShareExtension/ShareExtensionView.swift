@@ -8,12 +8,15 @@ import UIKit
 /// and adding extra clips when heavy trimming is detected.
 struct ShareExtensionView: View {
   @StateObject private var viewModel: ShareExtensionViewModel
+  private let onModalInPresentationChange: ((Bool) -> Void)?
 
   init(
     extensionItems: [NSExtensionItem],
+    onModalInPresentationChange: ((Bool) -> Void)? = nil,
     onCancel: @escaping () -> Void,
     onComplete: @escaping () -> Void
   ) {
+    self.onModalInPresentationChange = onModalInPresentationChange
     _viewModel = StateObject(
       wrappedValue: ShareExtensionViewModel(
         extensionItems: extensionItems,
@@ -58,6 +61,10 @@ struct ShareExtensionView: View {
     }
     .compatibleSensoryFeedback(.selection, trigger: viewModel.selectionFeedbackTrigger)
     .compatibleSensoryFeedback(.success, trigger: viewModel.completionFeedbackTrigger)
+    .interactiveDismissDisabled(viewModel.blocksInteractiveDismissal)
+    .compatibleOnChange(of: viewModel.blocksInteractiveDismissal) { isProtected in
+      onModalInPresentationChange?(isProtected)
+    }
     .sheet(isPresented: $viewModel.isShowingVideoPicker) {
       VideoLibraryPickerView(selectionLimit: max(1, viewModel.remainingClipCapacity)) { results in
         viewModel.handlePickedVideos(results)
@@ -67,7 +74,7 @@ struct ShareExtensionView: View {
       await viewModel.loadSharedClips()
     }
     .onDisappear {
-      viewModel.cancelActiveTasks()
+      viewModel.handleExtensionDisappear()
     }
   }
 

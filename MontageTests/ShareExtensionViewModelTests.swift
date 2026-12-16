@@ -558,6 +558,74 @@ struct ShareExtensionViewModelTests {
 
     #expect(viewModel.mergePhase == nil)
   }
+
+  @Test("Swipe-down disappearance cleans staged files, emits share_dismissed once, and blocks mid-merge pull-down")
+  func swipeDownDisappearanceAndInteractiveDismissProtection() async {
+    let (settings, cleanup) = makeIsolatedSettings()
+    defer { cleanup() }
+
+    let clip1 = makeClip(name: "c1", duration: 5.0)
+    let clip2 = makeClip(name: "c2", duration: 7.0)
+    let mockEngine = MockVideoMergeEngine(initialClips: [clip1, clip2])
+    let analyticsRecorder = LockedRecorder<AnalyticsEvent>()
+    let analytics = ClosureAnalyticsLogger { event in
+      analyticsRecorder.record(event)
+    }
+
+    let viewModel = ShareExtensionViewModel(
+      extensionItems: [],
+      settings: settings,
+      engine: mockEngine,
+      analytics: analytics,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+
+    await viewModel.loadSharedClips()
+    #expect(viewModel.blocksInteractiveDismissal == false)
+
+    // Presenting the Add Video picker must not trigger premature cleanup if a view disappears.
+    viewModel.presentVideoPicker()
+    #expect(viewModel.isShowingVideoPicker == true)
+    viewModel.handleExtensionDisappear()
+    #expect(mockEngine.cleanedAllClipIDs.isEmpty)
+    #expect(!analyticsRecorder.snapshot().contains(where: { $0.name == "share_dismissed" }))
+    viewModel.handlePickedVideos([])
+
+    // Interactive pull-to-dismiss is blocked while merging or completed.
+    viewModel.mergePhase = .saving
+    #expect(viewModel.blocksInteractiveDismissal == true)
+    viewModel.mergePhase = .completed
+    #expect(viewModel.blocksInteractiveDismissal == true)
+    viewModel.mergePhase = nil
+    #expect(viewModel.blocksInteractiveDismissal == false)
+
+    // Swipe-down dismissal cleans up staged files and logs share_dismissed exactly once.
+    viewModel.handleExtensionDisappear()
+    #expect(mockEngine.cleanedAllClipIDs == [clip1.id, clip2.id])
+    let dismissEventsAfterDisappear = analyticsRecorder.snapshot().filter {
+      return $0.name == "share_dismissed"
+    }
+    #expect(dismissEventsAfterDisappear.count == 1)
+
+    // Subsequent cancelAndDismiss or repeated disappear must not double-log share_dismissed.
+    viewModel.cancelAndDismiss()
+    let dismissEventsAfterCancel = analyticsRecorder.snapshot().filter {
+      return $0.name == "share_dismissed"
+    }
+    #expect(dismissEventsAfterCancel.count == 1)
+  }
+}
+
+private nonisolated struct ClosureAnalyticsLogger: AnalyticsLogging {
+  let onEvent: @Sendable (AnalyticsEvent) -> Void
+
+  func log(_ event: AnalyticsEvent) {
+    onEvent(event)
+  }
+
+  func setUserProperty(_ property: AnalyticsUserProperty) {}
 }
 
 // MARK: - Scoped Reconfigure Diffing Tests

@@ -68,6 +68,7 @@ final class ShareExtensionViewModel: ObservableObject {
   private var loggedWarningKinds: Set<ShareSheetWarningBanner.Kind> = []
   private var everHadOrientationWarning = false
   private var everHadHeavyTrimWarning = false
+  private var hasFinalizedSession = false
 
   init(
     extensionItems: [NSExtensionItem],
@@ -118,6 +119,14 @@ final class ShareExtensionViewModel: ObservableObject {
 
   var isInteractionDisabled: Bool {
     if isMerging || isCompleted || isAddingClips {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  var blocksInteractiveDismissal: Bool {
+    if isMerging || isCompleted {
       return true
     } else {
       return false
@@ -545,6 +554,7 @@ final class ShareExtensionViewModel: ObservableObject {
           )
         )
 
+        self.hasFinalizedSession = true
         self.mergePhase = .completed
         self.completionFeedbackTrigger += 1
 
@@ -581,9 +591,33 @@ final class ShareExtensionViewModel: ObservableObject {
   }
 
   func cancelAndDismiss() {
+    finalizeDismissedSessionIfNeeded()
+    onCancel()
+  }
+
+  func handleExtensionDisappear() {
+    guard !isShowingVideoPicker else {
+      return
+    }
+
+    finalizeDismissedSessionIfNeeded()
+  }
+
+  func cancelActiveTasks() {
+    activeMergeToken += 1
+    activeAddClipsToken += 1
+    activeTask?.cancel()
+    addClipsTask?.cancel()
+    isAddingClips = false
+  }
+
+  // MARK: - Private Helpers
+
+  private func finalizeDismissedSessionIfNeeded() {
     let wasMerging = isMerging
     let currentCanSave = canSave
-    if !isCompleted {
+    if !hasFinalizedSession, !isCompleted {
+      hasFinalizedSession = true
       analytics.log(
         .shareDismissed(
           ShareDismissedPayload(
@@ -603,18 +637,7 @@ final class ShareExtensionViewModel: ObservableObject {
 
     cancelActiveTasks()
     engine.cleanupTemporaryFiles(for: clipState.allLoadedClips)
-    onCancel()
   }
-
-  func cancelActiveTasks() {
-    activeMergeToken += 1
-    activeAddClipsToken += 1
-    activeTask?.cancel()
-    addClipsTask?.cancel()
-    isAddingClips = false
-  }
-
-  // MARK: - Private Helpers
 
   private func makeEffectiveConfiguration() -> MergeConfiguration {
     let base = settings.makeConfiguration()
