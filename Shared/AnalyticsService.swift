@@ -1135,6 +1135,30 @@ public nonisolated enum AnalyticsBackgroundFlushScheduler {
   public static let taskIdentifier = "com.sareshwala.faraaz.montage.analytics-flush"
   public static let minimumDelaySeconds: TimeInterval = 15 * 60
 
+  public static func shouldScheduleFlush(
+    for queue: AppGroupAnalyticsQueue = .shared
+  ) -> Bool {
+    if AppSettings.isRunningInPreviews {
+      return false
+    }
+
+    if queue.pendingCount() > 0 {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  public static func scheduleFlushIfNeeded(
+    for queue: AppGroupAnalyticsQueue = .shared
+  ) {
+    guard shouldScheduleFlush(for: queue) else {
+      return
+    }
+
+    scheduleFlushIfSupported()
+  }
+
   public static func scheduleFlushIfSupported() {
     guard !AppSettings.isRunningInPreviews else {
       return
