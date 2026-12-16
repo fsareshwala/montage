@@ -275,7 +275,8 @@ public actor VideoMergeEngine {
   /// Removes the temporary input video file for a single removed clip without touching
   /// sibling files in the session directory.
   public nonisolated func cleanupTemporaryFile(for clip: ClipItem) {
-    guard clip.fileURL.deletingLastPathComponent().path.contains(Self.inputDirectoryName) else {
+    let parentDir = clip.fileURL.deletingLastPathComponent()
+    guard parentDir.pathComponents.contains(Self.inputDirectoryName) else {
       return
     }
 
@@ -286,11 +287,16 @@ public actor VideoMergeEngine {
   public nonisolated func cleanupTemporaryFiles(for clips: [ClipItem]) {
     var parentDirs: Set<URL> = []
     for clip in clips {
-      parentDirs.insert(clip.fileURL.deletingLastPathComponent())
+      let parentDir = clip.fileURL.deletingLastPathComponent()
+      guard parentDir.pathComponents.contains(Self.inputDirectoryName) else {
+        continue
+      }
+
+      parentDirs.insert(parentDir)
       try? FileManager.default.removeItem(at: clip.fileURL)
     }
 
-    for dir in parentDirs where dir.path.contains(Self.inputDirectoryName) {
+    for dir in parentDirs {
       try? FileManager.default.removeItem(at: dir)
     }
   }
