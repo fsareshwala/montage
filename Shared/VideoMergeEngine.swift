@@ -756,6 +756,8 @@ public actor VideoMergeEngine {
           )
         }
 
+    pruneEmptyAudioTracks(in: composition, audioSchedules: &audioSchedules)
+
     // Apply optional auto-trim to fixed intervals with a smooth 0.3s audio fade-out at the cut.
     let trimResult = applyAutoTrim(
       fullDuration: composition.duration,
@@ -972,6 +974,32 @@ public actor VideoMergeEngine {
     }
 
     return tracks
+  }
+
+  private func pruneEmptyAudioTracks(
+    in composition: AVMutableComposition,
+    audioSchedules: inout [AudioLaneVolumeSchedule]
+  ) {
+    var activeSchedules: [AudioLaneVolumeSchedule] = []
+    activeSchedules.reserveCapacity(audioSchedules.count)
+
+    for schedule in audioSchedules {
+      let hasNonEmptySegment = schedule.track.segments.contains { segment in
+        if segment.isEmpty {
+          return false
+        } else {
+          return true
+        }
+      }
+
+      if hasNonEmptySegment {
+        activeSchedules.append(schedule)
+      } else {
+        composition.removeTrack(schedule.track)
+      }
+    }
+
+    audioSchedules = activeSchedules
   }
 
   private func insertClampedAudio(
