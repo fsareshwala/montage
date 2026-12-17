@@ -38,6 +38,7 @@ enum TestVideoFixtureFactory {
     return dir
   }
 
+  @concurrent
   static func makeVideo(
     in directory: URL,
     filename: String = "\(UUID().uuidString).mov",
@@ -104,7 +105,7 @@ enum TestVideoFixtureFactory {
     let totalFrames = max(1, Int((duration * Double(fps)).rounded()))
     let effectiveAudioDuration = audioDuration ?? duration
 
-    if #available(iOS 26, *) {
+    if #available(iOS 27, *) {
       try await writeModern(
         writer: writer,
         videoInput: videoInput,
@@ -134,7 +135,7 @@ enum TestVideoFixtureFactory {
     return outputURL
   }
 
-  @available(iOS 26, *)
+  @available(iOS 27, *)
   private static func writeModern(
     writer: AVAssetWriter,
     videoInput: AVAssetWriterInput,
@@ -155,39 +156,54 @@ enum TestVideoFixtureFactory {
 
     let readOnlyFrame = CVReadOnlyPixelBuffer(unsafeBuffer: pixelBuffer)
 
-    // Write video and audio concurrently so AVAssetWriter can interleave both tracks without blocking.
-    try await withThrowingTaskGroup(of: Void.self) { group in
-      group.addTask {
-        for frameIndex in 0..<totalFrames {
+    if let audioReceiver {
+      let totalSamples = Int((duration * audioSampleRate).rounded())
+      let formatDescription = try makePCMFormatDescription(sampleRate: audioSampleRate)
+      var frameIndex = 0
+      var audioOffset = 0
+
+      // Interleave video frames and audio chunks in presentation-time order on one task so
+      // neither receiver outruns AVAssetWriter's interleave buffer or races on readiness wakeups.
+      while frameIndex < totalFrames || audioOffset < totalSamples {
+        let nextVideoSeconds: Double
+        if frameIndex < totalFrames {
+          nextVideoSeconds = Double(frameIndex) / Double(fps)
+        } else {
+          nextVideoSeconds = .infinity
+        }
+
+        let nextAudioSeconds: Double
+        if audioOffset < totalSamples {
+          nextAudioSeconds = Double(audioOffset) / audioSampleRate
+        } else {
+          nextAudioSeconds = .infinity
+        }
+
+        if nextVideoSeconds <= nextAudioSeconds {
           let pts = CMTime(value: CMTimeValue(frameIndex), timescale: fps)
           try await videoReceiver.append(readOnlyFrame, with: pts)
-        }
-
-        videoReceiver.finish()
-      }
-
-      if let audioReceiver {
-        group.addTask {
-          let totalSamples = Int((duration * audioSampleRate).rounded())
-          let formatDescription = try makePCMFormatDescription(sampleRate: audioSampleRate)
-
-          var offset = 0
-          while offset < totalSamples {
-            let (sampleBuffer, sampleCount) = try makeSilentAudioChunk(
-              formatDescription: formatDescription,
-              offset: offset,
-              totalSamples: totalSamples
-            )
-            let readySample = CMReadySampleBuffer(unsafeBuffer: sampleBuffer)
-            try await audioReceiver.append(readySample)
-            offset += sampleCount
-          }
-
-          audioReceiver.finish()
+          frameIndex += 1
+        } else {
+          let (sampleBuffer, sampleCount) = try makeSilentAudioChunk(
+            formatDescription: formatDescription,
+            offset: audioOffset,
+            totalSamples: totalSamples
+          )
+          let readySample = CMReadySampleBuffer(unsafeBuffer: sampleBuffer)
+          try await audioReceiver.append(readySample)
+          audioOffset += sampleCount
         }
       }
 
-      try await group.waitForAll()
+      videoReceiver.finish()
+      audioReceiver.finish()
+    } else {
+      for frameIndex in 0..<totalFrames {
+        let pts = CMTime(value: CMTimeValue(frameIndex), timescale: fps)
+        try await videoReceiver.append(readOnlyFrame, with: pts)
+      }
+
+      videoReceiver.finish()
     }
   }
 

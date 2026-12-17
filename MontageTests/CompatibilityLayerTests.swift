@@ -9,8 +9,7 @@ import UIKit
 
 @testable import Montage
 
-@Suite("iOS Compatibility Layers")
-struct CompatibilityLayerTests {
+extension MediaPipelineTests.CompatibilityLayerTests {
 
   @Test("Host app and ShareExtension target iOS 15.0 minimum deployment")
   func minimumOSVersionIsIOS15() throws {
