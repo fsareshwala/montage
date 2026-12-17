@@ -51,8 +51,10 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
 ### 2. Mixed Orientation Normalization, Passthrough Fast Path, & Mismatch Warning
 
 - Reads `preferredTransform`, `naturalSize`, and track format descriptions from each `AVAsset`;
-  locks composition `renderSize` to Clip 1's oriented dimensions and aspect-fits subsequent clips
-  without cropping or rotation.
+  locks composition `renderSize` to Clip 1's oriented dimensions, aspect-fits subsequent clips
+  without cropping or rotation, and anchors `AVVideoComposition` instruction boundaries to actual
+  inserted track ends while extending the final instruction through `composition.duration` so
+  mixed video/audio timescale rounding never leaves an uninstructed tail.
 - **Passthrough fast path:** When all clips match dimensions, `preferredTransform`, video codec, and
   audio presence/codec with `TransitionStyle.none` and no Auto-Trim cut, preserves source track
   transform and attempts passthrough before falling back to normalized `AVVideoComposition`

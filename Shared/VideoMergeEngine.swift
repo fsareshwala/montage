@@ -1075,34 +1075,44 @@ public actor VideoMergeEngine {
       compAudioTrack = nil
     }
 
-    var videoInstructions: [AVVideoCompositionInstruction] = []
-    videoInstructions.reserveCapacity(trackInfos.count)
+    var segmentRanges: [CMTimeRange] = []
+    segmentRanges.reserveCapacity(trackInfos.count)
     var cursor = CMTime.zero
 
-    for (index, info) in trackInfos.enumerated() {
+    for info in trackInfos {
       let sourceRange = info.videoTimeRange
       try compVideoTrack.insertTimeRange(sourceRange, of: info.videoTrack, at: cursor)
+      let nextCursor = compVideoTrack.timeRange.end
       try await insertClampedAudio(
         from: info.audioTrack,
         matchingVideoRange: sourceRange,
         into: compAudioTrack,
         at: cursor
       )
+      segmentRanges.append(CMTimeRange(start: cursor, end: nextCursor))
+      cursor = nextCursor
+    }
 
+    if let lastRange = segmentRanges.last {
+      let fullEnd = CMTimeMaximum(lastRange.end, composition.duration)
+      segmentRanges[segmentRanges.count - 1] = CMTimeRange(start: lastRange.start, end: fullEnd)
+    }
+
+    var videoInstructions: [AVVideoCompositionInstruction] = []
+    videoInstructions.reserveCapacity(segmentRanges.count)
+    for (index, segmentRange) in segmentRanges.enumerated() {
       let layerInstruction = compositionBuilder.makeLayerInstruction(
         track: compVideoTrack,
         transform: transforms[index],
-        at: cursor
+        at: segmentRange.start
       )
       videoInstructions.append(
         compositionBuilder.makeVideoInstruction(
-          timeRange: CMTimeRange(start: cursor, duration: info.duration),
+          timeRange: segmentRange,
           backgroundColor: Self.blackColor,
           layerInstructions: [layerInstruction]
         )
       )
-
-      cursor = CMTimeAdd(cursor, info.duration)
     }
 
     let audioSchedules =
@@ -1215,7 +1225,7 @@ public actor VideoMergeEngine {
 
       let passEnd: CMTime
       if index == trackInfos.count - 1 {
-        passEnd = clipEnds[index]
+        passEnd = CMTimeMaximum(clipEnds[index], composition.duration)
       } else {
         passEnd = clipStarts[index + 1]
       }
