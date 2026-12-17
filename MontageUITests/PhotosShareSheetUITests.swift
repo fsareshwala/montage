@@ -46,6 +46,12 @@ final class PhotosShareSheetUITests: XCTestCase {
       "Header summary pill should report '2 clips'."
     )
 
+    let addClipsButton = photos.buttons["Add Clips"].firstMatch
+    XCTAssertTrue(
+      addClipsButton.waitForExistence(timeout: 3),
+      "Section header should expose an always-available 'Add Clips' button."
+    )
+
     let mergeButton = photos.buttons["Merge and Save"].firstMatch
     XCTAssertTrue(
       mergeButton.waitForExistence(timeout: 5),
