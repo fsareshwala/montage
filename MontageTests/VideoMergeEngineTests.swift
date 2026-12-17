@@ -2224,6 +2224,78 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     #expect(resolved[2].assetLocalIdentifier == "ASSET-DOTTED-DATE")
     #expect(resolved[2].creationDate == adjustedDateA)
   }
+
+  @Test("matchClipsToCandidates rejects conflicting filenames and protects claimed sibling assets")
+  func matchClipsToCandidatesRejectsConflictingFilenamesUnderLimitedAccess() {
+    let baseDate = Date(timeIntervalSince1970: 1_725_000_000)
+    let secondClipDate = baseDate.addingTimeInterval(1.5)
+    let nearbyUnnamedDate = baseDate.addingTimeInterval(6.0)
+    let parkLocation = CLLocation(latitude: 40.7829, longitude: -73.9654)
+
+    // Under Limited Photo Access, IMG_5001.MOV is visible in PhotoKit while IMG_5002.MOV (recorded
+    // 1.5s later with nearly identical duration and 1080p dimensions) is outside the limited set.
+    let visibleClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/00_IMG_5001.MOV"),
+      duration: 10.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      creationDate: baseDate,
+      filename: "IMG_5001.MOV"
+    )
+    let inaccessibleSiblingClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/01_IMG_5002.MOV"),
+      duration: 10.05,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      creationDate: secondClipDate,
+      filename: "IMG_5002.MOV"
+    )
+    let nearbyUnnamedClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/02_unnamed.MOV"),
+      duration: 10.05,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      creationDate: nearbyUnnamedDate,
+      filename: nil
+    )
+
+    let candidate5001 = VideoMergeEngine.PhotoAssetCandidate(
+      localIdentifier: "ASSET-5001",
+      duration: 10.0,
+      pixelWidth: 1080,
+      pixelHeight: 1920,
+      creationDate: baseDate,
+      location: parkLocation
+    ) {
+      ["IMG_5001.MOV"]
+    }
+
+    // Order 1 ([IMG_5002, IMG_5001]): IMG_5002 must not steal ASSET-5001 in Pass 1.
+    let reverseOrderResolved = VideoMergeEngine.matchClipsToCandidates(
+      clips: [inaccessibleSiblingClip, visibleClip],
+      directCandidatesByID: [:],
+      timestampedCandidates: [candidate5001],
+      fallbackCandidatesLoader: { _ in
+        return [candidate5001]
+      }
+    )
+    #expect(reverseOrderResolved[0].assetLocalIdentifier == nil)
+    #expect(reverseOrderResolved[0].creationDate == secondClipDate)
+    #expect(reverseOrderResolved[0].location == nil)
+    #expect(reverseOrderResolved[1].assetLocalIdentifier == "ASSET-5001")
+    #expect(reverseOrderResolved[1].location?.coordinate.latitude == 40.7829)
+
+    // Order 2 ([IMG_5001, IMG_5002, unnamed]): neither IMG_5002 nor a nearby unnamed clip may
+    // reuse already-claimed ASSET-5001 in Pass 2's duplicate-clip fallback.
+    let forwardOrderResolved = VideoMergeEngine.matchClipsToCandidates(
+      clips: [visibleClip, inaccessibleSiblingClip, nearbyUnnamedClip],
+      directCandidatesByID: [:],
+      timestampedCandidates: [candidate5001],
+      fallbackCandidatesLoader: { _ in
+        return [candidate5001]
+      }
+    )
+    #expect(forwardOrderResolved[0].assetLocalIdentifier == "ASSET-5001")
+    #expect(forwardOrderResolved[1].assetLocalIdentifier == nil)
+    #expect(forwardOrderResolved[2].assetLocalIdentifier == nil)
+  }
 }
 
 // MARK: - Deterministic Mock Photo Library Controller

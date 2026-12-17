@@ -1697,7 +1697,8 @@ public actor VideoMergeEngine {
       if let matched = bestMatchingCandidate(
         for: clip,
         candidates: timestampedCandidates,
-        excluding: claimedIdentifiers
+        claimed: claimedIdentifiers,
+        allowClaimedDuplicates: false
       ) {
         claimedIdentifiers.insert(matched.localIdentifier)
         resolvedClips.append(
@@ -1749,12 +1750,14 @@ public actor VideoMergeEngine {
         bestMatchingCandidate(
           for: clip,
           candidates: combinedCandidates,
-          excluding: claimedIdentifiers
+          claimed: claimedIdentifiers,
+          allowClaimedDuplicates: false
         )
         ?? bestMatchingCandidate(
           for: clip,
           candidates: combinedCandidates,
-          excluding: []
+          claimed: claimedIdentifiers,
+          allowClaimedDuplicates: true
         )
       guard let matched else {
         continue
@@ -1829,7 +1832,8 @@ public actor VideoMergeEngine {
   private nonisolated static func bestMatchingCandidate(
     for clip: ClipItem,
     candidates: [PhotoAssetCandidate],
-    excluding claimed: Set<String>
+    claimed: Set<String>,
+    allowClaimedDuplicates: Bool
   ) -> PhotoAssetCandidate? {
     let clipBaseName = clip.filename.map { Self.normalizedMediaStem(for: $0) }
     let oriented = clip.orientedSize
@@ -1837,7 +1841,12 @@ public actor VideoMergeEngine {
     var bestCandidate: PhotoAssetCandidate?
     var bestScore = 0
 
-    for candidate in candidates where !claimed.contains(candidate.localIdentifier) {
+    for candidate in candidates {
+      let isClaimed = claimed.contains(candidate.localIdentifier)
+      if isClaimed, !allowClaimedDuplicates {
+        continue
+      }
+
       let durationDelta = abs(candidate.duration - clip.duration)
       guard durationDelta <= 0.6 else {
         continue
@@ -1845,6 +1854,7 @@ public actor VideoMergeEngine {
 
       var score = 0
       var hasDateMatch = false
+      var hasExactDateMatch = false
       var hasLargeDateMismatch = false
 
       // Strongest signal: matching creation timestamp within 2 seconds.
@@ -1856,6 +1866,7 @@ public actor VideoMergeEngine {
         if dateDelta <= 2.0 {
           score += 60
           hasDateMatch = true
+          hasExactDateMatch = true
         } else if dateDelta <= 10.0 {
           score += 20
           hasDateMatch = true
@@ -1885,26 +1896,36 @@ public actor VideoMergeEngine {
         continue
       }
 
-      // Filename match when provided by the Share Sheet or staged source URL.
+      // Filename match when provided by the Share Sheet or staged source URL. When both sides
+      // carry non-empty filenames and none of the asset's resource stems match the clip's stem,
+      // reject the candidate so adjacent camera clips cannot cross-match under Limited Access.
       var hasNameMatch = false
       if let clipBaseName, !clipBaseName.isEmpty {
-        let rawNames = candidate.resourceFilenames()
-        hasNameMatch = rawNames.contains { rawName in
-          let candidateName = Self.normalizedMediaStem(for: rawName)
-          guard !candidateName.isEmpty else {
-            return false
+        let candidateStems = candidate.resourceFilenames()
+          .map { Self.normalizedMediaStem(for: $0) }
+          .filter { !$0.isEmpty }
+        if !candidateStems.isEmpty {
+          if candidateStems.contains(clipBaseName) {
+            hasNameMatch = true
+            score += 50
+          } else {
+            continue
           }
-
-          return candidateName == clipBaseName
-        }
-
-        if hasNameMatch {
-          score += 50
         }
       }
 
       if !hasDateMatch, !hasNameMatch {
         continue
+      }
+
+      // Reusing an already-claimed PHAsset is reserved for true duplicate selections (such as the
+      // same clip shared initially and picked again via Add Video).
+      if isClaimed {
+        let hasExactUnnamedDuplicateMatch =
+          hasExactDateMatch && durationDelta <= 0.15 && matchesDims
+        if !hasNameMatch, !hasExactUnnamedDuplicateMatch {
+          continue
+        }
       }
 
       if score > bestScore {
