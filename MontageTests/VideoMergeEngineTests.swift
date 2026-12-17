@@ -1143,8 +1143,7 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     )
     let missingURL = dir.appendingPathComponent("missing_second.mov")
 
-    let inputRoot = FileManager.default.temporaryDirectory
-      .appendingPathComponent(VideoMergeEngine.inputDirectoryName, isDirectory: true)
+    let inputRoot = VideoMergeEngine.inputStagingRootURL
     let beforeEntries = Set(
       (try? FileManager.default.contentsOfDirectory(atPath: inputRoot.path)) ?? []
     )
@@ -1589,6 +1588,77 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     #expect(!FileManager.default.fileExists(atPath: staleSessionDir.path))
     #expect(FileManager.default.fileExists(atPath: freshExport.path))
     #expect(FileManager.default.fileExists(atPath: freshSessionDir.path))
+  }
+
+  @Test("loadClips stages in shared App Group container and protects active sessions from stale sweeps")
+  func loadClipsStagesInSharedContainerAndProtectsActiveSessions() async throws {
+    let dir = try makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    #expect(
+      VideoMergeEngine.inputStagingRootURL.standardizedFileURL.path.hasPrefix(
+        AppSettings.sharedContainerURL.standardizedFileURL.path
+      )
+    )
+
+    let firstURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "initial_clip.mov",
+      duration: 1.0,
+      color: .blue
+    )
+    let secondURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "added_later.mov",
+      duration: 1.0,
+      color: .green
+    )
+
+    let engine = VideoMergeEngine()
+    let initialItem = NSExtensionItem()
+    initialItem.attachments = [makeMovieItemProvider(url: firstURL, suggestedName: "IMG_7001")]
+
+    var initialClips: [ClipItem] = []
+    var addedClips: [ClipItem] = []
+    let orphanDir = VideoMergeEngine.inputStagingRootURL
+      .appendingPathComponent("orphan-\(UUID().uuidString)", isDirectory: true)
+    defer {
+      engine.cleanupTemporaryFiles(for: initialClips + addedClips)
+      try? FileManager.default.removeItem(at: orphanDir)
+    }
+
+    initialClips = try await engine.loadClips(from: [initialItem])
+    let initialClip = try #require(initialClips.first)
+    let activeSessionDir = initialClip.fileURL.deletingLastPathComponent()
+    #expect(
+      activeSessionDir.standardizedFileURL.path.hasPrefix(
+        VideoMergeEngine.inputStagingRootURL.standardizedFileURL.path
+      )
+    )
+
+    // Simulate a Share Sheet left open for 2 hours (> staleTemporaryFileAge) alongside an
+    // orphaned directory from a prior crashed extension process, then adding a clip via PHPicker.
+    try FileManager.default.createDirectory(at: orphanDir, withIntermediateDirectories: true)
+    try Data("orphan".utf8).write(to: orphanDir.appendingPathComponent("orphan.mov"))
+
+    let twoHoursAgo = Date().addingTimeInterval(-7200)
+    try FileManager.default.setAttributes(
+      [.modificationDate: twoHoursAgo],
+      ofItemAtPath: activeSessionDir.path
+    )
+    try FileManager.default.setAttributes(
+      [.modificationDate: twoHoursAgo],
+      ofItemAtPath: orphanDir.path
+    )
+
+    addedClips = try await engine.loadClips(
+      from: [makeMovieItemProvider(url: secondURL, suggestedName: "IMG_7002")],
+      assetIdentifiers: [nil]
+    )
+
+    #expect(addedClips.count == 1)
+    #expect(!FileManager.default.fileExists(atPath: orphanDir.path))
+    #expect(FileManager.default.fileExists(atPath: initialClip.fileURL.path))
   }
 
   // MARK: - Passthrough Priority, Re-encode Fallback, and Export Cancellation

@@ -137,11 +137,26 @@ public actor VideoMergeEngine {
   /// Low-resolution thumbnail cap to keep Share Extension memory well under 120 MB.
   public nonisolated static let thumbnailMaxSize = CGSize(width: 240, height: 240)
 
-  /// Subdirectory under `temporaryDirectory` used to stage incoming Share Sheet clip copies.
+  /// Subdirectory under the shared App Group container used to stage incoming Share Sheet clip copies.
   nonisolated static let inputDirectoryName = "MontageInput"
 
   /// Subdirectory under the shared App Group container used to stage temporary video exports.
   nonisolated static let exportDirectoryName = "MontageExports"
+
+  /// Shared App Group directory where incoming Share Sheet and `PHPicker` clips are staged so
+  /// orphaned files from terminated extension sessions can also be swept on host app launch.
+  nonisolated static var inputStagingRootURL: URL {
+    AppSettings.sharedContainerURL.appendingPathComponent(inputDirectoryName, isDirectory: true)
+  }
+
+  /// Shared App Group directory where temporary merged exports are written prior to PhotoKit save.
+  nonisolated static var exportStagingRootURL: URL {
+    AppSettings.sharedContainerURL.appendingPathComponent(exportDirectoryName, isDirectory: true)
+  }
+
+  /// Canonical session directories currently owned by live Share Sheet sessions in this process,
+  /// protected from age-based sweeps if a session remains open longer than `staleTemporaryFileAge`.
+  private nonisolated static let activeSessionDirectories = LockedValue<Set<URL>>([])
 
   /// Default age threshold (1 hour) after which abandoned temporary files are swept.
   public nonisolated static let staleTemporaryFileAge: TimeInterval = 3600
@@ -219,20 +234,22 @@ public actor VideoMergeEngine {
       }
     }
 
+    Self.cleanupStaleTemporaryFiles()
+
     guard !movieEntries.isEmpty else {
       return []
     }
 
-    Self.cleanupStaleTemporaryFiles()
-
-    let sessionDir = FileManager.default.temporaryDirectory
-      .appendingPathComponent(Self.inputDirectoryName, isDirectory: true)
-      .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let inputRoot = Self.inputStagingRootURL
+    try Self.ensureStagingDirectoryExists(at: inputRoot)
+    let sessionDir = inputRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: sessionDir, withIntermediateDirectories: true)
+    Self.registerActiveSessionDirectory(sessionDir)
 
     var shouldRetainSessionDirectory = false
     defer {
       if !shouldRetainSessionDirectory {
+        Self.unregisterActiveSessionDirectory(sessionDir)
         try? FileManager.default.removeItem(at: sessionDir)
       }
     }
@@ -297,28 +314,34 @@ public actor VideoMergeEngine {
     }
 
     for dir in parentDirs {
+      Self.unregisterActiveSessionDirectory(dir)
       try? FileManager.default.removeItem(at: dir)
     }
   }
 
   /// Removes orphaned staging directories and temporary exports older than `olderThan` seconds
-  /// (for example, files left behind if iOS terminates the Share Extension mid-export).
+  /// (for example, files left behind if iOS terminates the Share Extension mid-export), while
+  /// skipping any active in-process session directories and explicit `excluding` paths.
   public nonisolated static func cleanupStaleTemporaryFiles(
     olderThan age: TimeInterval = staleTemporaryFileAge,
     now: Date = Date(),
-    directories: [URL]? = nil
+    directories: [URL]? = nil,
+    excluding excludedDirectories: Set<URL> = []
   ) {
     let targetDirectories =
       directories ?? [
+        inputStagingRootURL,
         FileManager.default.temporaryDirectory.appendingPathComponent(
           inputDirectoryName,
           isDirectory: true
         ),
-        AppSettings.sharedContainerURL.appendingPathComponent(
-          exportDirectoryName,
-          isDirectory: true
-        ),
+        exportStagingRootURL,
       ]
+
+    var protectedDirectories = activeSessionDirectories.value
+    for excluded in excludedDirectories {
+      protectedDirectories.insert(canonicalDirectoryURL(excluded))
+    }
 
     let cutoff = now.addingTimeInterval(-max(0, age))
     let keys: Set<URLResourceKey> = [.contentModificationDateKey, .creationDateKey]
@@ -335,6 +358,10 @@ public actor VideoMergeEngine {
       }
 
       for entry in entries {
+        if protectedDirectories.contains(canonicalDirectoryURL(entry)) {
+          continue
+        }
+
         guard let values = try? entry.resourceValues(forKeys: keys) else {
           continue
         }
@@ -344,6 +371,32 @@ public actor VideoMergeEngine {
           try? FileManager.default.removeItem(at: entry)
         }
       }
+    }
+  }
+
+  private nonisolated static func ensureStagingDirectoryExists(at directoryURL: URL) throws {
+    try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+    var mutableURL = directoryURL
+    var resourceValues = URLResourceValues()
+    resourceValues.isExcludedFromBackup = true
+    try? mutableURL.setResourceValues(resourceValues)
+  }
+
+  private nonisolated static func canonicalDirectoryURL(_ url: URL) -> URL {
+    url.standardizedFileURL.resolvingSymlinksInPath()
+  }
+
+  private nonisolated static func registerActiveSessionDirectory(_ url: URL) {
+    let canonical = canonicalDirectoryURL(url)
+    activeSessionDirectories.withLock { directories in
+      _ = directories.insert(canonical)
+    }
+  }
+
+  private nonisolated static func unregisterActiveSessionDirectory(_ url: URL) {
+    let canonical = canonicalDirectoryURL(url)
+    activeSessionDirectories.withLock { directories in
+      _ = directories.remove(canonical)
     }
   }
 
@@ -394,9 +447,8 @@ public actor VideoMergeEngine {
     }
 
     // 1. Prepare temporary export destination inside the shared App Group container.
-    let exportDir = AppSettings.sharedContainerURL
-      .appendingPathComponent(Self.exportDirectoryName, isDirectory: true)
-    try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+    let exportDir = Self.exportStagingRootURL
+    try Self.ensureStagingDirectoryExists(at: exportDir)
 
     let outputURL = exportDir.appendingPathComponent("Montage-\(UUID().uuidString).mov")
     defer {
