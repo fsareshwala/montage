@@ -8,8 +8,7 @@ import UniformTypeIdentifiers
 
 @testable import Montage
 
-@Suite("VideoMergeEngine")
-struct VideoMergeEngineTests {
+extension MediaPipelineTests.VideoMergeEngineTests {
 
   private func makeTempDirectory() throws -> URL {
     try TestVideoFixtureFactory.makeTempDirectory(named: "MontageEngineTests")

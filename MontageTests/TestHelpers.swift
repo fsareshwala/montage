@@ -5,6 +5,17 @@ import Testing
 import UIKit
 import UniformTypeIdentifiers
 
+/// Parent serialized suite ensuring AVFoundation / CoreMedia fixture writers, thumbnail generators,
+/// preview players, and export sessions never contend concurrently across media test suites.
+@Suite("Media Pipeline", .serialized)
+enum MediaPipelineTests {
+  @Suite("iOS Compatibility Layers", .serialized)
+  struct CompatibilityLayerTests {}
+
+  @Suite("VideoMergeEngine", .serialized)
+  struct VideoMergeEngineTests {}
+}
+
 /// Thread-safe event recorder for verifying async progress and phase callbacks in tests.
 final class LockedRecorder<Event: Sendable>: @unchecked Sendable {
   private let lock = NSLock()
