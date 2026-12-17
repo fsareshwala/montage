@@ -34,7 +34,15 @@ extension VideoMergeEngine: VideoMerging {}
 /// videos, and merge/save lifecycle for the Montage Share Extension.
 @MainActor
 final class ShareExtensionViewModel: ObservableObject {
-  @Published var clipState = ShareClipListState()
+  @Published var clipState = ShareClipListState() {
+    didSet {
+      if hasFinalizedSession {
+        pendingCleanupClipsBox.value = []
+      } else {
+        pendingCleanupClipsBox.value = clipState.allLoadedClips
+      }
+    }
+  }
   @Published var isLoadingClips = true
   @Published var isAddingClips = false
   @Published var isShowingVideoPicker = false
@@ -55,8 +63,19 @@ final class ShareExtensionViewModel: ObservableObject {
   private let onCancel: () -> Void
   private let onComplete: () -> Void
 
-  private var activeTask: Task<Void, Never>?
-  private var addClipsTask: Task<Void, Never>?
+  private var activeTask: Task<Void, Never>? {
+    didSet {
+      activeTaskBox.value = activeTask
+    }
+  }
+  private var addClipsTask: Task<Void, Never>? {
+    didSet {
+      addClipsTaskBox.value = addClipsTask
+    }
+  }
+  nonisolated private let activeTaskBox = LockedValue<Task<Void, Never>?>(nil)
+  nonisolated private let addClipsTaskBox = LockedValue<Task<Void, Never>?>(nil)
+  nonisolated private let pendingCleanupClipsBox = LockedValue<[ClipItem]>([])
   private var activeLoadToken = 0
   private var activeMergeToken = 0
   private var activeAddClipsToken = 0
@@ -99,6 +118,15 @@ final class ShareExtensionViewModel: ObservableObject {
     self.completionDismissDelayMilliseconds = completionDismissDelayMilliseconds
     self.onCancel = onCancel
     self.onComplete = onComplete
+  }
+
+  deinit {
+    activeTaskBox.value?.cancel()
+    addClipsTaskBox.value?.cancel()
+    let remainingClips = pendingCleanupClipsBox.value
+    if !remainingClips.isEmpty {
+      engine.cleanupTemporaryFiles(for: remainingClips)
+    }
   }
 
   // MARK: - Derived Presentation State
@@ -635,11 +663,13 @@ final class ShareExtensionViewModel: ObservableObject {
               milliseconds: self.completionDismissDelayMilliseconds
             )
           } catch {
+            self.pendingCleanupClipsBox.value = []
             self.engine.cleanupTemporaryFiles(for: allLoadedClips)
             return
           }
         }
 
+        self.pendingCleanupClipsBox.value = []
         self.engine.cleanupTemporaryFiles(for: allLoadedClips)
         guard !Task.isCancelled else {
           return
@@ -686,6 +716,13 @@ final class ShareExtensionViewModel: ObservableObject {
     }
   }
 
+  func handleHostDismissal() {
+    isShowingVideoPicker = false
+    if finalizeDismissedSessionIfNeeded() {
+      onCancel()
+    }
+  }
+
   func cancelActiveTasks() {
     activeLoadToken += 1
     activeMergeToken += 1
@@ -723,6 +760,7 @@ final class ShareExtensionViewModel: ObservableObject {
     }
 
     cancelActiveTasks()
+    pendingCleanupClipsBox.value = []
     engine.cleanupTemporaryFiles(for: clipState.allLoadedClips)
     return didFinalize
   }

@@ -5,23 +5,29 @@ import UIKit
 /// Embeds the SwiftUI `ShareExtensionView` full-bleed inside the extension container.
 @objc(ShareViewController)
 final class ShareViewController: UIViewController {
+  private var viewModel: ShareExtensionViewModel?
+
   override func viewDidLoad() {
     super.viewDidLoad()
 
     view.backgroundColor = .clear
 
     let inputItems = (extensionContext?.inputItems as? [NSExtensionItem]) ?? []
-
-    let rootView = ShareExtensionView(
+    let shareViewModel = ShareExtensionViewModel(
       extensionItems: inputItems,
-      onModalInPresentationChange: { [weak self] isProtected in
-        self?.isModalInPresentation = isProtected
-      },
       onCancel: { [weak self] in
         self?.dismissExtension(cancelled: true)
       },
       onComplete: { [weak self] in
         self?.dismissExtension(cancelled: false)
+      }
+    )
+    viewModel = shareViewModel
+
+    let rootView = ShareExtensionView(
+      viewModel: shareViewModel,
+      onModalInPresentationChange: { [weak self] isProtected in
+        self?.isModalInPresentation = isProtected
       }
     )
 
@@ -38,6 +44,31 @@ final class ShareViewController: UIViewController {
       hostingController.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
     ])
     hostingController.didMove(toParent: self)
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+
+    if isContainerBeingDismissedOrRemoved {
+      viewModel?.handleHostDismissal()
+    }
+  }
+
+  private var isContainerBeingDismissedOrRemoved: Bool {
+    if isBeingDismissed || isMovingFromParent {
+      return true
+    }
+
+    var ancestor = parent
+    while let current = ancestor {
+      if current.isBeingDismissed || current.isMovingFromParent {
+        return true
+      }
+
+      ancestor = current.parent
+    }
+
+    return false
   }
 
   private func dismissExtension(cancelled: Bool) {
