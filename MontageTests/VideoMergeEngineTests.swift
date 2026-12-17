@@ -1943,7 +1943,72 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     )
     #expect(mockPhotoLibrary.resolveCallCount == 2)
 
-    // 4. Denied Photo Library authorization fails early before exporting.
+    // 4. Under Limited Photo Access, a PHPicker clip whose assetLocalIdentifier cannot be resolved
+    // in PhotoKit (hasResolvedPhotoAsset == false) must be omitted from sourceAssetIdentifiers so
+    // cleanup does not enter .cleaningUp, fail deletion silently, or log false declined telemetry.
+    let limitedPhotoLibrary = MockPhotoLibraryController(
+      initialStatus: .limited,
+      promptResult: .limited
+    ) { clips in
+      return VideoMergeEngine.matchClipsToCandidates(
+        clips: clips,
+        directCandidatesByID: [
+          "ASSET-VISIBLE": VideoMergeEngine.PhotoAssetCandidate(
+            localIdentifier: "ASSET-VISIBLE",
+            duration: loadedClips[0].duration,
+            pixelWidth: 160,
+            pixelHeight: 90,
+            creationDate: resolvedDate,
+            location: nil
+          ) {
+            ["IMG_1001.MOV"]
+          }
+        ],
+        timestampedCandidates: [],
+        fallbackCandidatesLoader: { _ in
+          return []
+        }
+      )
+    }
+    let limitedEngine = VideoMergeEngine(
+      assetExporter: MockVideoAssetExporter(results: [.success]),
+      photoLibrary: limitedPhotoLibrary
+    )
+    let limitedPickerClips = [
+      ClipItem(
+        fileURL: loadedClips[0].fileURL,
+        assetLocalIdentifier: "ASSET-VISIBLE",
+        duration: loadedClips[0].duration,
+        naturalSize: loadedClips[0].naturalSize
+      ),
+      ClipItem(
+        fileURL: loadedClips[1].fileURL,
+        assetLocalIdentifier: "ASSET-OUTSIDE-LIMITED",
+        duration: loadedClips[1].duration,
+        naturalSize: loadedClips[1].naturalSize
+      ),
+    ]
+    let limitedResult = try await limitedEngine.mergeAndSave(
+      clips: limitedPickerClips,
+      configuration: MergeConfiguration(deleteSourceClipsAfterMerge: true)
+    )
+    #expect(limitedResult.sourceAssetIdentifiers == ["ASSET-VISIBLE"])
+
+    let allOutsideLimitedResult = try await limitedEngine.mergeAndSave(
+      clips: [
+        limitedPickerClips[1],
+        ClipItem(
+          fileURL: loadedClips[0].fileURL,
+          assetLocalIdentifier: "ASSET-OUTSIDE-LIMITED-2",
+          duration: loadedClips[0].duration,
+          naturalSize: loadedClips[0].naturalSize
+        ),
+      ],
+      configuration: MergeConfiguration(deleteSourceClipsAfterMerge: true)
+    )
+    #expect(allOutsideLimitedResult.sourceAssetIdentifiers.isEmpty)
+
+    // 5. Denied Photo Library authorization fails early before exporting.
     let deniedExporter = MockVideoAssetExporter(results: [.success])
     let deniedEngine = VideoMergeEngine(
       assetExporter: deniedExporter,
