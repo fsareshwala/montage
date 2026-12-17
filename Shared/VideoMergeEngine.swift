@@ -65,6 +65,43 @@ public nonisolated enum MergePhase: Sendable, Equatable {
   }
 }
 
+/// Result of evaluating and prompting for post-merge PhotoKit source clip deletion.
+public nonisolated enum SourceCleanupExecutionResult: Sendable, Equatable {
+  case deleted(count: Int)
+  case declined(count: Int)
+  case skippedNoDeletableAssets
+
+  public var didDeleteAssets: Bool {
+    if case .deleted = self {
+      return true
+    } else {
+      return false
+    }
+  }
+}
+
+/// Protection metadata for a resolved PhotoKit source asset evaluated during post-merge cleanup.
+public nonisolated struct SourceCleanupAssetCandidate: Sendable, Equatable {
+  public let localIdentifier: String
+  public let isFavorite: Bool
+  public let isInUserAlbum: Bool
+
+  public init(localIdentifier: String, isFavorite: Bool, isInUserAlbum: Bool) {
+    self.localIdentifier = localIdentifier
+    self.isFavorite = isFavorite
+    self.isInUserAlbum = isInUserAlbum
+  }
+
+  /// Favorited items and items saved in user albums are never eligible for post-merge deletion.
+  public var isProtectedFromCleanup: Bool {
+    if isFavorite || isInUserAlbum {
+      return true
+    } else {
+      return false
+    }
+  }
+}
+
 /// Output summary returned after a merge finishes saving to the Photo Library.
 public nonisolated struct MergeResult: Sendable {
   public let savedAssetIdentifier: String?
@@ -571,30 +608,49 @@ public actor VideoMergeEngine {
     )
   }
 
-  /// Prompts the user via PhotoKit to delete the individual source clips after a merge is saved.
-  /// Returns `true` if deleted, or `false` if there were no matched assets or the user declined.
-  public func deleteSourceAssets(localIdentifiers: [String]) async throws -> Bool {
+  /// Prompts the user via PhotoKit to delete unprotected source clips after a merge is saved,
+  /// skipping any items that are marked as Favorites or belong to user albums.
+  public func performSourceAssetCleanup(
+    localIdentifiers: [String]
+  ) async throws -> SourceCleanupExecutionResult {
     guard !localIdentifiers.isEmpty else {
-      return false
+      return .skippedNoDeletableAssets
     }
 
     guard photoLibrary.authorizationStatus().allowsPhotoAccess else {
-      return false
+      return .skippedNoDeletableAssets
     }
 
-    let fetchResult = PHAsset.fetchAssets(withLocalIdentifiers: localIdentifiers, options: nil)
-    guard fetchResult.count > 0 else {
-      return false
-    }
+    return try await photoLibrary.deleteSourceAssets(localIdentifiers: localIdentifiers)
+  }
 
-    do {
-      try await PHPhotoLibrary.shared().performChanges {
-        PHAssetChangeRequest.deleteAssets(fetchResult)
+  /// Prompts the user via PhotoKit to delete unprotected source clips after a merge is saved.
+  /// Returns `true` if deleted, or `false` if no unprotected assets were eligible or the user declined.
+  public func deleteSourceAssets(localIdentifiers: [String]) async throws -> Bool {
+    let result = try await performSourceAssetCleanup(localIdentifiers: localIdentifiers)
+    return result.didDeleteAssets
+  }
+
+  /// Filters resolved source asset cleanup candidates down to unique, unprotected local identifiers
+  /// eligible for PhotoKit deletion (excluding favorited items and items saved in user albums).
+  nonisolated static func deletableSourceAssetIdentifiers(
+    from candidates: [SourceCleanupAssetCandidate]
+  ) -> [String] {
+    var seen: Set<String> = []
+    var deletable: [String] = []
+    deletable.reserveCapacity(candidates.count)
+
+    for candidate in candidates {
+      if candidate.isProtectedFromCleanup {
+        continue
       }
-      return true
-    } catch let error as PHPhotosError where error.code == .userCancelled {
-      return false
+
+      if seen.insert(candidate.localIdentifier).inserted {
+        deletable.append(candidate.localIdentifier)
+      }
     }
+
+    return deletable
   }
 
   // MARK: - Orientation and Transform Normalization
@@ -2500,6 +2556,17 @@ nonisolated protocol PhotoLibraryControlling: Sendable {
     creationDate: Date?,
     location: CLLocation?
   ) async throws -> String?
+  func deleteSourceAssets(
+    localIdentifiers: [String]
+  ) async throws -> SourceCleanupExecutionResult
+}
+
+extension PhotoLibraryControlling {
+  func deleteSourceAssets(
+    localIdentifiers: [String]
+  ) async throws -> SourceCleanupExecutionResult {
+    return .skippedNoDeletableAssets
+  }
 }
 
 nonisolated final class SystemPhotoLibraryController: PhotoLibraryControlling {
@@ -2547,5 +2614,52 @@ nonisolated final class SystemPhotoLibraryController: PhotoLibraryControlling {
     }
 
     return savedIdentifier.value
+  }
+
+  func deleteSourceAssets(
+    localIdentifiers: [String]
+  ) async throws -> SourceCleanupExecutionResult {
+    let fetchResult = PHAsset.fetchAssets(withLocalIdentifiers: localIdentifiers, options: nil)
+    guard fetchResult.count > 0 else {
+      return .skippedNoDeletableAssets
+    }
+
+    var assetsByIdentifier: [String: PHAsset] = [:]
+    var candidates: [SourceCleanupAssetCandidate] = []
+    assetsByIdentifier.reserveCapacity(fetchResult.count)
+    candidates.reserveCapacity(fetchResult.count)
+
+    fetchResult.enumerateObjects { asset, _, _ in
+      let albumCollections = PHAssetCollection.fetchAssetCollectionsContaining(
+        asset,
+        with: .album,
+        options: nil
+      )
+      let isInUserAlbum = albumCollections.count > 0
+      assetsByIdentifier[asset.localIdentifier] = asset
+      candidates.append(
+        SourceCleanupAssetCandidate(
+          localIdentifier: asset.localIdentifier,
+          isFavorite: asset.isFavorite,
+          isInUserAlbum: isInUserAlbum
+        )
+      )
+    }
+
+    let deletableIDs = VideoMergeEngine.deletableSourceAssetIdentifiers(from: candidates)
+    let deletableAssets = deletableIDs.compactMap { assetsByIdentifier[$0] }
+    guard !deletableAssets.isEmpty else {
+      return .skippedNoDeletableAssets
+    }
+
+    let deletableBox = UncheckedSendableBox(deletableAssets as NSArray)
+    do {
+      try await PHPhotoLibrary.shared().performChanges {
+        PHAssetChangeRequest.deleteAssets(deletableBox.value)
+      }
+      return .deleted(count: deletableAssets.count)
+    } catch let error as PHPhotosError where error.code == .userCancelled {
+      return .declined(count: deletableAssets.count)
+    }
   }
 }

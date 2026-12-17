@@ -141,7 +141,7 @@ enum HostAppContent {
   static let transitionStyleTitle = "Transition Style"
   static let sourceCleanupTitle = "Post-Merge Source Cleanup"
   static let sourceCleanupDescription =
-    "Prompt to delete the individual source clips from Photos after the merged montage is saved."
+    "Prompt to delete the individual source clips from Photos after the merged montage is saved. Favorited items and items saved in albums are never deleted."
   static let autoTrimTitle = "Auto-Trim to Fixed Intervals"
   static let autoTrimDescription =
     "Trim exported videos down to the nearest fixed interval. Also lets you share a single clip to trim off extra footage. Videos shorter than one interval are untouched."

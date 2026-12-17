@@ -105,15 +105,23 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
 - **Files:** `Shared/ClipItem.swift`, `Shared/VideoMergeEngine.swift`, `Montage/ContentView.swift`,
   `MontageTests/VideoMergeEngineTests.swift`.
 
-### 5. Post-Merge Source Clip Cleanup (Host App Setting — Default: OFF)
+### 5. Post-Merge Source Clip Cleanup with Favorites & Album Protection (Host App Setting — Default: OFF)
 
 - Prompts via `PHAssetChangeRequest.deleteAssets(_:)` to delete PhotoKit-resolved source clips
   *only after* the saved montage is verified (including on the first merge immediately after
   granting Photo Library access at save time, while omitting inaccessible Limited Access `PHPicker`
   asset identifiers that PhotoKit cannot resolve or delete).
-- **Rationale:** Keeps the library tidy after merging while defaulting OFF to prevent accidental
-  data loss.
-- **Files:** `Shared/AppSettings.swift`, `Shared/VideoMergeEngine.swift`,
+- **Favorites & album protection:** `SystemPhotoLibraryController.deleteSourceAssets` and
+  `VideoMergeEngine.deletableSourceAssetIdentifiers` inspect `asset.isFavorite` and
+  `PHAssetCollection.fetchAssetCollectionsContaining(asset, with: .album, options: nil)` so
+  favorited items and items saved in user albums are **never** deleted (skipping the PhotoKit
+  deletion prompt completely when all resolved source items are protected); explicitly explained in
+  the host app's **Post-Merge Source Cleanup** subtext.
+- **Rationale:** Keeps the library tidy after merging while defaulting OFF and strictly protecting
+  curated favorites and album items from accidental removal.
+- **Files:** `Montage/ContentView.swift`, `Shared/AppSettings.swift`,
+  `Shared/ShareExtensionViewModel.swift`, `Shared/VideoMergeEngine.swift`,
+  `MontageTests/HostAppPresentationTests.swift`, `MontageTests/ShareExtensionViewModelTests.swift`,
   `MontageTests/VideoMergeEngineTests.swift`.
 
 ### 6. Auto-Trim to Fixed Intervals (Host App Setting — Default: OFF)
