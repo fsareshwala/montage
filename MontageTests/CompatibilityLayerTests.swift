@@ -589,4 +589,57 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     noThumbController.stopAndReleasePlayer()
     #expect(noThumbController.hasActivePlayer == false)
   }
+
+  @Test("VideoCompositionBuilder configures HDR HLG and SDR BT.709 color spaces")
+  @MainActor
+  func hdrColorSpacesConfiguration() async throws {
+    let dir = try TestVideoFixtureFactory.makeTempDirectory(named: "HDRPreviewCompatibilityTests")
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let hdrURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "hdr_sample.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 1.0,
+      isHDRHLG: true
+    )
+    let asset = AVURLAsset(url: hdrURL)
+    let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+    let formats = try await track.load(.formatDescriptions)
+    #expect(VideoColorProfile.detect(from: formats) == .hdrHLG)
+    #expect(VideoColorProfile.hdrHLG.isHDR == true)
+    #expect(VideoColorProfile.hdrPQ.isHDR == true)
+    #expect(VideoColorProfile.sdr.isHDR == false)
+
+    let builder = VideoCompositionBuilder.shared
+    let range = CMTimeRange(start: .zero, duration: CMTime(seconds: 1.0, preferredTimescale: 600))
+    let layer = builder.makeLayerInstruction(track: track, transform: .identity, at: .zero)
+    let instruction = builder.makeVideoInstruction(
+      timeRange: range,
+      backgroundColor: CGColor(red: 0, green: 0, blue: 0, alpha: 1),
+      layerInstructions: [layer]
+    )
+
+    let hdrComp = builder.makeVideoComposition(
+      renderSize: CGSize(width: 160, height: 90),
+      frameDuration: CMTime(value: 1, timescale: 30),
+      instructions: [instruction],
+      colorSpace: .hdrHLG
+    )
+    #expect(hdrComp.colorPrimaries == AVVideoColorPrimaries_ITU_R_2020)
+    #expect(hdrComp.colorTransferFunction == AVVideoTransferFunction_ITU_R_2100_HLG)
+    #expect(hdrComp.colorYCbCrMatrix == AVVideoYCbCrMatrix_ITU_R_2020)
+
+    let sdrComp = builder.makeVideoComposition(
+      renderSize: CGSize(width: 160, height: 90),
+      frameDuration: CMTime(value: 1, timescale: 30),
+      instructions: [instruction],
+      colorSpace: .sdrBT709
+    )
+    #expect(sdrComp.colorPrimaries == AVVideoColorPrimaries_ITU_R_709_2)
+    #expect(sdrComp.colorTransferFunction == AVVideoTransferFunction_ITU_R_709_2)
+    #expect(sdrComp.colorYCbCrMatrix == AVVideoYCbCrMatrix_ITU_R_709_2)
+  }
 }
