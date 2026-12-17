@@ -367,6 +367,15 @@ nonisolated final class LockedValue<Value: Sendable>: @unchecked Sendable {
       lock.unlock()
     }
   }
+
+  func withLock<Result>(_ body: (inout Value) throws -> Result) rethrows -> Result {
+    lock.lock()
+    defer {
+      lock.unlock()
+    }
+
+    return try body(&storage)
+  }
 }
 
 private nonisolated final class OnceContinuation<Value: Sendable>: @unchecked Sendable {
