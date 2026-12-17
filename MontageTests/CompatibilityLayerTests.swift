@@ -626,6 +626,12 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     #expect(rowView.mutedStack.isHidden == false)
     #expect(rowView.mutedLabel.text == "Muted")
     #expect(rowView.accessibilityLabel?.contains("muted") == true)
+
+    // Verify MinimumHitAreaButton expands compact visual bounds out to 44x44pt.
+    let button = MinimumHitAreaButton(frame: CGRect(x: 0, y: 0, width: 52, height: 24))
+    #expect(button.point(inside: CGPoint(x: 26, y: -9), with: nil) == true)
+    #expect(button.point(inside: CGPoint(x: 26, y: 33), with: nil) == true)
+    #expect(button.point(inside: CGPoint(x: 26, y: -15), with: nil) == false)
   }
 
   @Test("VideoCompositionBuilder configures HDR HLG and SDR BT.709 color spaces")

@@ -21,8 +21,9 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
   skipping flat static photos.
 - Displays an inset-grouped `UICollectionView` under **Video Clips** (no section footer; switches to
   **Selected Clip** with drag handles hidden for 1 clip) with always-visible trailing drag handles
-  (`UICellAccessory.reorder(displayed: .always)` for 2+ clips), thumbnails, durations, and live
-  summary pill.
+  (`UICellAccessory.reorder(displayed: .always)` for 2+ clips), a trailing **+ Add** header button
+  (`44x44pt` `MinimumHitAreaButton` whenever below the 30-clip cap, plus an inline **Add Video**
+  pill on single-clip minimum-count notices), thumbnails, durations, and live summary pill.
 - **Swipe-left removal:** Partial swipe + **Remove**, full-swipe removal, and VoiceOver **Remove**
   custom action. Deletes the clip's staged input file immediately, recalculates orientation/trim
   highlights live (`§2`, `§6`), and shows **No Clips Remaining** + **Close** when empty.

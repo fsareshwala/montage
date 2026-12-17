@@ -246,12 +246,31 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
         return
       }
 
+      let actions: [BannerAction]
+      if self.snapshotState.isSingleClipNotice && self.snapshotState.canAddMoreClips {
+        let controlsEnabled =
+          !self.snapshotState.isInteractionDisabled && !self.snapshotState.isAddingClips
+        actions = [
+          BannerAction(
+            title: "Add Video",
+            systemImage: "plus",
+            isProminent: true,
+            showsActivityIndicator: self.snapshotState.isAddingClips,
+            isEnabled: controlsEnabled
+          ) { [weak self] in
+            self?.onAddClips?()
+          },
+        ]
+      } else {
+        actions = []
+      }
+
       let content = BannerContentConfiguration(
         symbolName: "exclamationmark.triangle.fill",
         iconColor: .systemOrange,
         title: nil,
         message: message,
-        actions: []
+        actions: actions
       )
       self.configureBannerCell(cell, content: content, tinted: false)
     }
@@ -387,9 +406,7 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     let headerRegistration = UICollectionView.SupplementaryRegistration<UICollectionViewListCell>(
       elementKind: UICollectionView.elementKindSectionHeader
     ) { [weak self] supplementaryView, _, _ in
-      var content = UIListContentConfiguration.groupedHeader()
-      content.text = self?.snapshotState.sectionHeaderTitle ?? "Video Clips"
-      supplementaryView.contentConfiguration = content
+      self?.configureClipsSectionHeader(supplementaryView)
     }
 
     dataSource.supplementaryViewProvider = { collectionView, elementKind, indexPath in
@@ -539,9 +556,52 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       return
     }
 
+    configureClipsSectionHeader(headerView)
+  }
+
+  func configureClipsSectionHeader(_ headerView: UICollectionViewListCell) {
     var content = UIListContentConfiguration.groupedHeader()
     content.text = snapshotState.sectionHeaderTitle
     headerView.contentConfiguration = content
+
+    guard snapshotState.canAddMoreClips else {
+      headerView.accessories = []
+      return
+    }
+
+    var buttonConfig = UIButton.Configuration.plain()
+    buttonConfig.buttonSize = .small
+    buttonConfig.imagePadding = 3
+    buttonConfig.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 2)
+    buttonConfig.showsActivityIndicator = snapshotState.isAddingClips
+
+    var titleAttributes = AttributeContainer()
+    titleAttributes.font = UIFont.preferredFont(forTextStyle: .footnote, weight: .semibold)
+    buttonConfig.attributedTitle = AttributedString("Add", attributes: titleAttributes)
+
+    if !snapshotState.isAddingClips {
+      buttonConfig.image = UIImage(
+        systemName: "plus",
+        withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption1, scale: .medium)
+      )
+    }
+
+    let addButton = MinimumHitAreaButton(
+      configuration: buttonConfig,
+      primaryAction: UIAction { [weak self] _ in
+        self?.onAddClips?()
+      }
+    )
+    addButton.isEnabled = !snapshotState.isInteractionDisabled && !snapshotState.isAddingClips
+    addButton.accessibilityLabel = "Add Clips"
+    addButton.accessibilityIdentifier = "clipsHeader.addButton"
+
+    let accessoryConfig = UICellAccessory.CustomViewConfiguration(
+      customView: addButton,
+      placement: .trailing(displayed: .always),
+      reservedLayoutWidth: .actual
+    )
+    headerView.accessories = [.customView(configuration: accessoryConfig)]
   }
 
   // MARK: - UICollectionViewDelegate

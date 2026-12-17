@@ -56,9 +56,17 @@ struct WarningBannerDisplayState: Equatable {
   let canAddMoreClips: Bool
 }
 
+struct ErrorBannerDisplayState: Equatable {
+  let message: String
+  let showsAddVideoAction: Bool
+  let isInteractionDisabled: Bool
+  let isAddingClips: Bool
+}
+
 struct ClipListSnapshotState: Equatable {
   var clips: [ClipItem] = []
   var errorMessage: String?
+  var isSingleClipNotice = false
   var warningBanners: [ShareSheetWarningBanner] = []
   var orientationAudit: ClipOrientationAudit?
   var trimImpacts: [ClipTrimImpact] = []
@@ -79,6 +87,13 @@ struct ClipListSnapshotState: Equatable {
   ) {
     self.clips = clipState.clips
     self.errorMessage = errorMessage
+    let notice = clipState.noticeMessage(for: configuration)
+    if let errorMessage, errorMessage == notice {
+      self.isSingleClipNotice = true
+    } else {
+      self.isSingleClipNotice = false
+    }
+
     self.warningBanners = clipState.warningBanners(for: configuration)
     self.orientationAudit = clipState.orientationAudit
     self.trimImpacts = clipState.trimImpacts(for: configuration)
@@ -122,12 +137,25 @@ struct ClipListSnapshotState: Equatable {
 
     switch row {
     case .error:
-      return previousState.errorMessage != errorMessage
+      return previousState.errorDisplayState != errorDisplayState
     case .warning(let kind):
       return previousState.warningDisplayState(for: kind) != warningDisplayState(for: kind)
     case .clip(let clipID):
       return previousState.clipDisplayState(for: clipID) != clipDisplayState(for: clipID)
     }
+  }
+
+  var errorDisplayState: ErrorBannerDisplayState? {
+    guard let errorMessage else {
+      return nil
+    }
+
+    return ErrorBannerDisplayState(
+      message: errorMessage,
+      showsAddVideoAction: isSingleClipNotice && canAddMoreClips,
+      isInteractionDisabled: isInteractionDisabled,
+      isAddingClips: isAddingClips
+    )
   }
 
   func clipDisplayState(for clipID: UUID) -> ClipRowDisplayState? {
@@ -767,7 +795,7 @@ final class BannerContentView: UIView, UIContentView {
       )
     }
 
-    let button = UIButton(
+    let button = MinimumHitAreaButton(
       configuration: buttonConfig,
       primaryAction: UIAction { _ in
         action.handler()
@@ -775,5 +803,18 @@ final class BannerContentView: UIView, UIContentView {
     )
     button.isEnabled = action.isEnabled
     return button
+  }
+}
+
+/// `UIButton` subclass guaranteeing Apple HIG's 44x44pt minimum touch target even for compact
+/// capsule action buttons inside list headers or inline banners.
+final class MinimumHitAreaButton: UIButton {
+  static let minimumHitDimension: CGFloat = 44
+
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    let widthExpansion = max(0, Self.minimumHitDimension - bounds.width) / 2
+    let heightExpansion = max(0, Self.minimumHitDimension - bounds.height) / 2
+    let expandedBounds = bounds.insetBy(dx: -widthExpansion, dy: -heightExpansion)
+    return expandedBounds.contains(point)
   }
 }
