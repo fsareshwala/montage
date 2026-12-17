@@ -2746,6 +2746,72 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     #expect(writer.status == .completed)
     return outputURL
   }
+
+  @Test("deletableSourceAssetIdentifiers and performSourceAssetCleanup exclude favorited and in-album assets")
+  func protectedSourceCleanupFiltersFavoritesAndAlbums() async throws {
+    let candidates = [
+      SourceCleanupAssetCandidate(
+        localIdentifier: "NORMAL-1",
+        isFavorite: false,
+        isInUserAlbum: false
+      ),
+      SourceCleanupAssetCandidate(
+        localIdentifier: "FAVORITE-1",
+        isFavorite: true,
+        isInUserAlbum: false
+      ),
+      SourceCleanupAssetCandidate(
+        localIdentifier: "ALBUM-1",
+        isFavorite: false,
+        isInUserAlbum: true
+      ),
+      SourceCleanupAssetCandidate(
+        localIdentifier: "BOTH-1",
+        isFavorite: true,
+        isInUserAlbum: true
+      ),
+      SourceCleanupAssetCandidate(
+        localIdentifier: "NORMAL-2",
+        isFavorite: false,
+        isInUserAlbum: false
+      ),
+      SourceCleanupAssetCandidate(
+        localIdentifier: "NORMAL-1",
+        isFavorite: false,
+        isInUserAlbum: false
+      ),
+    ]
+
+    let deletable = VideoMergeEngine.deletableSourceAssetIdentifiers(from: candidates)
+    #expect(deletable == ["NORMAL-1", "NORMAL-2"])
+
+    let photoMock = MockPhotoLibraryController(
+      initialStatus: .authorized,
+      promptResult: .authorized,
+      resolver: { $0 },
+      deleteHandler: { ids in
+        let filtered = ids.filter { !$0.hasPrefix("PROTECTED-") }
+        if filtered.isEmpty {
+          return .skippedNoDeletableAssets
+        } else {
+          return .deleted(count: filtered.count)
+        }
+      }
+    )
+    let engine = VideoMergeEngine(photoLibrary: photoMock)
+
+    let skippedResult = try await engine.performSourceAssetCleanup(
+      localIdentifiers: ["PROTECTED-FAV", "PROTECTED-ALBUM"]
+    )
+    #expect(skippedResult == .skippedNoDeletableAssets)
+    #expect(skippedResult.didDeleteAssets == false)
+
+    let mixedResult = try await engine.performSourceAssetCleanup(
+      localIdentifiers: ["PROTECTED-FAV", "REGULAR-CLIP"]
+    )
+    #expect(mixedResult == .deleted(count: 1))
+    #expect(mixedResult.didDeleteAssets == true)
+  }
 }
 
 // MARK: - Deterministic Mock Photo Library Controller
@@ -2757,6 +2823,7 @@ private nonisolated final class MockPhotoLibraryController: PhotoLibraryControll
   private var currentStatus: PHAuthorizationStatus
   private let promptResult: PHAuthorizationStatus
   private let resolver: @Sendable ([ClipItem]) -> [ClipItem]
+  private let deleteHandler: (@Sendable ([String]) -> SourceCleanupExecutionResult)?
   private var recordedResolveCalls = 0
   private var savedFileURL: URL?
   private var savedDate: Date?
@@ -2765,11 +2832,13 @@ private nonisolated final class MockPhotoLibraryController: PhotoLibraryControll
   init(
     initialStatus: PHAuthorizationStatus,
     promptResult: PHAuthorizationStatus,
-    resolver: @escaping @Sendable ([ClipItem]) -> [ClipItem]
+    resolver: @escaping @Sendable ([ClipItem]) -> [ClipItem],
+    deleteHandler: (@Sendable ([String]) -> SourceCleanupExecutionResult)? = nil
   ) {
     self.currentStatus = initialStatus
     self.promptResult = promptResult
     self.resolver = resolver
+    self.deleteHandler = deleteHandler
   }
 
   var resolveCallCount: Int {
@@ -2820,6 +2889,16 @@ private nonisolated final class MockPhotoLibraryController: PhotoLibraryControll
       savedLoc = location
     }
     return "SAVED-ASSET-ID"
+  }
+
+  func deleteSourceAssets(
+    localIdentifiers: [String]
+  ) async throws -> SourceCleanupExecutionResult {
+    if let deleteHandler {
+      return deleteHandler(localIdentifiers)
+    }
+
+    return .skippedNoDeletableAssets
   }
 }
 

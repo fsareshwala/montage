@@ -24,8 +24,24 @@ public protocol VideoMerging: Actor {
   ) async throws -> MergeResult
 
   func deleteSourceAssets(localIdentifiers: [String]) async throws -> Bool
+  func performSourceAssetCleanup(
+    localIdentifiers: [String]
+  ) async throws -> SourceCleanupExecutionResult
   nonisolated func cleanupTemporaryFile(for clip: ClipItem)
   nonisolated func cleanupTemporaryFiles(for clips: [ClipItem])
+}
+
+extension VideoMerging {
+  public func performSourceAssetCleanup(
+    localIdentifiers: [String]
+  ) async throws -> SourceCleanupExecutionResult {
+    let deleted = try await deleteSourceAssets(localIdentifiers: localIdentifiers)
+    if deleted {
+      return .deleted(count: localIdentifiers.count)
+    } else {
+      return .declined(count: localIdentifiers.count)
+    }
+  }
 }
 
 extension VideoMergeEngine: VideoMerging {}
@@ -574,11 +590,11 @@ final class ShareExtensionViewModel: ObservableObject {
 
         self.activeMergeToken += 1
 
-        // Only prompt to delete source clips AFTER the exported video is safely saved.
+        // Only prompt to delete unprotected source clips AFTER the exported video is safely saved.
         if config.deleteSourceClipsAfterMerge, !result.sourceAssetIdentifiers.isEmpty {
           self.mergePhase = .cleaningUp
           do {
-            let deleted = try await self.engine.deleteSourceAssets(
+            let cleanupResult = try await self.engine.performSourceAssetCleanup(
               localIdentifiers: result.sourceAssetIdentifiers
             )
             guard !Task.isCancelled, !self.hasFinalizedSession else {
@@ -589,19 +605,26 @@ final class ShareExtensionViewModel: ObservableObject {
               return
             }
 
-            let outcome: SourceCleanupOutcome
-            if deleted {
-              outcome = .confirmed
-            } else {
-              outcome = .declined
-            }
-
-            self.analytics.log(
-              .sourceCleanupPrompted(
-                outcome: outcome,
-                sourceClipCount: result.sourceAssetIdentifiers.count
+            switch cleanupResult {
+            case .deleted(let deletedCount):
+              self.analytics.log(
+                .sourceCleanupPrompted(
+                  outcome: .confirmed,
+                  sourceClipCount: deletedCount
+                )
               )
-            )
+
+            case .declined(let promptedCount):
+              self.analytics.log(
+                .sourceCleanupPrompted(
+                  outcome: .declined,
+                  sourceClipCount: promptedCount
+                )
+              )
+
+            case .skippedNoDeletableAssets:
+              break
+            }
           } catch is CancellationError {
             if self.mergePhase == .cleaningUp {
               self.mergePhase = nil

@@ -90,6 +90,8 @@ struct HostAppPresentationTests {
     }
 
     #expect(HostAppContent.defaultClipOrderTitle == "Default Clip Order")
+    #expect(HostAppContent.sourceCleanupDescription.contains("Favorited items"))
+    #expect(HostAppContent.sourceCleanupDescription.contains("albums"))
   }
 
   @Test("HostAppContent external links point to valid GitHub HTTPS URLs")
