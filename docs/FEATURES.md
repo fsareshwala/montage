@@ -116,9 +116,11 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
 ### 6. Auto-Trim to Fixed Intervals (Host App Setting — Default: OFF)
 
 - Opt-in host-app toggle with inline helper text. Trims merged outputs (and eligible single clips)
-  to the nearest completed interval (`5 seconds`, `15 seconds`, or `30 seconds` [Default]) with a
-  0.3s audio fade-out (truncating or replacing any overlapping transition crossfades so audio ramps
-  remain continuous and non-overlapping); clips shorter than one interval are untouched.
+  to the nearest completed interval (`5 seconds`, `15 seconds`, or `30 seconds` [Default], honoring
+  `autoTrimTolerance` around interval boundaries and sharing exact 600 Hz transition quantization
+  between the Share Sheet UI and `VideoMergeEngine`) with a 0.3s audio fade-out (truncating or
+  replacing any overlapping transition crossfades so audio ramps remain continuous and
+  non-overlapping); clips shorter than one interval are untouched.
 - **Row badges (`ClipTrimImpact`):** Affected rows keep their original duration headline and show a
   monospaced-digit scissors badge (`0:XX trimmed`, `< 0:01 trimmed`, or `Removed by Auto-Trim`):
   neutral gray for multi-clip cuts `<= 50%`, amber highlight + badge for cuts `> 50%`, `100%`

@@ -2438,6 +2438,71 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     #expect(abs(outputDuration - expectedTotal) < 0.15)
   }
 
+  @Test("Transition merge preserves sub-tolerance 600 Hz duration near Auto-Trim interval multiple")
+  func mergeTransitionNearIntervalMultipleAvoidsCliffTrim() async throws {
+    let dir = try makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    // Two NTSC 30000-timescale clips (165029/30000s = 5.50097s and 149999/30000s = 4.99997s)
+    // with a 0.5s cross-dissolve quantize in buildTransitionTracks to 5999/600s (9.9983s).
+    // Auto-Trim (5s) must treat 9.9983s as matching the 10s boundary rather than dropping to 5s.
+    let clip1URL = try await Self.makeCustomTimescaleFixture(
+      in: dir,
+      filename: "near_10_a.mov",
+      frameCount: 55,
+      frameStep: 3_000,
+      videoTimescale: 30_000,
+      transform: .identity,
+      audioSampleRate: 44_100,
+      audioSampleCount: 242_550
+    )
+    let clip2URL = try await Self.makeCustomTimescaleFixture(
+      in: dir,
+      filename: "near_10_b.mov",
+      frameCount: 50,
+      frameStep: 2_999,
+      videoTimescale: 30_000,
+      transform: .identity,
+      audioSampleRate: 44_100,
+      audioSampleCount: 220_450
+    )
+
+    let asset1Duration = try await AVURLAsset(url: clip1URL).load(.duration)
+    let asset2Duration = try await AVURLAsset(url: clip2URL).load(.duration)
+    let clips = [
+      ClipItem(
+        fileURL: clip1URL,
+        duration: asset1Duration.seconds,
+        mediaDuration: asset1Duration,
+        naturalSize: CGSize(width: 160, height: 90)
+      ),
+      ClipItem(
+        fileURL: clip2URL,
+        duration: asset2Duration.seconds,
+        mediaDuration: asset2Duration,
+        naturalSize: CGSize(width: 160, height: 90)
+      ),
+    ]
+    let config = MergeConfiguration(
+      transitionStyle: .crossDissolve,
+      autoTrimEnabled: true,
+      autoTrimInterval: .fiveSeconds
+    )
+    let uiEstimate = config.estimatedOutputDuration(
+      forMediaDurations: clips.map(\.mediaDuration)
+    )
+    let outputURL = dir.appendingPathComponent("near_10_merged.mov")
+    let actualOutput = try await VideoMergeEngine().mergeToFile(
+      clips: clips,
+      configuration: config,
+      outputURL: outputURL
+    )
+
+    #expect(abs(uiEstimate - 10.0) < 0.02)
+    #expect(abs(actualOutput - uiEstimate) < 0.02)
+    #expect(actualOutput > 9.95)
+  }
+
   @concurrent
   private static func makeCustomTimescaleFixture(
     in directory: URL,

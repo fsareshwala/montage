@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreMedia
 import Foundation
 import Testing
 import UIKit
@@ -82,7 +83,7 @@ struct MergeConfigurationAndClipTests {
   }
 
   @Test("Auto-trim applies after subtracting transition overlap")
-  func estimatedOutputDurationTransitionsThenAutoTrim() {
+  func estimatedOutputDurationTransitionsThenAutoTrim() throws {
     let config = MergeConfiguration(
       transitionStyle: .crossDissolve,
       autoTrimEnabled: true,
@@ -94,6 +95,70 @@ struct MergeConfigurationAndClipTests {
 
     // 15 + 15.2 - 0.5 = 29.7 -> under 30s, untouched
     #expect(abs(config.estimatedOutputDuration(for: [15.0, 15.2]) - 29.7) < 0.0001)
+
+    // Sub-10ms 600 Hz quantization just below an interval multiple (165029/30000 + 149999/30000
+    // with 0.5s dissolve -> 5999/600 = 9.9983s on a 5s interval) stays at ~10.0s without cliff-
+    // dropping 5 seconds, while 20 clips whose cumulative 600 Hz truncation falls below
+    // 30.0 - autoTrimTolerance (29.9833s) match VideoMergeEngine's 15s floor and trigger warnings.
+    let trim5Dissolve = MergeConfiguration(
+      transitionStyle: .crossDissolve,
+      autoTrimEnabled: true,
+      autoTrimInterval: .fiveSeconds
+    )
+    let nearTenClipA = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/near_ten_a.mov"),
+      duration: 165_029.0 / 30_000.0,
+      mediaDuration: CMTime(value: 165_029, timescale: 30_000),
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+    let nearTenClipB = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/near_ten_b.mov"),
+      duration: 149_999.0 / 30_000.0,
+      mediaDuration: CMTime(value: 149_999, timescale: 30_000),
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+    let nearTenEstimate = trim5Dissolve.estimatedOutputDuration(
+      forMediaDurations: [nearTenClipA.mediaDuration, nearTenClipB.mediaDuration]
+    )
+    #expect(abs(nearTenEstimate - (5_999.0 / 600.0)) < 0.0001)
+    #expect(ClipTrimImpact.impacts(for: [nearTenClipA, nearTenClipB], configuration: trim5Dissolve).isEmpty)
+    #expect(ClipTrimAudit(clips: [nearTenClipA, nearTenClipB], configuration: trim5Dissolve) == nil)
+
+    let trim15Dissolve = MergeConfiguration(
+      transitionStyle: .crossDissolve,
+      autoTrimEnabled: true,
+      autoTrimInterval: .fifteenSeconds
+    )
+    var cumulativeClips: [ClipItem] = []
+    for index in 0..<20 {
+      let ticks: CMTimeValue
+      if index < 10 {
+        ticks = 59_249
+      } else {
+        ticks = 59_299
+      }
+
+      let cmDuration = CMTime(value: ticks, timescale: 30_000)
+      cumulativeClips.append(
+        ClipItem(
+          fileURL: URL(fileURLWithPath: "/tmp/cum_\(index).mov"),
+          duration: cmDuration.seconds,
+          mediaDuration: cmDuration,
+          naturalSize: CGSize(width: 1080, height: 1920)
+        )
+      )
+    }
+
+    // Unquantized seconds sum to 30.016s, whereas 600 Hz .roundTowardZero sums to 29.9833s (< 29.99s).
+    let quantizedEstimate = trim15Dissolve.estimatedOutputDuration(
+      forMediaDurations: cumulativeClips.map(\.mediaDuration)
+    )
+    #expect(abs(quantizedEstimate - 15.0) < 0.0001)
+    let cumulativeAudit = try #require(
+      ClipTrimAudit(clips: cumulativeClips, configuration: trim15Dissolve)
+    )
+    #expect(cumulativeAudit.targetDuration == 15.0)
+    #expect(cumulativeAudit.heavilyTrimmedClips.isEmpty == false)
   }
 
   @Test("SingleClipTrimPlan and canProcess validate single-clip auto-trim eligibility")

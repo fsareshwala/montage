@@ -1,4 +1,5 @@
 import Combine
+import CoreMedia
 import Foundation
 
 /// Common interface for enumerable host-app picker options.
@@ -119,6 +120,9 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
   /// Minimum excess duration in seconds required before auto-trim cuts trailing footage.
   public static let autoTrimTolerance: TimeInterval = 0.01
 
+  /// Standard 600 Hz composition timescale evenly divisible by 24, 25, 30, 50, and 60 fps.
+  public static let compositionTimescale: CMTimeScale = 600
+
   public let transitionStyle: TransitionStyle
   public let deleteSourceClipsAfterMerge: Bool
   public let autoTrimEnabled: Bool
@@ -151,18 +155,24 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
   }
 
   /// Returns the floored auto-trim target duration when auto-trim is enabled and
-  /// `duration` reaches at least one completed interval, or `nil` otherwise.
+  /// `duration` reaches at least one completed interval (within `autoTrimTolerance`),
+  /// or `nil` otherwise.
   public func trimmedDuration(for duration: TimeInterval) -> TimeInterval? {
     guard autoTrimEnabled else {
       return nil
     }
 
     let interval = autoTrimInterval.seconds
-    guard interval > 0, duration >= interval else {
+    guard interval > 0 else {
       return nil
     }
 
-    return floor(duration / interval) * interval
+    let completedIntervals = floor((duration + Self.autoTrimTolerance) / interval)
+    guard completedIntervals >= 1 else {
+      return nil
+    }
+
+    return min(duration, completedIntervals * interval)
   }
 
   /// Returns a single-clip trim plan when auto-trim is enabled and a single clip has
@@ -243,6 +253,82 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
   /// Estimates the final output video duration given an ordered list of clip durations.
   public func estimatedOutputDuration(for clipDurations: [TimeInterval]) -> TimeInterval {
     let (_, fullDuration) = timelineSpans(for: clipDurations)
+    if let trimmed = trimmedDuration(for: fullDuration) {
+      return trimmed
+    }
+
+    return fullDuration
+  }
+
+  /// Computes contiguous timeline start/end spans from exact `CMTime` clip durations, applying
+  /// the same 600 Hz `.roundTowardZero` transition quantization as `VideoMergeEngine`.
+  public func timelineSpans(
+    forMediaDurations mediaDurations: [CMTime]
+  ) -> (spans: [ClipTimelineSpan], fullDuration: TimeInterval) {
+    guard !mediaDurations.isEmpty else {
+      return ([], 0)
+    }
+
+    if transitionStyle == .none || mediaDurations.count == 1 {
+      return timelineSpans(for: mediaDurations.map { max(0, $0.seconds) })
+    }
+
+    var quantizedDurations: [CMTime] = []
+    quantizedDurations.reserveCapacity(mediaDurations.count)
+    for rawDuration in mediaDurations {
+      if rawDuration.isValid, rawDuration.isNumeric, CMTimeCompare(rawDuration, .zero) > 0 {
+        let quantized = CMTimeConvertScale(
+          rawDuration,
+          timescale: Self.compositionTimescale,
+          method: .roundTowardZero
+        )
+        quantizedDurations.append(quantized)
+      } else {
+        quantizedDurations.append(CMTime(value: 0, timescale: Self.compositionTimescale))
+      }
+    }
+
+    var spans: [ClipTimelineSpan] = []
+    spans.reserveCapacity(quantizedDurations.count)
+    var previousEnd = CMTime(value: 0, timescale: Self.compositionTimescale)
+
+    for (index, clipDuration) in quantizedDurations.enumerated() {
+      let start: CMTime
+      if index == 0 {
+        start = CMTime(value: 0, timescale: Self.compositionTimescale)
+      } else {
+        let overlapSeconds = effectiveTransitionDuration(
+          between: max(0, quantizedDurations[index - 1].seconds),
+          and: max(0, clipDuration.seconds)
+        )
+        let overlapTime = CMTime(
+          seconds: overlapSeconds,
+          preferredTimescale: Self.compositionTimescale
+        )
+        let candidateStart = CMTimeSubtract(previousEnd, overlapTime)
+        start = CMTimeMaximum(
+          CMTime(value: 0, timescale: Self.compositionTimescale),
+          candidateStart
+        )
+      }
+
+      let end = CMTimeAdd(start, clipDuration)
+      spans.append(
+        ClipTimelineSpan(
+          index: index,
+          start: max(0, start.seconds),
+          end: max(0, end.seconds)
+        )
+      )
+      previousEnd = end
+    }
+
+    return (spans, max(0, previousEnd.seconds))
+  }
+
+  /// Estimates the final output video duration from exact `CMTime` clip durations.
+  public func estimatedOutputDuration(forMediaDurations mediaDurations: [CMTime]) -> TimeInterval {
+    let (_, fullDuration) = timelineSpans(forMediaDurations: mediaDurations)
     if let trimmed = trimmedDuration(for: fullDuration) {
       return trimmed
     }

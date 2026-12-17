@@ -1,5 +1,6 @@
 import CoreGraphics
 import CoreLocation
+import CoreMedia
 import Foundation
 import UIKit
 
@@ -196,7 +197,9 @@ public nonisolated struct ClipTrimImpact: Sendable, Equatable {
       ]
     }
 
-    let (spans, fullDuration) = configuration.timelineSpans(for: clips.map(\.duration))
+    let (spans, fullDuration) = configuration.timelineSpans(
+      forMediaDurations: clips.map(\.mediaDuration)
+    )
     guard
       let targetDuration = configuration.trimmedDuration(for: fullDuration),
       targetDuration > 0,
@@ -364,7 +367,9 @@ public nonisolated struct ClipTrimAudit: Sendable, Equatable {
       return nil
     }
 
-    let (spans, fullDuration) = configuration.timelineSpans(for: clips.map(\.duration))
+    let (spans, fullDuration) = configuration.timelineSpans(
+      forMediaDurations: clips.map(\.mediaDuration)
+    )
     guard
       let targetDuration = configuration.trimmedDuration(for: fullDuration),
       targetDuration > 0,
@@ -546,7 +551,9 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
         "Select at least 2 videos to merge, or turn on Auto-Trim below to trim a single clip."
     }
 
-    if clips[0].duration < configuration.autoTrimInterval.seconds {
+    if clips[0].duration + MergeConfiguration.autoTrimTolerance
+      < configuration.autoTrimInterval.seconds
+    {
       return
         "This clip is shorter than the \(configuration.autoTrimInterval.displayName) trim interval. Select at least 2 videos to merge."
     } else {
@@ -626,6 +633,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
   public let assetLocalIdentifier: String?
   public let hasResolvedPhotoAsset: Bool
   public let duration: TimeInterval
+  public let mediaDuration: CMTime
   public let thumbnail: UIImage?
   public let naturalSize: CGSize
   public let preferredTransform: CGAffineTransform
@@ -639,6 +647,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     assetLocalIdentifier: String? = nil,
     hasResolvedPhotoAsset: Bool = false,
     duration: TimeInterval,
+    mediaDuration: CMTime? = nil,
     thumbnail: UIImage? = nil,
     naturalSize: CGSize,
     preferredTransform: CGAffineTransform = .identity,
@@ -651,6 +660,15 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     self.assetLocalIdentifier = assetLocalIdentifier
     self.hasResolvedPhotoAsset = hasResolvedPhotoAsset
     self.duration = duration
+    if let mediaDuration, mediaDuration.isValid, mediaDuration.isNumeric {
+      self.mediaDuration = mediaDuration
+    } else {
+      self.mediaDuration = CMTime(
+        seconds: max(0, duration),
+        preferredTimescale: MergeConfiguration.compositionTimescale
+      )
+    }
+
     self.thumbnail = thumbnail
     self.naturalSize = naturalSize
     self.preferredTransform = preferredTransform
@@ -713,6 +731,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       assetLocalIdentifier: localIdentifier,
       hasResolvedPhotoAsset: true,
       duration: duration,
+      mediaDuration: mediaDuration,
       thumbnail: thumbnail,
       naturalSize: naturalSize,
       preferredTransform: preferredTransform,
