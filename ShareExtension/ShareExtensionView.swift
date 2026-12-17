@@ -7,8 +7,16 @@ import UIKit
 /// video clips. Keeps host-app settings untouched while supporting per-merge Auto-Trim overrides
 /// and adding extra clips when heavy trimming is detected.
 struct ShareExtensionView: View {
-  @StateObject private var viewModel: ShareExtensionViewModel
+  @ObservedObject private var viewModel: ShareExtensionViewModel
   private let onModalInPresentationChange: ((Bool) -> Void)?
+
+  init(
+    viewModel: ShareExtensionViewModel,
+    onModalInPresentationChange: ((Bool) -> Void)? = nil
+  ) {
+    self.viewModel = viewModel
+    self.onModalInPresentationChange = onModalInPresentationChange
+  }
 
   init(
     extensionItems: [NSExtensionItem],
@@ -16,13 +24,13 @@ struct ShareExtensionView: View {
     onCancel: @escaping () -> Void,
     onComplete: @escaping () -> Void
   ) {
-    self.onModalInPresentationChange = onModalInPresentationChange
-    _viewModel = StateObject(
-      wrappedValue: ShareExtensionViewModel(
+    self.init(
+      viewModel: ShareExtensionViewModel(
         extensionItems: extensionItems,
         onCancel: onCancel,
         onComplete: onComplete
-      )
+      ),
+      onModalInPresentationChange: onModalInPresentationChange
     )
   }
 

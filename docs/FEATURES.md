@@ -30,8 +30,9 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
   **Auto-Trim** toggle (`§6`) above **Merge and Save** (2+ clips) or **Trim and Save** (eligible
   single clip, `§6`).
 - Cleans up staged input files and terminates the extension request on completion, explicit cancel,
-  interactive swipe-down dismissal, and interrupted clip loads, and sweeps stale staging/export
-  files on extension load and host launch (`AGENTS.md §3`).
+  interactive swipe-down dismissal (including container dismissal while the `PHPicker` sheet is
+  presented, backed by `deinit` cleanup), and interrupted clip loads, and sweeps stale
+  staging/export files on extension load and host launch (`AGENTS.md §3`).
 - **Rationale:** Replaces multi-step iMovie timelines for short clips. Keeping swipe removal,
   always-visible drag handles, and press-and-hold video previews avoids edit mode or re-selecting in
   Photos when thumbnails look alike, while staying inside the ~120 MB extension limit. Renaming

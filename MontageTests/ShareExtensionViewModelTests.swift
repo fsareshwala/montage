@@ -832,6 +832,68 @@ struct ShareExtensionViewModelTests {
     }
     #expect(dismissEventsAfterCancel.count == 1)
   }
+
+  @Test("Host container dismissal and ViewModel deallocation clean staged files even when picker is open")
+  func hostDismissalAndDeinitCleanupWithPickerOpen() async {
+    let (settings, cleanup) = makeIsolatedSettings()
+    defer { cleanup() }
+
+    let clip1 = makeClip(name: "picker_open_1", duration: 5.0)
+    let clip2 = makeClip(name: "picker_open_2", duration: 6.0)
+    let hostDismissEngine = MockVideoMergeEngine(initialClips: [clip1, clip2])
+    let analyticsRecorder = LockedRecorder<AnalyticsEvent>()
+    let analytics = ClosureAnalyticsLogger { event in
+      analyticsRecorder.record(event)
+    }
+
+    var cancelCount = 0
+    let viewModel = ShareExtensionViewModel(
+      extensionItems: [],
+      settings: settings,
+      engine: hostDismissEngine,
+      analytics: analytics,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {
+        cancelCount += 1
+      },
+      onComplete: {}
+    )
+
+    await viewModel.loadSharedClips()
+    viewModel.presentVideoPicker()
+    #expect(viewModel.isShowingVideoPicker == true)
+
+    // Dismissing the outer Share Extension container while PHPicker is open must still finalize,
+    // delete staged files, log share_dismissed once, and invoke onCancel.
+    viewModel.handleHostDismissal()
+    #expect(viewModel.isShowingVideoPicker == false)
+    #expect(cancelCount == 1)
+    #expect(hostDismissEngine.cleanedAllClipIDs == [clip1.id, clip2.id])
+    let dismissEvents = analyticsRecorder.snapshot().filter {
+      return $0.name == "share_dismissed"
+    }
+    #expect(dismissEvents.count == 1)
+
+    // Backstop: abrupt controller/process teardown while isShowingVideoPicker == true without
+    // viewDidDisappear still cleans staged files once in ShareExtensionViewModel.deinit.
+    let deinitEngine = MockVideoMergeEngine(initialClips: [clip1, clip2])
+    do {
+      let ephemeralVM = ShareExtensionViewModel(
+        extensionItems: [],
+        settings: settings,
+        engine: deinitEngine,
+        completionDismissDelayMilliseconds: 0,
+        onCancel: {},
+        onComplete: {}
+      )
+      await ephemeralVM.loadSharedClips()
+      ephemeralVM.presentVideoPicker()
+      #expect(ephemeralVM.isShowingVideoPicker == true)
+      #expect(deinitEngine.cleanedAllClipIDs.isEmpty)
+    }
+
+    #expect(deinitEngine.cleanedAllClipIDs == [clip1.id, clip2.id])
+  }
 }
 
 private nonisolated struct ClosureAnalyticsLogger: AnalyticsLogging {
