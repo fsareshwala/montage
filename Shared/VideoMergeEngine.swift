@@ -102,6 +102,44 @@ public nonisolated struct SourceCleanupAssetCandidate: Sendable, Equatable {
   }
 }
 
+/// Sendable composition bundle produced off-main-actor for instant whole-montage preview playback.
+public nonisolated struct PreviewCompositionSpec: @unchecked Sendable {
+  public let composition: AVComposition
+  public let videoComposition: AVVideoComposition?
+  public let audioMix: AVAudioMix?
+  public let playbackEndTime: CMTime?
+  public let outputDuration: TimeInterval
+
+  public init(
+    composition: AVComposition,
+    videoComposition: AVVideoComposition?,
+    audioMix: AVAudioMix?,
+    playbackEndTime: CMTime?,
+    outputDuration: TimeInterval
+  ) {
+    self.composition = composition
+    self.videoComposition = videoComposition
+    self.audioMix = audioMix
+    self.playbackEndTime = playbackEndTime
+    self.outputDuration = outputDuration
+  }
+
+  /// Instantiates a configured `AVPlayerItem` on the main actor so `@MainActor`-isolated
+  /// `AVPlayerItem` properties never cross actor boundaries.
+  @MainActor
+  public func makePlayerItem() -> AVPlayerItem {
+    let playerItem = AVPlayerItem(asset: composition)
+    playerItem.videoComposition = videoComposition
+    playerItem.audioMix = audioMix
+    playerItem.preferredForwardBufferDuration = 1.5
+    if let playbackEndTime {
+      playerItem.forwardPlaybackEndTime = playbackEndTime
+    }
+
+    return playerItem
+  }
+}
+
 /// Output summary returned after a merge finishes saving to the Photo Library.
 public nonisolated struct MergeResult: Sendable {
   public let savedAssetIdentifier: String?
@@ -566,6 +604,27 @@ public actor VideoMergeEngine {
       onPhaseChange: onPhaseChange
     )
     return summary.outputDuration
+  }
+
+  /// Builds a live `PreviewCompositionSpec` directly from staged clips with full orientation
+  /// normalization, transitions, muted-clip audio omission, loud-outlier leveling, Slo-Mo speed
+  /// ramps, and Auto-Trim playback bounds—requiring zero temporary file export.
+  public func makePreviewComposition(
+    clips: [ClipItem],
+    configuration: MergeConfiguration
+  ) async throws -> PreviewCompositionSpec {
+    guard !clips.isEmpty else {
+      throw VideoMergeError.insufficientClips
+    }
+
+    let prepared = try await buildComposition(clips: clips, configuration: configuration)
+    return PreviewCompositionSpec(
+      composition: prepared.composition,
+      videoComposition: prepared.videoComposition,
+      audioMix: prepared.audioMix,
+      playbackEndTime: prepared.exportTimeRange?.end,
+      outputDuration: prepared.outputDuration
+    )
   }
 
   /// Returns `true` when the clips and configuration qualify for lossless passthrough export.

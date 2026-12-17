@@ -634,9 +634,9 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     #expect(button.point(inside: CGPoint(x: 26, y: -15), with: nil) == false)
   }
 
-  @Test("VideoCompositionBuilder configures HDR HLG and SDR BT.709 color spaces")
+  @Test("VideoCompositionBuilder configures HDR HLG and SDR BT.709 color spaces and MontagePreviewViewModel releases player cleanly")
   @MainActor
-  func hdrColorSpacesConfiguration() async throws {
+  func hdrColorSpacesAndMontagePreviewLifecycle() async throws {
     let dir = try TestVideoFixtureFactory.makeTempDirectory(named: "HDRPreviewCompatibilityTests")
     defer {
       try? FileManager.default.removeItem(at: dir)
@@ -685,5 +685,17 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     #expect(sdrComp.colorPrimaries == AVVideoColorPrimaries_ITU_R_709_2)
     #expect(sdrComp.colorTransferFunction == AVVideoTransferFunction_ITU_R_709_2)
     #expect(sdrComp.colorYCbCrMatrix == AVVideoYCbCrMatrix_ITU_R_709_2)
+
+    let previewModel = MontagePreviewViewModel {
+      AVPlayerItem(url: hdrURL)
+    }
+    #expect(previewModel.isLoading == true)
+    await previewModel.loadPreviewIfNeeded()
+    #expect(previewModel.isLoading == false)
+    #expect(previewModel.player != nil)
+    #expect(previewModel.errorMessage == nil)
+
+    previewModel.stopAndReleasePlayer()
+    #expect(previewModel.player == nil)
   }
 }

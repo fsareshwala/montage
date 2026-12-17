@@ -2747,6 +2747,8 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     return outputURL
   }
 
+  // MARK: - Protected Source Cleanup, Live Photos, Audio Leveling, Mute, Slo-Mo, HDR, & Preview
+
   @Test("deletableSourceAssetIdentifiers and performSourceAssetCleanup exclude favorited and in-album assets")
   func protectedSourceCleanupFiltersFavoritesAndAlbums() async throws {
     let candidates = [
@@ -3053,12 +3055,13 @@ extension MediaPipelineTests.VideoMergeEngineTests {
   }
 
   @Test("Slo-Mo TimeScaledSegment ramps stretch playback duration cleanly, and mixed HDR HLG + SDR merges export without passthrough")
-  func sloMoTimeScalingAndHdrSdrMix() async throws {
+  func sloMoTimeScalinghdrSdrMixAndPreviewSpec() async throws {
     let dir = try makeTempDirectory()
     defer {
       try? FileManager.default.removeItem(at: dir)
     }
 
+    // 1. Slo-Mo 1x (0.5s) -> 0.25x (1.0s stretched to 4.0s) -> 1x (0.5s) = 5.0s slowed output from 2.0s raw clip.
     let rawHighFPSURL = try await TestVideoFixtureFactory.makeVideo(
       in: dir,
       filename: "slomo_raw.mov",
@@ -3121,6 +3124,15 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     )
     #expect(abs(mergedSloMoDuration - 6.5) < 0.25)
 
+    // Verify whole-montage preview composition spec honors Auto-Trim 5s cut point.
+    let previewSpec = try await engine.makePreviewComposition(
+      clips: [sloMoClip, companionClip],
+      configuration: MergeConfiguration(autoTrimEnabled: true, autoTrimInterval: .fiveSeconds)
+    )
+    #expect(abs(previewSpec.outputDuration - 5.0) < 0.05)
+    #expect(abs((previewSpec.playbackEndTime?.seconds ?? 0) - 5.0) < 0.05)
+
+    // 2. Mixed HDR HLG HEVC + SDR H.264 disables passthrough and exports cleanly.
     let hdrURL = try await TestVideoFixtureFactory.makeVideo(
       in: dir,
       filename: "hdr_clip.mov",

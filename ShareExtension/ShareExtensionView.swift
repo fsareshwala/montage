@@ -78,6 +78,17 @@ struct ShareExtensionView: View {
         viewModel.handlePickedVideos(results)
       }
     }
+    .sheet(isPresented: $viewModel.isShowingMontagePreview) {
+      MontagePreviewView(
+        durationLabel: DurationFormatter.format(viewModel.estimatedOutputDuration),
+        itemBuilder: {
+          try await viewModel.makePreviewPlayerItem()
+        },
+        onDismiss: {
+          viewModel.dismissMontagePreview()
+        }
+      )
+    }
     .task {
       await viewModel.loadSharedClips()
     }
@@ -89,20 +100,34 @@ struct ShareExtensionView: View {
   // MARK: - Header Summary Pill
 
   private var summaryPill: some View {
-    HStack(spacing: 5) {
-      Text(viewModel.clipState.clipCountLabel)
-      Text("·")
-        .foregroundStyle(.tertiary)
-      Text(DurationFormatter.format(viewModel.estimatedOutputDuration))
+    Button {
+      viewModel.presentMontagePreview()
+    } label: {
+      HStack(spacing: 5) {
+        Image(systemName: "play.fill")
+          .font(.caption2)
+          .accessibilityHidden(true)
+
+        Text(viewModel.clipState.clipCountLabel)
+
+        Text("·")
+          .foregroundStyle(.tertiary)
+
+        Text(DurationFormatter.format(viewModel.estimatedOutputDuration))
+      }
+      .font(.footnote.weight(.semibold))
+      .monospacedDigit()
+      .foregroundStyle(.secondary)
+      .compatibleToolbarPill()
     }
-    .font(.footnote.weight(.semibold))
-    .monospacedDigit()
-    .foregroundStyle(.secondary)
-    .compatibleToolbarPill()
+    .buttonStyle(.plain)
+    .disabled(viewModel.isInteractionDisabled)
     .accessibilityElement(children: .combine)
     .accessibilityLabel(
       "\(viewModel.clipState.clipCountLabel), total duration \(DurationFormatter.format(viewModel.estimatedOutputDuration))"
     )
+    .accessibilityHint("Plays a preview of the montage")
+    .accessibilityIdentifier("toolbar.summaryPreviewButton")
   }
 
   // MARK: - Loading and Empty States
