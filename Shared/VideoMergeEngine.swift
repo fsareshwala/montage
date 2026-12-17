@@ -1771,14 +1771,67 @@ public actor VideoMergeEngine {
     return resolvedClips
   }
 
+  private nonisolated static let knownMediaExtensions: Set<String> = [
+    "3g2",
+    "3gp",
+    "avi",
+    "h264",
+    "hevc",
+    "m2ts",
+    "m2v",
+    "m4v",
+    "mkv",
+    "mov",
+    "mp4",
+    "mpeg",
+    "mpg",
+    "mts",
+    "ts",
+    "webm",
+  ]
+
+  nonisolated static func normalizedMediaStem(for rawFilename: String) -> String {
+    guard !rawFilename.isEmpty else {
+      return ""
+    }
+
+    let lastComponent = URL(fileURLWithPath: rawFilename).lastPathComponent
+    guard !lastComponent.isEmpty, lastComponent != "/" else {
+      return ""
+    }
+
+    let componentURL = URL(fileURLWithPath: lastComponent)
+    let ext = componentURL.pathExtension.lowercased()
+    if !ext.isEmpty, isRecognizedMediaExtension(ext) {
+      let stripped = componentURL.deletingPathExtension().lastPathComponent
+      if !stripped.isEmpty {
+        return stripped.lowercased()
+      }
+    }
+
+    return lastComponent.lowercased()
+  }
+
+  private nonisolated static func isRecognizedMediaExtension(_ lowercasedExtension: String) -> Bool {
+    if knownMediaExtensions.contains(lowercasedExtension) {
+      return true
+    }
+
+    if let contentType = UTType(filenameExtension: lowercasedExtension),
+      contentType.conforms(to: .audiovisualContent)
+    {
+      return true
+    }
+
+    return false
+  }
+
   private nonisolated static func bestMatchingCandidate(
     for clip: ClipItem,
     candidates: [PhotoAssetCandidate],
     excluding claimed: Set<String>
   ) -> PhotoAssetCandidate? {
-    let clipBaseName = clip.filename.map {
-      URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent.lowercased()
-    }
+    let clipBaseName = clip.filename.map { Self.normalizedMediaStem(for: $0) }
     let oriented = clip.orientedSize
 
     var bestCandidate: PhotoAssetCandidate?
@@ -1837,14 +1890,11 @@ public actor VideoMergeEngine {
       if let clipBaseName, !clipBaseName.isEmpty {
         let rawNames = candidate.resourceFilenames()
         hasNameMatch = rawNames.contains { rawName in
-          guard !rawName.isEmpty else {
+          let candidateName = Self.normalizedMediaStem(for: rawName)
+          guard !candidateName.isEmpty else {
             return false
           }
 
-          let candidateName = URL(fileURLWithPath: rawName)
-            .deletingPathExtension()
-            .lastPathComponent
-            .lowercased()
           return candidateName == clipBaseName
         }
 
