@@ -30,6 +30,56 @@ public nonisolated enum TransitionStyle: String, SettingOption {
   }
 }
 
+/// Initial ordering applied to loaded clips before any manual drag reordering.
+public nonisolated enum ClipOrder: String, SettingOption {
+  case selectionOrder
+  case chronological
+
+  public var id: String { rawValue }
+
+  public var displayName: String {
+    switch self {
+    case .selectionOrder:
+      "Selection Order"
+    case .chronological:
+      "Chronological"
+    }
+  }
+
+  /// Returns `clips` ordered according to this preference.
+  /// Chronological ordering sorts timestamped clips from oldest to newest (breaking ties by
+  /// original selection position) and places any untimestamped clips afterward in their relative
+  /// selection order.
+  public func sorted(_ clips: [ClipItem]) -> [ClipItem] {
+    guard self == .chronological, clips.count >= 2 else {
+      return clips
+    }
+
+    let indexedClips = Array(clips.enumerated())
+    let sortedIndexed = indexedClips.sorted { lhs, rhs in
+      switch (lhs.element.creationDate, rhs.element.creationDate) {
+      case (let lhsDate?, let rhsDate?):
+        if lhsDate != rhsDate {
+          return lhsDate < rhsDate
+        } else {
+          return lhs.offset < rhs.offset
+        }
+
+      case (_?, nil):
+        return true
+
+      case (nil, _?):
+        return false
+
+      case (nil, nil):
+        return lhs.offset < rhs.offset
+      }
+    }
+
+    return sortedIndexed.map(\.element)
+  }
+}
+
 /// Fixed duration intervals for optional uniform video length trimming.
 public nonisolated enum TrimInterval: Int, SettingOption {
   case fiveSeconds = 5
@@ -123,17 +173,20 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
   /// Standard 600 Hz composition timescale evenly divisible by 24, 25, 30, 50, and 60 fps.
   public static let compositionTimescale: CMTimeScale = 600
 
+  public let defaultClipOrder: ClipOrder
   public let transitionStyle: TransitionStyle
   public let deleteSourceClipsAfterMerge: Bool
   public let autoTrimEnabled: Bool
   public let autoTrimInterval: TrimInterval
 
   public init(
+    defaultClipOrder: ClipOrder = .selectionOrder,
     transitionStyle: TransitionStyle = .none,
     deleteSourceClipsAfterMerge: Bool = false,
     autoTrimEnabled: Bool = false,
     autoTrimInterval: TrimInterval = .thirtySeconds
   ) {
+    self.defaultClipOrder = defaultClipOrder
     self.transitionStyle = transitionStyle
     self.deleteSourceClipsAfterMerge = deleteSourceClipsAfterMerge
     self.autoTrimEnabled = autoTrimEnabled
@@ -211,6 +264,7 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
   /// all other preferences.
   public func withAutoTrimEnabled(_ enabled: Bool) -> MergeConfiguration {
     MergeConfiguration(
+      defaultClipOrder: defaultClipOrder,
       transitionStyle: transitionStyle,
       deleteSourceClipsAfterMerge: deleteSourceClipsAfterMerge,
       autoTrimEnabled: enabled,
@@ -366,6 +420,7 @@ public final class AppSettings: ObservableObject {
   }
 
   private enum Keys {
+    static let defaultClipOrder = "defaultClipOrder"
     static let transitionStyle = "transitionStyle"
     static let deleteSourceClipsAfterMerge = "deleteSourceClipsAfterMerge"
     static let autoTrimEnabled = "autoTrimEnabled"
@@ -373,6 +428,12 @@ public final class AppSettings: ObservableObject {
   }
 
   private let defaults: UserDefaults
+
+  @Published public var defaultClipOrder: ClipOrder {
+    didSet {
+      defaults.set(defaultClipOrder.rawValue, forKey: Keys.defaultClipOrder)
+    }
+  }
 
   @Published public var transitionStyle: TransitionStyle {
     didSet {
@@ -399,6 +460,7 @@ public final class AppSettings: ObservableObject {
   }
 
   private struct StoredValues {
+    let defaultClipOrder: ClipOrder
     let transitionStyle: TransitionStyle
     let deleteSourceClipsAfterMerge: Bool
     let autoTrimEnabled: Bool
@@ -406,6 +468,10 @@ public final class AppSettings: ObservableObject {
   }
 
   private static func loadStoredValues(from defaults: UserDefaults) -> StoredValues {
+    let defaultClipOrder =
+      defaults.string(forKey: Keys.defaultClipOrder).flatMap(ClipOrder.init(rawValue:))
+      ?? .selectionOrder
+
     let transitionStyle =
       defaults.string(forKey: Keys.transitionStyle).flatMap(TransitionStyle.init(rawValue:))
       ?? .none
@@ -416,6 +482,7 @@ public final class AppSettings: ObservableObject {
       TrimInterval(rawValue: defaults.integer(forKey: Keys.autoTrimInterval)) ?? .thirtySeconds
 
     return StoredValues(
+      defaultClipOrder: defaultClipOrder,
       transitionStyle: transitionStyle,
       deleteSourceClipsAfterMerge: deleteSourceClipsAfterMerge,
       autoTrimEnabled: autoTrimEnabled,
@@ -436,6 +503,7 @@ public final class AppSettings: ObservableObject {
     self.defaults = suite
 
     let stored = Self.loadStoredValues(from: suite)
+    self.defaultClipOrder = stored.defaultClipOrder
     self.transitionStyle = stored.transitionStyle
     self.deleteSourceClipsAfterMerge = stored.deleteSourceClipsAfterMerge
     self.autoTrimEnabled = stored.autoTrimEnabled
@@ -445,6 +513,10 @@ public final class AppSettings: ObservableObject {
   /// Re-reads all values from the shared App Group UserDefaults store.
   public func reload() {
     let stored = Self.loadStoredValues(from: defaults)
+    if defaultClipOrder != stored.defaultClipOrder {
+      defaultClipOrder = stored.defaultClipOrder
+    }
+
     if transitionStyle != stored.transitionStyle {
       transitionStyle = stored.transitionStyle
     }
@@ -465,6 +537,7 @@ public final class AppSettings: ObservableObject {
   /// Captures an immutable, Sendable configuration snapshot for the video merge engine.
   public func makeConfiguration() -> MergeConfiguration {
     MergeConfiguration(
+      defaultClipOrder: defaultClipOrder,
       transitionStyle: transitionStyle,
       deleteSourceClipsAfterMerge: deleteSourceClipsAfterMerge,
       autoTrimEnabled: autoTrimEnabled,

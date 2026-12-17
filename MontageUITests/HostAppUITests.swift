@@ -41,6 +41,9 @@ final class HostAppUITests: XCTestCase {
     app.launch()
     XCTAssertTrue(app.navigationBars["Montage"].waitForExistence(timeout: 5))
 
+    // Open Default Clip Order picker and select Chronological
+    selectPickerOption("Chronological", from: "Default Clip Order", in: app)
+
     // Open Transition Style picker and select Cross Dissolve
     selectPickerOption("Cross Dissolve", from: "Transition Style", in: app)
     XCTAssertFalse(
@@ -63,6 +66,14 @@ final class HostAppUITests: XCTestCase {
     app.launch()
     XCTAssertTrue(app.navigationBars["Montage"].waitForExistence(timeout: 5))
 
+    let persistedClipOrderPicker = pickerButton(titled: "Default Clip Order", in: app)
+    scrollIntoView(persistedClipOrderPicker, in: app)
+    XCTAssertTrue(persistedClipOrderPicker.waitForExistence(timeout: 3))
+    XCTAssertTrue(
+      persistedClipOrderPicker.label.contains("Chronological"),
+      "Default Clip Order should persist as Chronological after relaunch, got: \(persistedClipOrderPicker.label)"
+    )
+
     let persistedTransitionPicker = pickerButton(titled: "Transition Style", in: app)
     scrollIntoView(persistedTransitionPicker, in: app)
     XCTAssertTrue(persistedTransitionPicker.waitForExistence(timeout: 3))
@@ -71,7 +82,8 @@ final class HostAppUITests: XCTestCase {
       "Transition Style should persist as Cross Dissolve after relaunch, got: \(persistedTransitionPicker.label)"
     )
 
-    // Restore clean defaults (None + Auto-Trim OFF)
+    // Restore clean defaults (Selection Order + None + Auto-Trim OFF)
+    selectPickerOption("Selection Order", from: "Default Clip Order", in: app)
     selectPickerOption("None", from: "Transition Style", in: app)
     setToggleSwitch(titled: "Auto-Trim to Fixed Intervals", to: false, in: app)
   }

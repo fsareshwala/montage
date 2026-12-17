@@ -11,6 +11,18 @@ public nonisolated enum ExportPresetKind: String, Sendable, Codable, Equatable, 
 
 // MARK: - Analytics Value Formatting Extensions
 
+extension ClipOrder {
+  /// Snake-case identifier sent in Google Analytics parameters and user properties.
+  public nonisolated var analyticsValue: String {
+    switch self {
+    case .selectionOrder:
+      return "selection_order"
+    case .chronological:
+      return "chronological"
+    }
+  }
+}
+
 extension TransitionStyle {
   /// Snake-case identifier sent in Google Analytics parameters and user properties.
   public nonisolated var analyticsValue: String {
@@ -301,6 +313,7 @@ public nonisolated enum AnalyticsUserProperty: Sendable, Equatable {
   /// Maximum user property value length accepted by Google Analytics 4.
   public static let maxValueLength = 36
 
+  case preferredClipOrder(ClipOrder)
   case preferredTransitionStyle(TransitionStyle)
   case preferredAutoTrimEnabled(Bool)
   case preferredAutoTrimInterval(TrimInterval)
@@ -309,6 +322,8 @@ public nonisolated enum AnalyticsUserProperty: Sendable, Equatable {
 
   public var name: String {
     switch self {
+    case .preferredClipOrder:
+      return "pref_clip_order"
     case .preferredTransitionStyle:
       return "pref_transition_style"
     case .preferredAutoTrimEnabled:
@@ -324,6 +339,8 @@ public nonisolated enum AnalyticsUserProperty: Sendable, Equatable {
 
   public var value: String {
     switch self {
+    case .preferredClipOrder(let order):
+      return order.analyticsValue
     case .preferredTransitionStyle(let style):
       return style.analyticsValue
     case .preferredAutoTrimEnabled(let enabled):
@@ -350,6 +367,7 @@ public nonisolated enum AnalyticsUserProperty: Sendable, Equatable {
 
 /// Host-app persistent settings tracked when modified by the user.
 public nonisolated enum AnalyticsSettingName: String, Sendable, Equatable, CaseIterable {
+  case defaultClipOrder = "default_clip_order"
   case transitionStyle = "transition_style"
   case autoTrimEnabled = "auto_trim_enabled"
   case autoTrimInterval = "auto_trim_interval"
@@ -747,6 +765,7 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
         "orientation_mismatch_count": .int(payload.orientationMismatchCount),
         "has_heavy_trim_warning": .bool(payload.hasHeavyTrimWarning),
         "has_single_clip_trim_warning": .bool(payload.hasSingleClipTrimWarning),
+        "default_clip_order": .string(payload.configuration.defaultClipOrder.analyticsValue),
         "transition_style": .string(payload.configuration.transitionStyle.analyticsValue),
         "auto_trim_enabled": .bool(payload.configuration.autoTrimEnabled),
         "auto_trim_interval": .string(payload.configuration.autoTrimInterval.analyticsValue),
@@ -926,6 +945,7 @@ public nonisolated protocol AnalyticsLogging: Sendable {
 extension AnalyticsLogging {
   /// Synchronizes all persistent Montage settings to anonymous Google Analytics user properties.
   public nonisolated func syncSettingsProperties(from configuration: MergeConfiguration) {
+    setUserProperty(.preferredClipOrder(configuration.defaultClipOrder))
     setUserProperty(.preferredTransitionStyle(configuration.transitionStyle))
     setUserProperty(.preferredAutoTrimEnabled(configuration.autoTrimEnabled))
     setUserProperty(.preferredAutoTrimInterval(configuration.autoTrimInterval))
