@@ -23,7 +23,8 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
   **Selected Clip** with drag handles hidden for 1 clip) with always-visible trailing drag handles
   (`UICellAccessory.reorder(displayed: .always)` for 2+ clips), a trailing **+ Add** header button
   (`44x44pt` `MinimumHitAreaButton` whenever below the 30-clip cap, plus an inline **Add Video**
-  pill on single-clip minimum-count notices), thumbnails, durations, and live summary pill.
+  pill on single-clip minimum-count notices), thumbnails, durations, and a tappable live summary
+  preview pill (`▶ N clips · 0:XX`).
 - **Swipe-left removal:** Partial swipe + **Remove**, full-swipe removal, and VoiceOver **Remove**
   custom action. Deletes the clip's staged input file immediately, recalculates orientation/trim
   highlights live (`§2`, `§6`), and shows **No Clips Remaining** + **Close** when empty.
@@ -33,6 +34,11 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
   aspect-matched dimensions, **Mute Clip** / **Unmute Clip** action (also exposed as a VoiceOver
   custom action, displaying a neutral `Muted` row badge and omitting the clip's audio track from
   previews and exports), **Remove Clip** action, and trailing drag-handle exclusion.
+- **Instant whole-montage preview:** Tapping the header summary pill presents `MontagePreviewView`
+  (`AVPlayerViewController`, PiP disabled) playing `VideoMergeEngine.makePreviewComposition`
+  (`AVComposition` + `AVVideoComposition` + `AVAudioMix` + `forwardPlaybackEndTime` at any
+  Auto-Trim cut point) straight from staged files with zero temporary export and deterministic
+  player teardown on dismissal.
 - **Docked bottom bar:** Non-floating footer strictly below the clip list containing the per-merge
   **Auto-Trim** toggle (`§6`) above **Merge and Save** (2+ clips) or **Trim and Save** (eligible
   single clip, `§6`).
@@ -50,7 +56,8 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
   clip's controls.
 - **Files:** `ShareExtension/Info.plist`, `ShareExtension/ShareViewController.swift`,
   `ShareExtension/ShareExtensionView.swift`, `ShareExtension/ClipListCollectionView.swift`,
-  `ShareExtension/VideoLibraryPickerView.swift`, `Shared/ShareExtensionViewModel.swift`,
+  `ShareExtension/VideoLibraryPickerView.swift`, `Shared/MontagePreviewView.swift`,
+  `Shared/ShareExtensionViewModel.swift`,
   `Shared/ClipListRowViews.swift`, `Shared/ClipPreviewViewController.swift`, `Shared/AppSettings.swift`,
   `Shared/ClipItem.swift`, `Shared/VideoMergeEngine.swift`, `Shared/MediaCompatibility.swift`,
   `Shared/UICompatibility.swift`, `ios-shared` (`UICompatibility`),
@@ -238,9 +245,9 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
   awaits Firebase's serial worker queue before completing non-empty background flushes, and
   reschedules background refreshes only when background-flushable records remain.
 - Emits 6 user properties (`pref_clip_order`, `pref_transition_style`, `pref_auto_trim`,
-  `pref_trim_interval`, `pref_source_cleanup`, `photo_auth_status`) and 20 custom events covering host screens/settings/
+  `pref_trim_interval`, `pref_source_cleanup`, `photo_auth_status`) and 21 custom events covering host screens/settings/
   access/About/Other Apps, Share Sheet opens/timings/dismissals, warnings (`orientation`,
-  `heavy_trim`, `single_clip_trim`), reorder/remove/mute/add-video/per-merge Auto-Trim actions, merge
+  `heavy_trim`, `single_clip_trim`), reorder/remove/mute/preview/add-video/per-merge Auto-Trim actions, merge
   starts/completions/failures (preset tier `passthrough` / `highest_quality` / `1080p`, passthrough
   eligibility, fallback, latency, trimmed duration, date/location preservation booleans without
   timestamps/coordinates), source cleanup outcomes, and sanitized error categories.

@@ -38,12 +38,15 @@ final class PhotosShareSheetUITests: XCTestCase {
       "Share Extension should not display the swipe-left removal footer."
     )
 
-    let twoClipsSummary = photos.staticTexts.matching(
+    let twoClipsSummaryButton = photos.buttons.matching(
+      NSPredicate(format: "label CONTAINS '2 clips'")
+    ).firstMatch
+    let twoClipsSummaryText = photos.staticTexts.matching(
       NSPredicate(format: "label CONTAINS '2 clips'")
     ).firstMatch
     XCTAssertTrue(
-      twoClipsSummary.waitForExistence(timeout: 5),
-      "Header summary pill should report '2 clips'."
+      twoClipsSummaryButton.waitForExistence(timeout: 5) || twoClipsSummaryText.exists,
+      "Header summary pill button should report '2 clips'."
     )
 
     let addClipsButton = photos.buttons["Add Clips"].firstMatch
@@ -109,11 +112,14 @@ final class PhotosShareSheetUITests: XCTestCase {
     // Swipe left on the first clip to remove it (supporting both full-swipe and button tap).
     swipeLeftToRemove(element: swipeTarget, in: photos)
 
-    let oneClipSummary = photos.staticTexts.matching(
+    let oneClipSummaryButton = photos.buttons.matching(
+      NSPredicate(format: "label CONTAINS '1 clip'")
+    ).firstMatch
+    let oneClipSummaryText = photos.staticTexts.matching(
       NSPredicate(format: "label CONTAINS '1 clip'")
     ).firstMatch
     XCTAssertTrue(
-      oneClipSummary.waitForExistence(timeout: 6),
+      oneClipSummaryButton.waitForExistence(timeout: 6) || oneClipSummaryText.exists,
       "Swiping left should remove a clip and update the summary pill to '1 clip'."
     )
 
@@ -248,11 +254,14 @@ final class PhotosShareSheetUITests: XCTestCase {
       "Sharing 1 clip should display the 'Selected Clip' section header."
     )
 
-    let oneClipSummary = photos.staticTexts.matching(
+    let oneClipSummaryButton = photos.buttons.matching(
+      NSPredicate(format: "label CONTAINS '1 clip' AND label CONTAINS '0:15'")
+    ).firstMatch
+    let oneClipSummaryText = photos.staticTexts.matching(
       NSPredicate(format: "label CONTAINS '1 clip' AND label CONTAINS '0:15'")
     ).firstMatch
     XCTAssertTrue(
-      oneClipSummary.waitForExistence(timeout: 5),
+      oneClipSummaryButton.waitForExistence(timeout: 5) || oneClipSummaryText.exists,
       "Summary pill should display '1 clip' and the trimmed 0:15 output duration."
     )
 

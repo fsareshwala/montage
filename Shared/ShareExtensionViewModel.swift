@@ -1,3 +1,4 @@
+import AVFoundation
 import Combine
 import Foundation
 import PhotosUI
@@ -23,6 +24,11 @@ public protocol VideoMerging: Actor {
     onPhaseChange: (@Sendable (MergePhase) -> Void)?
   ) async throws -> MergeResult
 
+  func makePreviewComposition(
+    clips: [ClipItem],
+    configuration: MergeConfiguration
+  ) async throws -> PreviewCompositionSpec
+
   func deleteSourceAssets(localIdentifiers: [String]) async throws -> Bool
   func performSourceAssetCleanup(
     localIdentifiers: [String]
@@ -32,6 +38,24 @@ public protocol VideoMerging: Actor {
 }
 
 extension VideoMerging {
+  public func makePreviewComposition(
+    clips: [ClipItem],
+    configuration: MergeConfiguration
+  ) async throws -> PreviewCompositionSpec {
+    guard let firstClip = clips.first else {
+      throw VideoMergeError.insufficientClips
+    }
+
+    let composition = AVMutableComposition()
+    return PreviewCompositionSpec(
+      composition: composition,
+      videoComposition: nil,
+      audioMix: nil,
+      playbackEndTime: nil,
+      outputDuration: firstClip.duration
+    )
+  }
+
   public func performSourceAssetCleanup(
     localIdentifiers: [String]
   ) async throws -> SourceCleanupExecutionResult {
@@ -62,6 +86,7 @@ final class ShareExtensionViewModel: ObservableObject {
   @Published var isLoadingClips = true
   @Published var isAddingClips = false
   @Published var isShowingVideoPicker = false
+  @Published var isShowingMontagePreview = false
   @Published var isAutoTrimEnabledForMerge: Bool
   @Published var loadedCount = 0
   @Published var totalToLoad = 0
@@ -164,7 +189,7 @@ final class ShareExtensionViewModel: ObservableObject {
   }
 
   var isInteractionDisabled: Bool {
-    if isMerging || isCompleted || isAddingClips || isShowingVideoPicker {
+    if isMerging || isCompleted || isAddingClips || isShowingVideoPicker || isShowingMontagePreview {
       return true
     } else {
       return false
@@ -332,6 +357,35 @@ final class ShareExtensionViewModel: ObservableObject {
       )
     )
     isShowingVideoPicker = true
+  }
+
+  func presentMontagePreview() {
+    guard !isInteractionDisabled, !clipState.clips.isEmpty, !hasFinalizedSession else {
+      return
+    }
+
+    selectionFeedbackTrigger += 1
+    analytics.log(
+      .sharePreviewOpened(
+        clipCount: clipState.clips.count,
+        estimatedDuration: estimatedOutputDuration
+      )
+    )
+    isShowingMontagePreview = true
+  }
+
+  func dismissMontagePreview() {
+    isShowingMontagePreview = false
+  }
+
+  func makePreviewPlayerItem() async throws -> AVPlayerItem {
+    let currentClips = clipState.clips
+    let currentConfig = configuration
+    let spec = try await engine.makePreviewComposition(
+      clips: currentClips,
+      configuration: currentConfig
+    )
+    return spec.makePlayerItem()
   }
 
   func setAutoTrimForMerge(_ isEnabled: Bool) {
@@ -753,7 +807,7 @@ final class ShareExtensionViewModel: ObservableObject {
   }
 
   func handleExtensionDisappear() {
-    guard !isShowingVideoPicker else {
+    guard !isShowingVideoPicker, !isShowingMontagePreview else {
       return
     }
 
@@ -764,6 +818,7 @@ final class ShareExtensionViewModel: ObservableObject {
 
   func handleHostDismissal() {
     isShowingVideoPicker = false
+    isShowingMontagePreview = false
     if finalizeDismissedSessionIfNeeded() {
       onCancel()
     }
