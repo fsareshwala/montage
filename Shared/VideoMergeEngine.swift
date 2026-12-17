@@ -147,7 +147,7 @@ public actor VideoMergeEngine {
   public nonisolated static let staleTemporaryFileAge: TimeInterval = 3600
 
   /// Standard 600 Hz timescale evenly divisible by 24, 25, 30, 50, and 60 fps.
-  private static let compositionTimescale: CMTimeScale = 600
+  private static let compositionTimescale: CMTimeScale = MergeConfiguration.compositionTimescale
 
   /// Solid black letterbox/pillarbox fill for mismatched clip orientations and dip-to-black.
   private static let blackColor = CGColor(red: 0, green: 0, blue: 0, alpha: 1)
@@ -2043,6 +2043,7 @@ public actor VideoMergeEngine {
       fileURL: copiedURL,
       assetLocalIdentifier: assetLocalIdentifier,
       duration: effectiveRange.duration.seconds,
+      mediaDuration: effectiveRange.duration,
       thumbnail: thumbnail,
       naturalSize: naturalSize,
       preferredTransform: preferredTransform,

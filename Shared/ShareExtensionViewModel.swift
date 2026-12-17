@@ -152,7 +152,9 @@ final class ShareExtensionViewModel: ObservableObject {
   }
 
   var estimatedOutputDuration: TimeInterval {
-    configuration.estimatedOutputDuration(for: clipState.clips.map(\.duration))
+    configuration.estimatedOutputDuration(
+      forMediaDurations: clipState.clips.map(\.mediaDuration)
+    )
   }
 
   var displayedErrorMessage: String? {
