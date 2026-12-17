@@ -1,9 +1,11 @@
 import AVFoundation
 import CoreGraphics
+import CoreMedia
 import Foundation
 import Photos
 import UICompatibility
 import UIKit
+import UniformTypeIdentifiers
 
 // MARK: - Video Asset Exporter Compatibility
 
@@ -318,7 +320,165 @@ public nonisolated final class VideoCompositionBuilder: Sendable {
   }
 }
 
-// MARK: - PhotoKit Resource Compatibility
+// MARK: - PhotoKit Resource & Live Photo Compatibility
+
+/// Extracts the paired QuickTime movie resource from a shared or picked `PHLivePhoto` item.
+public nonisolated protocol LivePhotoVideoExtracting: Sendable {
+  func isLivePhotoProvider(_ provider: NSItemProvider) -> Bool
+  func extractPairedVideo(
+    from provider: NSItemProvider,
+    assetLocalIdentifier: String?,
+    allowPhotoLibraryFallback: Bool,
+    index: Int,
+    destinationDirectory: URL
+  ) async throws -> (copiedURL: URL, originalFilename: String)
+}
+
+/// Default `LivePhotoVideoExtracting` implementation backed by `PHLivePhoto` and
+/// `PHAssetResourceManager`.
+public nonisolated final class LivePhotoVideoExtractor: LivePhotoVideoExtracting {
+  public static let shared = LivePhotoVideoExtractor()
+
+  public init() {}
+
+  public func isLivePhotoProvider(_ provider: NSItemProvider) -> Bool {
+    if provider.hasItemConformingToTypeIdentifier(UTType.livePhoto.identifier) {
+      return true
+    }
+
+    if provider.canLoadObject(ofClass: PHLivePhoto.self) {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  public func extractPairedVideo(
+    from provider: NSItemProvider,
+    assetLocalIdentifier: String?,
+    allowPhotoLibraryFallback: Bool,
+    index: Int,
+    destinationDirectory: URL
+  ) async throws -> (copiedURL: URL, originalFilename: String) {
+    do {
+      let livePhotoBox = try await loadLivePhotoObject(from: provider)
+      let resources = PHAssetResource.assetResources(for: livePhotoBox.value)
+      if let resource = Self.preferredPairedVideoResource(from: resources) {
+        return try await writeVideoResource(
+          resource,
+          index: index,
+          destinationDirectory: destinationDirectory
+        )
+      }
+    } catch {
+      if !allowPhotoLibraryFallback || assetLocalIdentifier == nil {
+        throw error
+      }
+    }
+
+    if allowPhotoLibraryFallback, let assetLocalIdentifier {
+      let fetchResult = PHAsset.fetchAssets(
+        withLocalIdentifiers: [assetLocalIdentifier],
+        options: nil
+      )
+      if let asset = fetchResult.firstObject {
+        let resources = PHAssetResource.assetResources(for: asset)
+        if let resource = Self.preferredPairedVideoResource(from: resources) {
+          return try await writeVideoResource(
+            resource,
+            index: index,
+            destinationDirectory: destinationDirectory
+          )
+        }
+      }
+    }
+
+    throw VideoMergeError.unreadableVideo
+  }
+
+  private static func preferredPairedVideoResource(
+    from resources: [PHAssetResource]
+  ) -> PHAssetResource? {
+    if let fullSize = resources.first(where: { $0.type == .fullSizePairedVideo }) {
+      return fullSize
+    }
+
+    return resources.first(where: { $0.type == .pairedVideo })
+  }
+
+  private func loadLivePhotoObject(
+    from provider: NSItemProvider
+  ) async throws -> UncheckedSendableBox<PHLivePhoto> {
+    try await withCheckedThrowingContinuation { continuation in
+      let once = OnceThrowingContinuation(continuation)
+      _ = provider.loadObject(ofClass: PHLivePhoto.self) { object, error in
+        if let error {
+          once.resume(throwing: error)
+          return
+        }
+
+        guard let livePhoto = object as? PHLivePhoto else {
+          once.resume(throwing: VideoMergeError.unreadableVideo)
+          return
+        }
+
+        once.resume(returning: UncheckedSendableBox(livePhoto))
+      }
+    }
+  }
+
+  private func writeVideoResource(
+    _ resource: PHAssetResource,
+    index: Int,
+    destinationDirectory: URL
+  ) async throws -> (copiedURL: URL, originalFilename: String) {
+    let rawFilename =
+      PhotoAssetResourceCompatibility.shared.filename(for: resource) ?? "LivePhoto.mov"
+    let rawURL = URL(fileURLWithPath: rawFilename)
+    let fileExtension: String
+    if rawURL.pathExtension.isEmpty {
+      fileExtension = "mov"
+    } else {
+      fileExtension = rawURL.pathExtension
+    }
+
+    let baseName: String
+    let rawStem = rawURL.deletingPathExtension().lastPathComponent
+    if rawStem.isEmpty {
+      baseName = "LivePhoto"
+    } else {
+      baseName = rawStem
+    }
+
+    let destinationURL = destinationDirectory.appendingPathComponent(
+      String(format: "%02d_%@.%@", index, baseName, fileExtension)
+    )
+    if FileManager.default.fileExists(atPath: destinationURL.path) {
+      try FileManager.default.removeItem(at: destinationURL)
+    }
+
+    let resourceBox = UncheckedSendableBox(resource)
+    try await withCheckedThrowingContinuation {
+      (continuation: CheckedContinuation<Void, Error>) in
+      let once = OnceThrowingContinuation(continuation)
+      let options = PHAssetResourceRequestOptions()
+      options.isNetworkAccessAllowed = true
+      PHAssetResourceManager.default().writeData(
+        for: resourceBox.value,
+        toFile: destinationURL,
+        options: options
+      ) { error in
+        if let error {
+          once.resume(throwing: error)
+        } else {
+          once.resume(returning: ())
+        }
+      }
+    }
+
+    return (copiedURL: destinationURL, originalFilename: rawFilename)
+  }
+}
 
 /// Single-API helper for reading `PHAssetResource` filenames across iOS 15–27+.
 public nonisolated final class PhotoAssetResourceCompatibility: Sendable {
@@ -392,5 +552,30 @@ private nonisolated final class OnceContinuation<Value: Sendable>: @unchecked Se
     continuation = nil
     lock.unlock()
     pending?.resume(returning: value)
+  }
+}
+
+private nonisolated final class OnceThrowingContinuation<Value: Sendable>: @unchecked Sendable {
+  private let lock = NSLock()
+  private var continuation: CheckedContinuation<Value, Error>?
+
+  init(_ continuation: CheckedContinuation<Value, Error>) {
+    self.continuation = continuation
+  }
+
+  func resume(returning value: Value) {
+    lock.lock()
+    let pending = continuation
+    continuation = nil
+    lock.unlock()
+    pending?.resume(returning: value)
+  }
+
+  func resume(throwing error: Error) {
+    lock.lock()
+    let pending = continuation
+    continuation = nil
+    lock.unlock()
+    pending?.resume(throwing: error)
   }
 }

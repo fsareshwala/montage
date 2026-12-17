@@ -2812,6 +2812,97 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     #expect(mixedResult == .deleted(count: 1))
     #expect(mixedResult.didDeleteAssets == true)
   }
+
+  @Test("Live Photos load alongside videos while static images are skipped, and match PhotoKit Live Photo metadata")
+  func livePhotoMixedLoadingAndMetadataResolution() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let videoURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "IMG_5001.MOV",
+      size: CGSize(width: 160, height: 120),
+      duration: 3.0,
+      color: .blue
+    )
+    let pairedLiveVideoURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "IMG_5002.MOV",
+      size: CGSize(width: 160, height: 120),
+      duration: 2.2,
+      color: .green
+    )
+
+    let movieProvider = makeMovieItemProvider(url: videoURL, suggestedName: "IMG_5001.MOV")
+
+    let livePhotoProvider = NSItemProvider()
+    livePhotoProvider.suggestedName = "IMG_5002"
+    livePhotoProvider.registerDataRepresentation(
+      forTypeIdentifier: UTType.livePhoto.identifier,
+      visibility: .all
+    ) { completion in
+      completion(Data(), nil)
+      return nil
+    }
+
+    let staticImageProvider = NSItemProvider()
+    staticImageProvider.registerDataRepresentation(
+      forTypeIdentifier: UTType.jpeg.identifier,
+      visibility: .all
+    ) { completion in
+      completion(Data([0xFF, 0xD8, 0xFF]), nil)
+      return nil
+    }
+
+    let liveExtractor = MockLivePhotoVideoExtractor(pairedVideoSourceURL: pairedLiveVideoURL)
+    let captureDate = Date(timeIntervalSince1970: 1_750_100_000)
+    let parkLocation = CLLocation(latitude: 37.7749, longitude: -122.4194)
+
+    let liveCandidate = VideoMergeEngine.PhotoAssetCandidate(
+      localIdentifier: "LIVE-PHOTO-ASSET-ID",
+      duration: 0.0,
+      pixelWidth: 4032,
+      pixelHeight: 3024,
+      creationDate: captureDate,
+      location: parkLocation,
+      isLivePhoto: true
+    ) {
+      ["IMG_5002.HEIC", "IMG_5002.MOV"]
+    }
+
+    let photoMock = MockPhotoLibraryController(
+      initialStatus: .authorized,
+      promptResult: .authorized,
+      resolver: { clips in
+        VideoMergeEngine.matchClipsToCandidates(
+          clips: clips,
+          directCandidatesByID: [:],
+          timestampedCandidates: [liveCandidate],
+          fallbackCandidatesLoader: { _ in [liveCandidate] }
+        )
+      }
+    )
+
+    let engine = VideoMergeEngine(
+      photoLibrary: photoMock,
+      livePhotoExtractor: liveExtractor
+    )
+    let loaded = try await engine.loadClips(
+      from: [staticImageProvider, livePhotoProvider, movieProvider]
+    )
+    defer {
+      engine.cleanupTemporaryFiles(for: loaded)
+    }
+
+    #expect(loaded.count == 2)
+    #expect(loaded[0].assetLocalIdentifier == "LIVE-PHOTO-ASSET-ID")
+    #expect(loaded[0].creationDate == captureDate)
+    #expect(loaded[0].location?.coordinate.latitude == parkLocation.coordinate.latitude)
+    #expect(abs(loaded[0].duration - 2.2) < 0.25)
+    #expect(abs(loaded[1].duration - 3.0) < 0.25)
+  }
 }
 
 // MARK: - Deterministic Mock Photo Library Controller
@@ -2899,6 +2990,33 @@ private nonisolated final class MockPhotoLibraryController: PhotoLibraryControll
     }
 
     return .skippedNoDeletableAssets
+  }
+}
+
+private nonisolated final class MockLivePhotoVideoExtractor: LivePhotoVideoExtracting {
+  let pairedVideoSourceURL: URL
+
+  init(pairedVideoSourceURL: URL) {
+    self.pairedVideoSourceURL = pairedVideoSourceURL
+  }
+
+  func isLivePhotoProvider(_ provider: NSItemProvider) -> Bool {
+    return provider.hasItemConformingToTypeIdentifier(UTType.livePhoto.identifier)
+  }
+
+  func extractPairedVideo(
+    from provider: NSItemProvider,
+    assetLocalIdentifier: String?,
+    allowPhotoLibraryFallback: Bool,
+    index: Int,
+    destinationDirectory: URL
+  ) async throws -> (copiedURL: URL, originalFilename: String) {
+    let filename = pairedVideoSourceURL.lastPathComponent
+    let destURL = destinationDirectory.appendingPathComponent(
+      String(format: "%02d_%@", index, filename)
+    )
+    try FileManager.default.copyItem(at: pairedVideoSourceURL, to: destURL)
+    return (copiedURL: destURL, originalFilename: filename)
   }
 }
 
