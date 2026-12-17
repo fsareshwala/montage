@@ -23,13 +23,14 @@ kid clips into one montage directly from the iOS Photos Share Sheet—no timelin
   `UICompatibility`), and persist settings via
   `UserDefaults(suiteName: "group.com.sareshwala.faraaz.montage")`.
 - **Strict UI Separation:**
-  - **Share Extension:** Loaded via `NSExtensionPrincipalClass` (`ShareViewController`, no
-    storyboard), driven by `ShareExtensionViewModel`. Scoped to reordering, swipe-left removal,
-    press-and-hold preview, contextual warning actions (e.g., adding clips), docked per-merge
-    Auto-Trim toggle (initialized from host setting without mutating it), and **Merge and Save** /
+  - **Share Extension (& Shared Merge Sheet):** Loaded via `NSExtensionPrincipalClass`
+    (`ShareViewController`, no storyboard), driven by `ShareExtensionViewModel`. Scoped to
+    reordering, swipe-left removal, press-and-hold preview + per-clip mute, `+ Add` clip selection,
+    summary-pill whole-montage preview, contextual warning actions, docked per-merge Auto-Trim
+    toggle (initialized from host setting without mutating it), and **Merge and Save** /
     **Trim and Save**. Never add persistent global settings, gear icons, or configuration menus.
   - **Host App:** All persistent user preferences live exclusively in its `.insetGrouped` settings
-    screen.
+    screen, alongside the **Select Videos to Merge** launcher presenting the shared merge sheet.
 - **Share Extension Memory Safety & Export Performance:** Respect iOS's ~120 MB extension ceiling:
   - Generate thumbnails at `maxSize <= 240x240`.
   - Attempt lossless `AVAssetExportPresetPassthrough` for homogeneous instant-cut merges without

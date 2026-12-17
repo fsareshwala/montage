@@ -1,5 +1,6 @@
 import OtherApps
 import Photos
+import PhotosUI
 import SwiftUI
 import UICompatibility
 import UIKit
@@ -113,6 +114,7 @@ enum HostAppContent {
   static let openSettingsButtonTitle = "Open Settings"
 
   static let howItWorksSectionTitle = "How It Works"
+  static let selectVideosButtonTitle = "Select Videos to Merge"
 
   static var quickGuideSteps: [QuickGuideStep] {
     [
@@ -170,6 +172,7 @@ enum HostAppContent {
       statusSectionTitle,
       openSettingsButtonTitle,
       howItWorksSectionTitle,
+      selectVideosButtonTitle,
       settingsSectionTitle,
       settingsSectionFooter,
       defaultClipOrderTitle,
@@ -204,6 +207,9 @@ struct ContentView: View {
   @StateObject private var settings = AppSettings()
   @State private var photoAuthStatus: PHAuthorizationStatus = Self.initialPhotoAuthStatus()
   @State private var lastLoggedBannerStatus: PHAuthorizationStatus?
+  @State private var isShowingHostVideoPicker = false
+  @State private var pendingPickedResults: [PHPickerResult] = []
+  @State private var activeHostMergeSession: HostMergeSession?
 
   @Environment(\.scenePhase) private var scenePhase
   @Environment(\.openURL) private var openURL
@@ -261,6 +267,24 @@ struct ContentView: View {
         if newPhase == .active {
           refreshState(logScreenView: false)
         }
+      }
+      .sheet(
+        isPresented: $isShowingHostVideoPicker,
+        onDismiss: presentPendingHostMergeSessionIfNeeded
+      ) {
+        VideoLibraryPickerView(selectionLimit: ShareExtensionLimits.defaultMaxClipCount) {
+          results in
+          pendingPickedResults = results
+          isShowingHostVideoPicker = false
+        }
+      }
+      .sheet(
+        item: $activeHostMergeSession,
+        onDismiss: {
+          refreshState(logScreenView: true)
+        }
+      ) { session in
+        ShareExtensionView(viewModel: session.viewModel)
       }
     }
   }
@@ -341,7 +365,26 @@ struct ContentView: View {
         }
       }
       .padding(.vertical, 4)
+
+      selectVideosButton
     }
+  }
+
+  private var selectVideosButton: some View {
+    Button {
+      startHostMergePicker()
+    } label: {
+      HStack(spacing: 8) {
+        Image(systemName: SystemSymbolCompatibility.shared.videoStackFill)
+
+        Text(HostAppContent.selectVideosButtonTitle)
+          .font(.headline)
+      }
+      .frame(maxWidth: .infinity, minHeight: 44)
+    }
+    .compatibleButtonStyle(.prominent)
+    .padding(.vertical, 4)
+    .accessibilityIdentifier("host.selectVideosButton")
   }
 
   // MARK: - Section 3: Settings
@@ -675,6 +718,49 @@ struct ContentView: View {
       openURL(settingsURL)
     }
   }
+
+  private func startHostMergePicker() {
+    analytics.log(.hostSelectVideosTapped)
+    pendingPickedResults = []
+    isShowingHostVideoPicker = true
+  }
+
+  private func presentPendingHostMergeSessionIfNeeded() {
+    guard !pendingPickedResults.isEmpty else {
+      return
+    }
+
+    let picked = pendingPickedResults
+    pendingPickedResults = []
+
+    let sessionID = UUID()
+    let viewModel = ShareExtensionViewModel(
+      providers: picked.map(\.itemProvider),
+      assetIdentifiers: picked.map(\.assetIdentifier),
+      sessionOrigin: .hostApp,
+      settings: settings,
+      analytics: analytics,
+      maxClipCount: ShareExtensionLimits.defaultMaxClipCount,
+      onCancel: {
+        dismissHostMergeSession(id: sessionID)
+      },
+      onComplete: {
+        dismissHostMergeSession(id: sessionID)
+      }
+    )
+    activeHostMergeSession = HostMergeSession(id: sessionID, viewModel: viewModel)
+  }
+
+  private func dismissHostMergeSession(id: UUID) {
+    if activeHostMergeSession?.id == id {
+      activeHostMergeSession = nil
+    }
+  }
+}
+
+private struct HostMergeSession: Identifiable {
+  let id: UUID
+  let viewModel: ShareExtensionViewModel
 }
 
 // MARK: - Setting Icon

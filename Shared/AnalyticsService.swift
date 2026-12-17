@@ -374,6 +374,12 @@ public nonisolated enum AnalyticsSettingName: String, Sendable, Equatable, CaseI
   case sourceCleanupEnabled = "source_cleanup_enabled"
 }
 
+/// Surface where a clip-ordering and merge session was initiated.
+public nonisolated enum MergeSessionOrigin: String, Sendable, Equatable, CaseIterable {
+  case shareExtension = "share_extension"
+  case hostApp = "host_app"
+}
+
 /// Actions available inside the Host App's "About" section.
 public nonisolated enum AnalyticsAboutAction: String, Sendable, Equatable, CaseIterable {
   case privacyPolicy = "privacy_policy"
@@ -458,6 +464,7 @@ public nonisolated struct ShareSheetOpenedPayload: Sendable, Equatable {
   public let hasSingleClipTrimWarning: Bool
   public let configuration: MergeConfiguration
   public let loadDurationMilliseconds: Int
+  public let origin: MergeSessionOrigin
 
   public init(
     initialClipCount: Int,
@@ -468,7 +475,8 @@ public nonisolated struct ShareSheetOpenedPayload: Sendable, Equatable {
     hasHeavyTrimWarning: Bool,
     hasSingleClipTrimWarning: Bool,
     configuration: MergeConfiguration,
-    loadDurationMilliseconds: Int
+    loadDurationMilliseconds: Int,
+    origin: MergeSessionOrigin = .shareExtension
   ) {
     self.initialClipCount = initialClipCount
     self.mode = mode
@@ -479,6 +487,7 @@ public nonisolated struct ShareSheetOpenedPayload: Sendable, Equatable {
     self.hasSingleClipTrimWarning = hasSingleClipTrimWarning
     self.configuration = configuration
     self.loadDurationMilliseconds = loadDurationMilliseconds
+    self.origin = origin
   }
 }
 
@@ -621,6 +630,7 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
   case openSystemSettingsTapped(status: PHAuthorizationStatus)
   case aboutActionTapped(AnalyticsAboutAction)
   case otherAppTapped(appName: String)
+  case hostSelectVideosTapped
 
   case shareSheetOpened(ShareSheetOpenedPayload)
   case shareLoadFailed(source: ShareClipLoadSource, errorCategory: String)
@@ -691,6 +701,8 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
       return "about_action_tapped"
     case .otherAppTapped:
       return "tap_other_app"
+    case .hostSelectVideosTapped:
+      return "host_select_videos_tapped"
     case .shareSheetOpened:
       return "share_sheet_opened"
     case .shareLoadFailed:
@@ -759,6 +771,9 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
         "app_name": .string(appName),
       ]
 
+    case .hostSelectVideosTapped:
+      return [:]
+
     case .shareSheetOpened(let payload):
       let roundedDuration = max(0, Int(payload.totalInputDuration.rounded()))
       let orientationValue = payload.referenceOrientation?.analyticsValue ?? "none"
@@ -784,6 +799,7 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
         "auto_trim_interval": .string(payload.configuration.autoTrimInterval.analyticsValue),
         "source_cleanup_enabled": .bool(payload.configuration.deleteSourceClipsAfterMerge),
         "load_duration_ms": .int(max(0, payload.loadDurationMilliseconds)),
+        "origin": .string(payload.origin.rawValue),
       ]
 
     case .shareLoadFailed(let source, let errorCategory):

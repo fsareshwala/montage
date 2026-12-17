@@ -16,6 +16,12 @@ final class HostAppUITests: XCTestCase {
       "Host app should display the 'Montage' navigation bar."
     )
 
+    let selectVideosButton = app.buttons["Select Videos to Merge"].firstMatch
+    XCTAssertTrue(
+      selectVideosButton.waitForExistence(timeout: 3),
+      "Host app should display the primary 'Select Videos to Merge' button."
+    )
+
     let privacyRow = app.buttons["Privacy Policy"].firstMatch
     scrollIntoView(privacyRow, in: app)
     XCTAssertTrue(

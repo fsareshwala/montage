@@ -173,6 +173,7 @@ struct AnalyticsTests {
       .openSystemSettingsTapped(status: .denied),
       .aboutActionTapped(.privacyPolicy),
       .otherAppTapped(appName: "Forecash"),
+      .hostSelectVideosTapped,
       .shareSheetOpened(
         ShareSheetOpenedPayload(
           initialClipCount: 3,
@@ -286,10 +287,10 @@ struct AnalyticsTests {
   @Test("Every AnalyticsEvent and AnalyticsUserProperty conforms to GA4 naming and size limits")
   func eventAndUserPropertySchemaConformsToGA4Limits() {
     let events = Self.sampleEventsCoveringAllCases
-    #expect(events.count == 21)
+    #expect(events.count == 22)
 
     let uniqueEventNames = Set(events.map(\.name))
-    #expect(uniqueEventNames.count == 21)
+    #expect(uniqueEventNames.count == 22)
 
     for event in events {
       #expect(event.name.count <= AnalyticsEvent.maxNameLength)

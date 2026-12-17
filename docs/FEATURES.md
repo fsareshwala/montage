@@ -7,13 +7,15 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
 
 ## Implemented Features (v1.0 Baseline)
 
-### 1. Share Sheet Clip Ordering, Removal, Preview, and Merging (`com.sareshwala.faraaz.montage.share`)
+### 1. Share Sheet and In-App Clip Ordering, Removal, Mute, Add, Preview, and Merging (`com.sareshwala.faraaz.montage.share` & `Montage`)
 
-- Loaded via `NSExtensionPrincipalClass` (`ShareViewController`, `AGENTS.md §3`); coordinated by
-  `ShareExtensionViewModel` with token-guarded progress callbacks so late export updates cannot
-  overwrite completion/cancellation, locks clip mutations and save actions while the video picker,
-  clip-addition task, or merge/completion phase is active, and blocks interactive pull-to-dismiss
-  while merging/saving.
+- Loaded in the Share Extension via `NSExtensionPrincipalClass` (`ShareViewController`,
+  `AGENTS.md §3`) and also presented directly inside the host app via **Select Videos to Merge** in
+  `ContentView` (**How It Works** section -> `VideoLibraryPickerView` -> `ShareExtensionView`,
+  `origin = host_app`); coordinated by `ShareExtensionViewModel` with token-guarded progress
+  callbacks so late export updates cannot overwrite completion/cancellation, locks clip mutations
+  and save actions while the video picker, montage preview, clip-addition task, or merge/completion
+  phase is active, and blocks interactive pull-to-dismiss while merging/saving.
 - Accepts 1–30 videos and **Live Photos** from Photos (`NSExtensionActivationSupportsMovieWithMaxCount`
   and `NSExtensionActivationSupportsImageWithMaxCount` = `30` in `ShareExtension/Info.plist`, and
   `PHPickerFilter.any(of: [.videos, .livePhotos])` in `VideoLibraryPickerView`). Extracts paired
@@ -43,27 +45,26 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
   **Auto-Trim** toggle (`§6`) above **Merge and Save** (2+ clips) or **Trim and Save** (eligible
   single clip, `§6`).
 - Cleans up staged input files and terminates the extension request on completion, explicit cancel,
-  interactive swipe-down dismissal (including container dismissal while the `PHPicker` sheet is
-  presented, backed by `deinit` cleanup), and interrupted clip loads, stages both `MontageInput`
-  and `MontageExports` inside the shared App Group container (excluded from iCloud backup), and
-  sweeps stale staging/export files on extension load and host launch while protecting live
-  in-process session directories (`AGENTS.md §3`).
-- **Rationale:** Replaces multi-step iMovie timelines for short clips. Keeping swipe removal,
-  always-visible drag handles, and press-and-hold video previews avoids edit mode or re-selecting in
-  Photos when thumbnails look alike, while staying inside the ~120 MB extension limit. Renaming
-  **Drag to Reorder** -> **Video Clips** and dropping the swipe-left footer removes redundant
-  instructional chrome; docking the bottom bar prevents floating buttons from covering the last
-  clip's controls.
+  interactive swipe-down dismissal (including container dismissal while the `PHPicker` or preview
+  sheet is presented, backed by `deinit` cleanup), and interrupted clip loads, stages both
+  `MontageInput` and `MontageExports` inside the shared App Group container (excluded from iCloud
+  backup), and sweeps stale staging/export files on extension load and host launch while protecting
+  live in-process session directories (`AGENTS.md §3`).
+- **Rationale:** Replaces multi-step iMovie timelines for short clips and mixed video/Live Photo
+  moments. Direct host-app selection removes first-launch friction without pre-prompting for Photo
+  Library access; always-available `+ Add`, per-clip mute in the context menu, and zero-export
+  summary-pill montage previews add high-leverage utility with zero permanent editing clutter while
+  staying well inside the ~120 MB extension limit.
 - **Files:** `ShareExtension/Info.plist`, `ShareExtension/ShareViewController.swift`,
-  `ShareExtension/ShareExtensionView.swift`, `ShareExtension/ClipListCollectionView.swift`,
-  `ShareExtension/VideoLibraryPickerView.swift`, `Shared/MontagePreviewView.swift`,
-  `Shared/ShareExtensionViewModel.swift`,
+  `Montage/ContentView.swift`, `Shared/ShareExtensionView.swift`,
+  `Shared/ClipListCollectionView.swift`, `Shared/VideoLibraryPickerView.swift`,
+  `Shared/MontagePreviewView.swift`, `Shared/ShareExtensionViewModel.swift`,
   `Shared/ClipListRowViews.swift`, `Shared/ClipPreviewViewController.swift`, `Shared/AppSettings.swift`,
   `Shared/ClipItem.swift`, `Shared/VideoMergeEngine.swift`, `Shared/MediaCompatibility.swift`,
   `Shared/UICompatibility.swift`, `ios-shared` (`UICompatibility`),
   `MontageTests/CompatibilityLayerTests.swift`, `MontageTests/MergeConfigurationAndClipTests.swift`,
   `MontageTests/ShareExtensionViewModelTests.swift`, `MontageTests/VideoMergeEngineTests.swift`,
-  `MontageUITests/PhotosShareSheetUITests.swift`.
+  `MontageUITests/HostAppUITests.swift`, `MontageUITests/PhotosShareSheetUITests.swift`.
 
 ### 2. Mixed Orientation Normalization, Slo-Mo Ramps, HDR/SDR Color Fidelity, Loud-Outlier Audio Leveling, & Passthrough Fast Path
 
@@ -109,8 +110,8 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
   lossless passthrough for normal clip batches while preventing black-bar surprises, washed-out HDR
   highlights, flattened Slo-Mo ramps, and jarring volume spikes.
 - **Files:** `Shared/VideoMergeEngine.swift`, `Shared/MediaCompatibility.swift`,
-  `Shared/ClipItem.swift`, `Shared/ClipListRowViews.swift`, `ShareExtension/ShareExtensionView.swift`,
-  `ShareExtension/ClipListCollectionView.swift`, `ios-shared` (`UICompatibility`),
+  `Shared/ClipItem.swift`, `Shared/ClipListRowViews.swift`, `Shared/ShareExtensionView.swift`,
+  `Shared/ClipListCollectionView.swift`, `ios-shared` (`UICompatibility`),
   `MontageTests/CompatibilityLayerTests.swift`, `MontageTests/MergeConfigurationAndClipTests.swift`,
   `MontageTests/VideoMergeEngineTests.swift`.
 
@@ -188,8 +189,8 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
   Video** action.
 - **Files:** `Shared/AppSettings.swift`, `Shared/ClipItem.swift`, `Shared/ClipListRowViews.swift`,
   `Shared/VideoMergeEngine.swift`, `Shared/ShareExtensionViewModel.swift`,
-  `ShareExtension/ShareExtensionView.swift`, `ShareExtension/ClipListCollectionView.swift`,
-  `ShareExtension/VideoLibraryPickerView.swift`, `MontageTests/MergeConfigurationAndClipTests.swift`,
+  `Shared/ShareExtensionView.swift`, `Shared/ClipListCollectionView.swift`,
+  `Shared/VideoLibraryPickerView.swift`, `MontageTests/MergeConfigurationAndClipTests.swift`,
   `MontageTests/CompatibilityLayerTests.swift`, `MontageTests/ShareExtensionViewModelTests.swift`,
   `MontageTests/VideoMergeEngineTests.swift`, `MontageUITests/PhotosShareSheetUITests.swift`.
 
@@ -245,11 +246,12 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
   awaits Firebase's serial worker queue before completing non-empty background flushes, and
   reschedules background refreshes only when background-flushable records remain.
 - Emits 6 user properties (`pref_clip_order`, `pref_transition_style`, `pref_auto_trim`,
-  `pref_trim_interval`, `pref_source_cleanup`, `photo_auth_status`) and 21 custom events covering host screens/settings/
-  access/About/Other Apps, Share Sheet opens/timings/dismissals, warnings (`orientation`,
-  `heavy_trim`, `single_clip_trim`), reorder/remove/mute/preview/add-video/per-merge Auto-Trim actions, merge
-  starts/completions/failures (preset tier `passthrough` / `highest_quality` / `1080p`, passthrough
-  eligibility, fallback, latency, trimmed duration, date/location preservation booleans without
+  `pref_trim_interval`, `pref_source_cleanup`, `photo_auth_status`) and 22 custom events covering
+  host screens/settings/direct-merge launches/access/About/Other Apps, Share Sheet and in-app merge
+  opens/origins/timings/dismissals, warnings (`orientation`, `heavy_trim`, `single_clip_trim`),
+  reorder/remove/mute/preview/add-video/per-merge Auto-Trim actions, merge starts/completions/
+  failures (preset tier `passthrough` / `highest_quality` / `1080p`, passthrough eligibility,
+  fallback, latency, trimmed duration, date/location preservation booleans without
   timestamps/coordinates), source cleanup outcomes, and sanitized error categories.
 - Declares unlinked product interaction, coarse location, and app-instance device ID analytics
   (plus `UserDefaults`, `FileTimestamp`, and `SystemBootTime` Required Reason APIs) in

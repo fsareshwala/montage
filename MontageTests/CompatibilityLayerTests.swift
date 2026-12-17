@@ -592,9 +592,9 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     #expect(noThumbController.hasActivePlayer == false)
   }
 
-  @Test("ClipRowContentView displays and updates muted row badge and accessibility label")
+  @Test("ClipRowContentView muted badge, MinimumHitAreaButton 44pt target, context menu mute actions, and header Add button work cleanly")
   @MainActor
-  func mutedRowBadgeConfiguration() throws {
+  func mutedRowContextMenuAndHeaderAddButton() throws {
     let baseClip = ClipItem(
       fileURL: URL(fileURLWithPath: "/tmp/mute_test.mov"),
       duration: 9.0,
@@ -632,6 +632,74 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     #expect(button.point(inside: CGPoint(x: 26, y: -9), with: nil) == true)
     #expect(button.point(inside: CGPoint(x: 26, y: 33), with: nil) == true)
     #expect(button.point(inside: CGPoint(x: 26, y: -15), with: nil) == false)
+
+    // Verify ClipListCollectionViewController context menu and header Add button configuration.
+    let controller = ClipListCollectionViewController()
+    controller.loadViewIfNeeded()
+
+    let unmutedMenu = controller.makeContextMenu(for: baseClip)
+    let unmutedActions = unmutedMenu.children.compactMap { $0 as? UIAction }
+    #expect(unmutedActions.map(\.title) == ["Mute Clip", "Remove Clip"])
+
+    let mutedMenu = controller.makeContextMenu(for: mutedClip)
+    let mutedActions = mutedMenu.children.compactMap { $0 as? UIAction }
+    #expect(mutedActions.map(\.title) == ["Unmute Clip", "Remove Clip"])
+
+    let secondClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/mute_test_2.mov"),
+      duration: 6.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      isMuted: true
+    )
+    var clipState = ShareClipListState(clips: [baseClip, secondClip])
+    var addTapped = 0
+    let representableWithCapacity = ClipListCollectionView(
+      clipState: clipState,
+      configuration: MergeConfiguration(),
+      errorMessage: nil,
+      isInteractionDisabled: false,
+      isAddingClips: false,
+      isScrollDisabled: false,
+      canAddMoreClips: true,
+      onReorder: { _ in },
+      onRemove: { _ in },
+      onToggleMute: { _ in },
+      onAddClips: { addTapped += 1 }
+    )
+    controller.apply(representableWithCapacity)
+
+    let headerCell = UICollectionViewListCell()
+    controller.configureClipsSectionHeader(headerCell)
+    #expect(headerCell.accessories.count == 1)
+
+    if case .customView(let customView) = headerCell.accessories.first?.accessoryType,
+      let addButton = customView as? UIButton
+    {
+      #expect(addButton.accessibilityLabel == "Add Clips")
+      addButton.sendActions(for: .primaryActionTriggered)
+      #expect(addTapped == 1)
+    } else {
+      Issue.record("Expected trailing Add Clips custom view accessory on section header")
+    }
+
+    // At max capacity, the trailing Add accessory hides cleanly.
+    _ = clipState.removeClip(withID: secondClip.id)
+    let fullRepresentable = ClipListCollectionView(
+      clipState: clipState,
+      configuration: MergeConfiguration(),
+      errorMessage: nil,
+      isInteractionDisabled: false,
+      isAddingClips: false,
+      isScrollDisabled: false,
+      canAddMoreClips: false,
+      onReorder: { _ in },
+      onRemove: { _ in },
+      onToggleMute: { _ in },
+      onAddClips: {}
+    )
+    controller.apply(fullRepresentable)
+    controller.configureClipsSectionHeader(headerCell)
+    #expect(headerCell.accessories.isEmpty == true)
   }
 
   @Test("VideoCompositionBuilder configures HDR HLG and SDR BT.709 color spaces and MontagePreviewViewModel releases player cleanly")

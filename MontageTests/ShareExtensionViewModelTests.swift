@@ -950,6 +950,91 @@ struct ShareExtensionViewModelTests {
       ]
     )
   }
+
+  @Test("Host-app provider initializer, per-clip mute, whole-montage preview, and protected source cleanup skip work end-to-end")
+  func hostOriginMutePreviewAndProtectedSourceCleanup() async throws {
+    let (settings, cleanup) = makeIsolatedSettings(deleteSourceClipsAfterMerge: true)
+    defer {
+      cleanup()
+    }
+
+    let clip1 = makeClip(name: "host1", duration: 6.0, assetID: "FAV-ASSET-1")
+    let clip2 = makeClip(name: "host2", duration: 8.0, assetID: "ALBUM-ASSET-2")
+    let mockEngine = MockVideoMergeEngine(
+      initialClips: [],
+      addedClips: [clip1, clip2],
+      sourceCleanupOutcome: .skippedNoDeletableAssets
+    )
+
+    let recordedEvents = LockedRecorder<AnalyticsEvent>()
+    let analytics = ClosureAnalyticsLogger { event in
+      recordedEvents.record(event)
+    }
+    var didCancel = false
+    var didComplete = false
+
+    let viewModel = ShareExtensionViewModel(
+      providers: [NSItemProvider(), NSItemProvider()],
+      assetIdentifiers: ["FAV-ASSET-1", "ALBUM-ASSET-2"],
+      sessionOrigin: .hostApp,
+      settings: settings,
+      engine: mockEngine,
+      analytics: analytics,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: { didCancel = true },
+      onComplete: { didComplete = true }
+    )
+
+    await viewModel.loadSharedClips()
+    #expect(viewModel.clipState.clips.map(\.id) == [clip1.id, clip2.id])
+
+    // Toggle mute on clip 1, then verify unknown IDs are ignored.
+    viewModel.toggleMuteClip(withID: UUID())
+    #expect(viewModel.clipState.clips[0].isMuted == false)
+
+    viewModel.toggleMuteClip(withID: clip1.id)
+    #expect(viewModel.clipState.clips[0].isMuted == true)
+
+    // Present whole-montage preview and ensure handleExtensionDisappear does not cancel the session.
+    viewModel.presentMontagePreview()
+    #expect(viewModel.isShowingMontagePreview == true)
+    #expect(viewModel.isInteractionDisabled == true)
+
+    viewModel.handleExtensionDisappear()
+    #expect(didCancel == false)
+
+    let playerItem = try await viewModel.makePreviewPlayerItem()
+    #expect(playerItem.preferredForwardBufferDuration == 1.5)
+
+    viewModel.dismissMontagePreview()
+    #expect(viewModel.isShowingMontagePreview == false)
+    #expect(viewModel.isInteractionDisabled == false)
+
+    // Merge when all source clips are protected (favorited / in albums) skips cleanup prompt telemetry.
+    await viewModel.startMerge()?.value
+    #expect(didComplete == true)
+
+    let events = recordedEvents.snapshot()
+    #expect(
+      events.contains(
+        .screenView(screenName: "host_merge_sheet", screenClass: "ShareExtensionView")
+      )
+    )
+    #expect(
+      events.contains(
+        .shareClipMuteToggled(isMuted: true, mutedClipCount: 1, clipCount: 2)
+      )
+    )
+    #expect(
+      events.contains(
+        .sharePreviewOpened(clipCount: 2, estimatedDuration: 14.0)
+      )
+    )
+    #expect(!events.contains(where: { $0.name == "source_cleanup_prompted" }))
+
+    let openedEvent = try #require(events.first(where: { $0.name == "share_sheet_opened" }))
+    #expect(openedEvent.typedParameters["origin"] == .string("host_app"))
+  }
 }
 
 private nonisolated struct ClosureAnalyticsLogger: AnalyticsLogging {
@@ -1223,17 +1308,20 @@ private actor MockVideoMergeEngine: VideoMerging {
   private(set) var lastMergeConfiguration: MergeConfiguration?
   private(set) var deletedSourceAssetIdentifiers: [String] = []
   private(set) var capturedPhaseCallback: (@Sendable (MergePhase) -> Void)?
+  private let sourceCleanupOutcome: SourceCleanupExecutionResult?
 
   init(
     initialClips: [ClipItem],
     addedClips: [ClipItem] = [],
     initialLoadError: (any Error)? = nil,
-    mergeError: (any Error)? = nil
+    mergeError: (any Error)? = nil,
+    sourceCleanupOutcome: SourceCleanupExecutionResult? = nil
   ) {
     self.initialClips = initialClips
     self.addedClips = addedClips
     self.initialLoadError = initialLoadError
     self.mergeError = mergeError
+    self.sourceCleanupOutcome = sourceCleanupOutcome
   }
 
   func setAddClipsError(_ error: (any Error)?) {
@@ -1393,6 +1481,13 @@ private actor MockVideoMergeEngine: VideoMerging {
   }
 
   func deleteSourceAssets(localIdentifiers: [String]) async throws -> Bool {
+    let result = try await performSourceAssetCleanup(localIdentifiers: localIdentifiers)
+    return result.didDeleteAssets
+  }
+
+  func performSourceAssetCleanup(
+    localIdentifiers: [String]
+  ) async throws -> SourceCleanupExecutionResult {
     deletedSourceAssetIdentifiers = localIdentifiers
     if shouldSuspendSourceDelete {
       await withCheckedContinuation { continuation in
@@ -1405,7 +1500,11 @@ private actor MockVideoMergeEngine: VideoMerging {
       }
     }
 
-    return true
+    if let sourceCleanupOutcome {
+      return sourceCleanupOutcome
+    }
+
+    return .deleted(count: localIdentifiers.count)
   }
 
   nonisolated func cleanupTemporaryFile(for clip: ClipItem) {
