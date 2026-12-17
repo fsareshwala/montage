@@ -656,6 +656,11 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
     clipCount: Int,
     autoTrimInterval: TrimInterval
   )
+  case shareClipMuteToggled(
+    isMuted: Bool,
+    mutedClipCount: Int,
+    clipCount: Int
+  )
   case shareDismissed(ShareDismissedPayload)
 
   case mergeStarted(MergeStartedPayload)
@@ -698,6 +703,8 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
       return "share_videos_added"
     case .shareAutoTrimToggled:
       return "share_auto_trim_toggled"
+    case .shareClipMuteToggled:
+      return "share_clip_mute_toggled"
     case .shareDismissed:
       return "share_dismissed"
     case .mergeStarted:
@@ -837,6 +844,13 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
         "action": .string(action),
         "clip_count": .int(clipCount),
         "auto_trim_interval": .string(autoTrimInterval.analyticsValue),
+      ]
+
+    case .shareClipMuteToggled(let isMuted, let mutedClipCount, let clipCount):
+      return [
+        "is_muted": .bool(isMuted),
+        "muted_clip_count": .int(mutedClipCount),
+        "clip_count": .int(clipCount),
       ]
 
     case .shareDismissed(let payload):

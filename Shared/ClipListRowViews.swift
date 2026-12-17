@@ -247,6 +247,8 @@ struct ClipRowContentConfiguration: UIContentConfiguration, Equatable {
   static func == (lhs: ClipRowContentConfiguration, rhs: ClipRowContentConfiguration) -> Bool {
     return lhs.orderIndex == rhs.orderIndex
       && lhs.clip == rhs.clip
+      && lhs.clip.isMuted == rhs.clip.isMuted
+      && lhs.clip.duration == rhs.clip.duration
       && lhs.isOrientationMismatched == rhs.isOrientationMismatched
       && lhs.showsReferenceOrientation == rhs.showsReferenceOrientation
       && lhs.trimImpact == rhs.trimImpact
@@ -280,6 +282,9 @@ final class ClipRowContentView: UIView, UIContentView {
   let orientationStack = UIStackView()
   private let orientationIconView = UIImageView()
   private let orientationLabel = UILabel()
+  let mutedStack = UIStackView()
+  private let mutedIconView = UIImageView()
+  let mutedLabel = UILabel()
   let trimStack = UIStackView()
   let trimIconView = UIImageView()
   let trimLabel = UILabel()
@@ -354,6 +359,27 @@ final class ClipRowContentView: UIView, UIContentView {
     orientationStack.addArrangedSubview(orientationIconView)
     orientationStack.addArrangedSubview(orientationLabel)
 
+    mutedIconView.contentMode = .scaleAspectFit
+    mutedIconView.setContentHuggingPriority(.required, for: .horizontal)
+    mutedIconView.requireVerticalSizing()
+    mutedIconView.image = UIImage(
+      systemName: "speaker.slash.fill",
+      withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption2)
+    )
+    mutedIconView.tintColor = .secondaryLabel
+
+    mutedLabel.font = .preferredFont(forTextStyle: .caption1)
+    mutedLabel.adjustsFontForContentSizeCategory = true
+    mutedLabel.textColor = .secondaryLabel
+    mutedLabel.text = "Muted"
+    mutedLabel.requireVerticalSizing()
+
+    mutedStack.axis = .horizontal
+    mutedStack.alignment = .center
+    mutedStack.spacing = 4
+    mutedStack.addArrangedSubview(mutedIconView)
+    mutedStack.addArrangedSubview(mutedLabel)
+
     trimIconView.contentMode = .scaleAspectFit
     trimIconView.setContentHuggingPriority(.required, for: .horizontal)
     trimIconView.requireVerticalSizing()
@@ -372,6 +398,7 @@ final class ClipRowContentView: UIView, UIContentView {
       durationLabel,
       captureTimeLabel,
       orientationStack,
+      mutedStack,
       trimStack,
     ])
     textStack.axis = .vertical
@@ -470,6 +497,12 @@ final class ClipRowContentView: UIView, UIContentView {
       orientationStack.setHiddenIfNeeded(true)
     }
 
+    if config.clip.isMuted {
+      mutedStack.setHiddenIfNeeded(false)
+    } else {
+      mutedStack.setHiddenIfNeeded(true)
+    }
+
     if let trimImpact = config.trimImpact {
       trimIconView.image = UIImage(
         systemName: "scissors",
@@ -521,6 +554,10 @@ final class ClipRowContentView: UIView, UIContentView {
       parts.append("\(orientation.displayName), different orientation from first clip")
     } else if config.showsReferenceOrientation, let orientation = config.clip.orientation {
       parts.append("\(orientation.displayName), sets output orientation")
+    }
+
+    if config.clip.isMuted {
+      parts.append("muted")
     }
 
     if let trimImpact = config.trimImpact {

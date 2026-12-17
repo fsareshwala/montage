@@ -15,6 +15,7 @@ struct ClipListCollectionView: UIViewControllerRepresentable {
   let canAddMoreClips: Bool
   let onReorder: ([UUID]) -> Void
   let onRemove: (UUID) -> Void
+  let onToggleMute: (UUID) -> Void
   let onAddClips: () -> Void
 
   func makeUIViewController(context: Context) -> ClipListCollectionViewController {
@@ -43,6 +44,7 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
   private var lastAppliedSnapshotState: ClipListSnapshotState?
   private var onReorder: (([UUID]) -> Void)?
   private var onRemove: ((UUID) -> Void)?
+  private var onToggleMute: ((UUID) -> Void)?
   private var onAddClips: (() -> Void)?
   private weak var activePreviewController: ClipPreviewViewController?
 
@@ -90,6 +92,7 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     )
     self.onReorder = props.onReorder
     self.onRemove = props.onRemove
+    self.onToggleMute = props.onToggleMute
     self.onAddClips = props.onAddClips
 
     guard isViewLoaded else {
@@ -194,6 +197,27 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     applySnapshot(animatingDifferences: true)
     completion?(true)
     onRemove?(clipID)
+  }
+
+  private func performToggleMute(for clipID: UUID) {
+    guard !snapshotState.isInteractionDisabled else {
+      return
+    }
+
+    guard clipState.toggleMute(forClipWithID: clipID) != nil else {
+      return
+    }
+
+    snapshotState = ClipListSnapshotState(
+      clipState: clipState,
+      configuration: configuration,
+      errorMessage: snapshotState.errorMessage,
+      isInteractionDisabled: snapshotState.isInteractionDisabled,
+      isAddingClips: snapshotState.isAddingClips,
+      canAddMoreClips: snapshotState.canAddMoreClips
+    )
+    applySnapshot(animatingDifferences: true)
+    onToggleMute?(clipID)
   }
 
   // MARK: - Data Source
@@ -305,7 +329,22 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
           cell.accessories = []
         }
 
+        let muteActionTitle: String
+        if displayState.configuration.clip.isMuted {
+          muteActionTitle = "Unmute"
+        } else {
+          muteActionTitle = "Mute"
+        }
+
         cell.contentView.accessibilityCustomActions = [
+          UIAccessibilityCustomAction(name: muteActionTitle) { [weak self] _ in
+            guard let self else {
+              return false
+            }
+
+            self.performToggleMute(for: clipID)
+            return true
+          },
           UIAccessibilityCustomAction(name: "Remove") { [weak self] _ in
             guard let self else {
               return false
@@ -646,16 +685,41 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
         return previewController
       },
       actionProvider: { [weak self] _ in
-        let removeAction = UIAction(
-          title: "Remove Clip",
-          image: UIImage(systemName: "trash"),
-          attributes: .destructive
-        ) { [weak self] _ in
-          self?.performRemoval(of: clipID, completion: nil)
+        guard let self else {
+          return nil
         }
-        return UIMenu(children: [removeAction])
+
+        return self.makeContextMenu(for: clip)
       }
     )
+  }
+
+  func makeContextMenu(for clip: ClipItem) -> UIMenu {
+    let muteTitle: String
+    let muteSymbol: String
+    if clip.isMuted {
+      muteTitle = "Unmute Clip"
+      muteSymbol = "speaker.wave.2"
+    } else {
+      muteTitle = "Mute Clip"
+      muteSymbol = "speaker.slash"
+    }
+
+    let muteAction = UIAction(
+      title: muteTitle,
+      image: UIImage(systemName: muteSymbol)
+    ) { [weak self] _ in
+      self?.performToggleMute(for: clip.id)
+    }
+
+    let removeAction = UIAction(
+      title: "Remove Clip",
+      image: UIImage(systemName: "trash"),
+      attributes: .destructive
+    ) { [weak self] _ in
+      self?.performRemoval(of: clip.id, completion: nil)
+    }
+    return UIMenu(children: [muteAction, removeAction])
   }
 
   private func makeTargetedThumbnailPreview(

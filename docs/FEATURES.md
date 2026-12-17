@@ -26,10 +26,12 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
 - **Swipe-left removal:** Partial swipe + **Remove**, full-swipe removal, and VoiceOver **Remove**
   custom action. Deletes the clip's staged input file immediately, recalculates orientation/trim
   highlights live (`§2`, `§6`), and shows **No Clips Remaining** + **Close** when empty.
-- **Press-and-hold preview:** `UIContextMenuConfiguration` + lightweight looping
+- **Press-and-hold preview & Per-Clip Mute:** `UIContextMenuConfiguration` + lightweight looping
   `ClipPreviewViewController` (`AVQueuePlayer` + `AVPlayerLooper` + `AVPlayerLayer`, 1s forward
   buffer, immediate teardown on dismissal) zooming from the thumbnail with instant poster frame,
-  aspect-matched dimensions, **Remove Clip** action, and trailing drag-handle exclusion.
+  aspect-matched dimensions, **Mute Clip** / **Unmute Clip** action (also exposed as a VoiceOver
+  custom action, displaying a neutral `Muted` row badge and omitting the clip's audio track from
+  previews and exports), **Remove Clip** action, and trailing drag-handle exclusion.
 - **Docked bottom bar:** Non-floating footer strictly below the clip list containing the per-merge
   **Auto-Trim** toggle (`§6`) above **Merge and Save** (2+ clips) or **Trim and Save** (eligible
   single clip, `§6`).
@@ -55,7 +57,7 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
   `MontageTests/ShareExtensionViewModelTests.swift`, `MontageTests/VideoMergeEngineTests.swift`,
   `MontageUITests/PhotosShareSheetUITests.swift`.
 
-### 2. Mixed Orientation Normalization, Slo-Mo Ramps, HDR/SDR Color Fidelity, & Passthrough Fast Path
+### 2. Mixed Orientation Normalization, Slo-Mo Ramps, HDR/SDR Color Fidelity, Loud-Outlier Audio Leveling, & Passthrough Fast Path
 
 - Reads `preferredTransform`, `naturalSize`, and track format descriptions from each `AVAsset`;
   locks composition `renderSize` to Clip 1's oriented dimensions, aspect-fits subsequent clips
@@ -73,11 +75,17 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
   `AVAssetExportPresetHEVCHighestQuality` (`perFrameHDRDisplayMetadataPolicy = .propagate` on
   iOS 17+) and falls back to dynamically tone-mapped Rec. 709 SDR (`.sdrBT709`) on 8-bit H.264
   presets (`AVAssetExportPresetHighestQuality` -> `AVAssetExportPreset1920x1080`).
+- **Automatic loud-outlier audio leveling (always on, no setting):** Streams mono 16 kHz Float32
+  PCM in fixed 16 KB chunks to measure gated 400 ms window RMS loudness across active unmuted
+  clips. Leaves clips within `<= 6.0` dB untouched (`1.0` unity gain, preserving lossless
+  passthrough); when active clips diverge by `> 6.0` dB, attenuates clips `> 3.0` dB above the
+  lower-median baseline by at most `-6.0` dB via `AVAudioMix` (with 15 ms boundary micro-ramps) so
+  sudden loud clips are tamed without letting a single quiet whisper clip muffle normal speech.
 - **Passthrough fast path:** When all clips match dimensions, `preferredTransform`, video codec,
-  color profile (`SDR` or homogeneous `HDR`), and audio presence/codec with `TransitionStyle.none`,
-  no Slo-Mo time-scaling, and no Auto-Trim cut, preserves source track transform and attempts
-  passthrough before falling back to normalized `AVVideoComposition` re-encode presets
-  (`AGENTS.md §3`).
+  color profile (`SDR` or homogeneous `HDR`), and effective audio presence/codec with
+  `TransitionStyle.none`, no Slo-Mo time-scaling, no loud-outlier attenuation, and no Auto-Trim
+  cut, preserves source track transform and attempts passthrough before falling back to normalized
+  `AVVideoComposition` re-encode presets (`AGENTS.md §3`).
 - **Mismatch warning:** `ClipOrientationAudit` compares all clips to Clip 1 (`portrait`,
   `landscape`, `square`). Mismatches trigger a non-blocking **Incompatible Orientations** banner,
   show Clip 1's reference orientation, and highlight mismatched rows (amber tint, orange thumbnail
@@ -87,9 +95,11 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
   `UICollectionView.selfSizingInvalidation = .enabledIncludingConstraints` (iOS 16+; layout
   invalidation on iOS 15), scopes `reconfigureItems` to rows whose display state changed, and sets
   `.required` vertical priorities on `ClipRowContentView` so stacked badges re-measure immediately.
-- **Rationale:** Mixed portrait/landscape merges introduce letterboxing/pillarboxing, while
-  homogeneous instant-cut clips need no re-encode. Combining live mismatch warnings with passthrough
-  keeps common merges near-instant and low-memory while surfacing accidental orientation mismatches.
+- **Rationale:** Mixed portrait/landscape, HDR/SDR, Slo-Mo, and outlier-volume clips occur
+  constantly in parent camera rolls, while homogeneous same-session clips need no re-encode.
+  Engaging re-encode color/time/audio normalization strictly when needed preserves near-instant
+  lossless passthrough for normal clip batches while preventing black-bar surprises, washed-out HDR
+  highlights, flattened Slo-Mo ramps, and jarring volume spikes.
 - **Files:** `Shared/VideoMergeEngine.swift`, `Shared/MediaCompatibility.swift`,
   `Shared/ClipItem.swift`, `Shared/ClipListRowViews.swift`, `ShareExtension/ShareExtensionView.swift`,
   `ShareExtension/ClipListCollectionView.swift`, `ios-shared` (`UICompatibility`),
@@ -227,9 +237,9 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
   awaits Firebase's serial worker queue before completing non-empty background flushes, and
   reschedules background refreshes only when background-flushable records remain.
 - Emits 6 user properties (`pref_clip_order`, `pref_transition_style`, `pref_auto_trim`,
-  `pref_trim_interval`, `pref_source_cleanup`, `photo_auth_status`) and 19 custom events covering host screens/settings/
+  `pref_trim_interval`, `pref_source_cleanup`, `photo_auth_status`) and 20 custom events covering host screens/settings/
   access/About/Other Apps, Share Sheet opens/timings/dismissals, warnings (`orientation`,
-  `heavy_trim`, `single_clip_trim`), reorder/remove/add-video/per-merge Auto-Trim actions, merge
+  `heavy_trim`, `single_clip_trim`), reorder/remove/mute/add-video/per-merge Auto-Trim actions, merge
   starts/completions/failures (preset tier `passthrough` / `highest_quality` / `1080p`, passthrough
   eligibility, fallback, latency, trimmed duration, date/location preservation booleans without
   timestamps/coordinates), source cleanup outcomes, and sanitized error categories.

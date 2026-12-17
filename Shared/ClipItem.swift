@@ -624,6 +624,25 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
 
     return clips.remove(at: index)
   }
+
+  /// Toggles the per-clip audio mute flag for `id`, returning the updated mute state or `nil`
+  /// when no matching clip exists.
+  @discardableResult
+  public mutating func toggleMute(forClipWithID id: UUID) -> Bool? {
+    guard let index = clips.firstIndex(where: { $0.id == id }) else {
+      return nil
+    }
+
+    let nextMuted: Bool
+    if clips[index].isMuted {
+      nextMuted = false
+    } else {
+      nextMuted = true
+    }
+
+    clips[index] = clips[index].withMuted(nextMuted)
+    return nextMuted
+  }
 }
 
 /// Lightweight representation of a video clip selected for merging.
@@ -640,6 +659,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
   public let creationDate: Date?
   public let location: CLLocation?
   public let filename: String?
+  public let isMuted: Bool
   public let scaledSegments: [TimeScaledSegment]?
 
   public init(
@@ -655,6 +675,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     creationDate: Date? = nil,
     location: CLLocation? = nil,
     filename: String? = nil,
+    isMuted: Bool = false,
     scaledSegments: [TimeScaledSegment]? = nil
   ) {
     self.id = id
@@ -677,6 +698,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     self.creationDate = creationDate
     self.location = location
     self.filename = filename
+    self.isMuted = isMuted
     self.scaledSegments = scaledSegments
   }
 
@@ -741,6 +763,27 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       creationDate: resolvedDate ?? creationDate,
       location: resolvedLocation ?? location,
       filename: filename,
+      isMuted: isMuted,
+      scaledSegments: scaledSegments
+    )
+  }
+
+  /// Returns a copy of this clip with `isMuted` updated while preserving its identity and metadata.
+  public func withMuted(_ muted: Bool) -> ClipItem {
+    ClipItem(
+      id: id,
+      fileURL: fileURL,
+      assetLocalIdentifier: assetLocalIdentifier,
+      hasResolvedPhotoAsset: hasResolvedPhotoAsset,
+      duration: duration,
+      mediaDuration: mediaDuration,
+      thumbnail: thumbnail,
+      naturalSize: naturalSize,
+      preferredTransform: preferredTransform,
+      creationDate: creationDate,
+      location: location,
+      filename: filename,
+      isMuted: muted,
       scaledSegments: scaledSegments
     )
   }
@@ -774,6 +817,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       creationDate: creationDate,
       location: location,
       filename: filename,
+      isMuted: isMuted,
       scaledSegments: segments
     )
   }

@@ -526,6 +526,28 @@ final class ShareExtensionViewModel: ObservableObject {
     recordActiveWarningsIfNeeded()
   }
 
+  func toggleMuteClip(withID id: UUID) {
+    guard !isInteractionDisabled, !hasFinalizedSession else {
+      return
+    }
+
+    guard let isMuted = clipState.toggleMute(forClipWithID: id) else {
+      return
+    }
+
+    errorMessage = nil
+    selectionFeedbackTrigger += 1
+
+    let mutedCount = clipState.clips.filter(\.isMuted).count
+    analytics.log(
+      .shareClipMuteToggled(
+        isMuted: isMuted,
+        mutedClipCount: mutedCount,
+        clipCount: clipState.clips.count
+      )
+    )
+  }
+
   @discardableResult
   func startMerge() -> Task<Void, Never>? {
     guard !isInteractionDisabled, !hasFinalizedSession else {

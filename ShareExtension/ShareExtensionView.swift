@@ -149,6 +149,7 @@ struct ShareExtensionView: View {
       canAddMoreClips: viewModel.canAddMoreClips,
       onReorder: viewModel.reorderClips,
       onRemove: viewModel.removeClip,
+      onToggleMute: viewModel.toggleMuteClip,
       onAddClips: viewModel.presentVideoPicker
     )
     .frame(maxWidth: .infinity, maxHeight: .infinity)

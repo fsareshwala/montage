@@ -578,7 +578,8 @@ extension MediaPipelineTests.CompatibilityLayerTests {
       fileURL: videoURL,
       duration: 1.5,
       thumbnail: nil,
-      naturalSize: CGSize(width: 192, height: 108)
+      naturalSize: CGSize(width: 192, height: 108),
+      isMuted: true
     )
     let noThumbController = ClipPreviewViewController(
       clip: noThumbClip,
@@ -586,8 +587,45 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     )
     noThumbController.loadViewIfNeeded()
     #expect(noThumbController.placeholderIconView.isHidden == false)
+    #expect(noThumbController.view.accessibilityLabel == "Video preview, duration 0:02, muted")
     noThumbController.stopAndReleasePlayer()
     #expect(noThumbController.hasActivePlayer == false)
+  }
+
+  @Test("ClipRowContentView displays and updates muted row badge and accessibility label")
+  @MainActor
+  func mutedRowBadgeConfiguration() throws {
+    let baseClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/mute_test.mov"),
+      duration: 9.0,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+    let mutedClip = baseClip.withMuted(true)
+
+    let unmutedConfig = ClipRowContentConfiguration(
+      orderIndex: 1,
+      clip: baseClip,
+      isOrientationMismatched: false,
+      showsReferenceOrientation: false,
+      trimImpact: nil
+    )
+    let mutedConfig = ClipRowContentConfiguration(
+      orderIndex: 1,
+      clip: mutedClip,
+      isOrientationMismatched: false,
+      showsReferenceOrientation: false,
+      trimImpact: nil
+    )
+    #expect(unmutedConfig != mutedConfig)
+
+    let rowView = try #require(unmutedConfig.makeContentView() as? ClipRowContentView)
+    #expect(rowView.mutedStack.isHidden == true)
+
+    rowView.configuration = mutedConfig
+    rowView.layoutIfNeeded()
+    #expect(rowView.mutedStack.isHidden == false)
+    #expect(rowView.mutedLabel.text == "Muted")
+    #expect(rowView.accessibilityLabel?.contains("muted") == true)
   }
 
   @Test("VideoCompositionBuilder configures HDR HLG and SDR BT.709 color spaces")

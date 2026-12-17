@@ -1171,6 +1171,22 @@ struct ClipListSnapshotStateTests {
       reordered.clipDisplayState(for: firstClip.id)?.configuration.trimImpact?.rowBadgeText
         == "0:04 trimmed"
     )
+
+    // Toggling mute on a single row reconfigures only that muted row.
+    _ = clipState.toggleMute(forClipWithID: lastClip.id)
+    let afterMute = ClipListSnapshotState(
+      clipState: clipState,
+      configuration: trim30,
+      errorMessage: nil,
+      isInteractionDisabled: false,
+      isAddingClips: false,
+      canAddMoreClips: true
+    )
+    let muteChanged = afterMute.reconfiguredRows(
+      comparedTo: reordered,
+      previousRowIDs: Set(reordered.rowIdentifiers)
+    )
+    #expect(muteChanged == [.clip(lastClip.id)])
   }
 }
 
