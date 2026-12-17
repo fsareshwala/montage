@@ -10,11 +10,34 @@ import Foundation
 /// re-enables collection in `Release` builds, and drains Share Extension events spooled into
 /// the shared App Group container.
 nonisolated struct FirebaseAnalyticsLogger: AnalyticsLogging {
+  struct HostScreenContext: Equatable, Sendable {
+    let screenName: String
+    let screenClass: String
+  }
+
   static let shared = FirebaseAnalyticsLogger()
 
   private static let configurationLock = NSLock()
   private static let registrationLock = NSLock()
+  private static let activeScreenLock = NSLock()
   nonisolated(unsafe) private static var didRegisterBackgroundTask = false
+  nonisolated(unsafe) private static var activeHostScreenStorage: HostScreenContext?
+
+  static var activeHostScreen: HostScreenContext? {
+    get {
+      activeScreenLock.lock()
+      defer {
+        activeScreenLock.unlock()
+      }
+
+      return activeHostScreenStorage
+    }
+    set {
+      activeScreenLock.lock()
+      activeHostScreenStorage = newValue
+      activeScreenLock.unlock()
+    }
+  }
 
   static var isConfigured: Bool {
     configurationLock.lock()
@@ -110,7 +133,11 @@ nonisolated struct FirebaseAnalyticsLogger: AnalyticsLogging {
       return Self.configureIfPossible()
     },
     drainQueue: (AppGroupAnalyticsQueue, () -> Bool) -> Int = { targetQueue, shouldContinue in
-      return Self.shared.flushQueuedEvents(from: targetQueue, while: shouldContinue)
+      return Self.shared.flushQueuedEvents(
+        from: targetQueue,
+        includeScreenViews: false,
+        while: shouldContinue
+      )
     },
     scheduleRemainingFlush: (AppGroupAnalyticsQueue) -> Void = { targetQueue in
       AnalyticsBackgroundFlushScheduler.scheduleFlushIfNeeded(for: targetQueue)
@@ -146,6 +173,10 @@ nonisolated struct FirebaseAnalyticsLogger: AnalyticsLogging {
   }
 
   func log(_ event: AnalyticsEvent) {
+    if case .screenView(let screenName, let screenClass) = event {
+      Self.activeHostScreen = HostScreenContext(screenName: screenName, screenClass: screenClass)
+    }
+
     guard !AppSettings.isRunningInPreviews, Self.isConfigured else {
       return
     }
@@ -166,6 +197,7 @@ nonisolated struct FirebaseAnalyticsLogger: AnalyticsLogging {
   @discardableResult
   func flushQueuedEvents(
     from queue: AppGroupAnalyticsQueue = .shared,
+    includeScreenViews: Bool = true,
     while shouldContinue: () -> Bool = {
       return true
     }
@@ -174,16 +206,62 @@ nonisolated struct FirebaseAnalyticsLogger: AnalyticsLogging {
       return 0
     }
 
-    return queue.drain(while: shouldContinue) { record in
+    return Self.deliverQueuedEvents(
+      from: queue,
+      includeScreenViews: includeScreenViews,
+      activeScreen: Self.activeHostScreen,
+      while: shouldContinue,
+      logEvent: { name, parameters in
+        Analytics.logEvent(name, parameters: parameters)
+      },
+      setUserProperty: { value, name in
+        Analytics.setUserProperty(value, forName: name)
+      }
+    )
+  }
+
+  /// Drains queued records into `logEvent` and `setUserProperty`, skipping `screen_view` records
+  /// during background refreshes and restoring `activeScreen` afterward if a foreground drain
+  /// replayed a Share Extension `screen_view`.
+  @discardableResult
+  static func deliverQueuedEvents(
+    from queue: AppGroupAnalyticsQueue,
+    includeScreenViews: Bool,
+    activeScreen: HostScreenContext?,
+    while shouldContinue: () -> Bool = {
+      return true
+    },
+    logEvent: (String, [String: Any]) -> Void,
+    setUserProperty: (String?, String) -> Void
+  ) -> Int {
+    var didReplayExtensionScreenView = false
+    let drainedCount = queue.drain(
+      includeScreenViews: includeScreenViews,
+      while: shouldContinue
+    ) { record in
       switch record.kind {
       case .event:
+        if record.isScreenViewEvent {
+          didReplayExtensionScreenView = true
+        }
+
         let parameters = AnalyticsEvent.makeFirebaseParameters(from: record.parameters ?? [:])
-        Analytics.logEvent(record.name, parameters: parameters)
+        logEvent(record.name, parameters)
 
       case .userProperty:
-        Analytics.setUserProperty(record.userPropertyValue, forName: record.name)
+        setUserProperty(record.userPropertyValue, record.name)
       }
     }
+
+    if includeScreenViews, didReplayExtensionScreenView, let activeScreen {
+      let hostScreenEvent = AnalyticsEvent.screenView(
+        screenName: activeScreen.screenName,
+        screenClass: activeScreen.screenClass
+      )
+      logEvent(hostScreenEvent.name, hostScreenEvent.firebaseParameters)
+    }
+
+    return drainedCount
   }
 }
 

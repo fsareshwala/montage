@@ -194,9 +194,12 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
 - `ExtensionAnalyticsLogger` in `ShareExtension` writes atomic `<epochMillis>-<UUID>.json` files to
   `AppSettings.sharedContainerURL/MontageAnalyticsQueue` (`AppGroupAnalyticsQueue`, 500-record cap)
   and schedules `BGAppRefreshTaskRequest` (`com.sareshwala.faraaz.montage.analytics-flush`). Host
-  app drains spooled files on launch, `scenePhase` `.active`, and background refresh, awaits
-  Firebase's serial worker queue before completing non-empty background flushes, and reschedules
-  background refreshes only when queued records remain.
+  app drains spooled files on launch, `scenePhase` `.active` (restoring the active host
+  `screen_view` after replaying any spooled extension `screen_view`, and re-logging `host_settings`
+  when returning from pushed sub-screens), and background refresh (deferring foreground-only
+  `screen_view` files on disk without scheduling background wakes for `screen_view`-only queues),
+  awaits Firebase's serial worker queue before completing non-empty background flushes, and
+  reschedules background refreshes only when background-flushable records remain.
 - Emits 5 user properties (`pref_transition_style`, `pref_auto_trim`, `pref_trim_interval`,
   `pref_source_cleanup`, `photo_auth_status`) and 19 custom events covering host screens/settings/
   access/About/Other Apps, Share Sheet opens/timings/dismissals, warnings (`orientation`,
