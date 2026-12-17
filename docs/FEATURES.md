@@ -202,8 +202,8 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
   `screen_view` files on disk without scheduling background wakes for `screen_view`-only queues),
   awaits Firebase's serial worker queue before completing non-empty background flushes, and
   reschedules background refreshes only when background-flushable records remain.
-- Emits 5 user properties (`pref_transition_style`, `pref_auto_trim`, `pref_trim_interval`,
-  `pref_source_cleanup`, `photo_auth_status`) and 19 custom events covering host screens/settings/
+- Emits 6 user properties (`pref_clip_order`, `pref_transition_style`, `pref_auto_trim`,
+  `pref_trim_interval`, `pref_source_cleanup`, `photo_auth_status`) and 19 custom events covering host screens/settings/
   access/About/Other Apps, Share Sheet opens/timings/dismissals, warnings (`orientation`,
   `heavy_trim`, `single_clip_trim`), reorder/remove/add-video/per-merge Auto-Trim actions, merge
   starts/completions/failures (preset tier `passthrough` / `highest_quality` / `1080p`, passthrough
@@ -224,3 +224,19 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
   `montage.xcodeproj/project.xcproj`, `MontageTests/AnalyticsTests.swift`,
   `MontageTests/HostAppPresentationTests.swift`,
   `MontageTests/ShareExtensionConfigurationTests.swift`.
+
+### 10. Default Clip Order (Host App Setting — Default: `Selection Order`)
+
+- Host-app `Picker` for initial clip ordering (`Selection Order` [Default], `Chronological`).
+- When set to `Chronological`, `ClipOrder.sorted(_:)` stably orders initially loaded clips from
+  oldest to newest by `creationDate` (breaking equal-timestamp ties by original selection position
+  and placing any untimestamped clips afterward in relative selection order), while mid-session
+  **+ Add** picks still append to the end so manual drag-reordering is never scrambled.
+- **Rationale:** Apple Photos hands `NSItemProvider` items to extensions in tap order, which is
+  often reverse-chronological when scrolling up a camera roll; keeping `Selection Order` as the
+  default preserves predictable manual tap ordering while giving users one-time opt-in automatic
+  chronological sorting.
+- **Files:** `Montage/ContentView.swift`, `Shared/AppSettings.swift`,
+  `Shared/ShareExtensionViewModel.swift`, `Shared/AnalyticsService.swift`,
+  `MontageTests/AppSettingsTests.swift`, `MontageTests/AnalyticsTests.swift`,
+  `MontageTests/ShareExtensionViewModelTests.swift`, `MontageUITests/HostAppUITests.swift`.

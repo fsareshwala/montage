@@ -894,6 +894,62 @@ struct ShareExtensionViewModelTests {
 
     #expect(deinitEngine.cleanedAllClipIDs == [clip1.id, clip2.id])
   }
+
+  @Test("Chronological defaultClipOrder sorts initial clips oldest-first while keeping later picked clips appended")
+  func chronologicalDefaultClipOrderOnInitialLoad() async {
+    let (settings, cleanup) = makeIsolatedSettings()
+    defer {
+      cleanup()
+    }
+
+    settings.defaultClipOrder = .chronological
+
+    let baseDate = Date(timeIntervalSince1970: 1_750_000_000)
+    let newerClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/s_chrono/newer.mov"),
+      duration: 5.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      creationDate: baseDate.addingTimeInterval(300)
+    )
+    let olderClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/s_chrono/older.mov"),
+      duration: 6.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      creationDate: baseDate
+    )
+    let earliestAddedClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/s_chrono/earliest_added.mov"),
+      duration: 4.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      creationDate: baseDate.addingTimeInterval(-300)
+    )
+
+    let mockEngine = MockVideoMergeEngine(
+      initialClips: [newerClip, olderClip],
+      addedClips: [earliestAddedClip]
+    )
+    let viewModel = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: mockEngine,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+
+    await viewModel.loadSharedClips()
+    #expect(viewModel.clipState.clips.map(\.id) == [olderClip.id, newerClip.id])
+
+    // Adding a clip mid-session appends to the end without scrambling the user's current list.
+    await viewModel.addClips(from: [NSItemProvider()])?.value
+    #expect(
+      viewModel.clipState.clips.map(\.id) == [
+        olderClip.id,
+        newerClip.id,
+        earliestAddedClip.id,
+      ]
+    )
+  }
 }
 
 private nonisolated struct ClosureAnalyticsLogger: AnalyticsLogging {

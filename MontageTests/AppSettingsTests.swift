@@ -20,6 +20,7 @@ struct AppSettingsTests {
 
     let settings = AppSettings(defaults: defaults)
 
+    #expect(settings.defaultClipOrder == .selectionOrder)
     #expect(settings.transitionStyle == .none)
     #expect(settings.deleteSourceClipsAfterMerge == false)
     #expect(settings.autoTrimEnabled == false)
@@ -32,6 +33,7 @@ struct AppSettingsTests {
     defer { defaults.removePersistentDomain(forName: suiteName) }
 
     let hostSettings = AppSettings(defaults: defaults)
+    hostSettings.defaultClipOrder = .chronological
     hostSettings.transitionStyle = .crossDissolve
     hostSettings.deleteSourceClipsAfterMerge = true
     hostSettings.autoTrimEnabled = true
@@ -40,6 +42,7 @@ struct AppSettingsTests {
     // Simulate the Share Extension loading preferences from the same shared suite.
     let extensionSettings = AppSettings(defaults: defaults)
 
+    #expect(extensionSettings.defaultClipOrder == .chronological)
     #expect(extensionSettings.transitionStyle == .crossDissolve)
     #expect(extensionSettings.deleteSourceClipsAfterMerge == true)
     #expect(extensionSettings.autoTrimEnabled == true)
@@ -54,6 +57,7 @@ struct AppSettingsTests {
     let settings = AppSettings(defaults: defaults)
     #expect(settings.transitionStyle == .none)
 
+    defaults.set(ClipOrder.chronological.rawValue, forKey: "defaultClipOrder")
     defaults.set(TransitionStyle.slide.rawValue, forKey: "transitionStyle")
     defaults.set(true, forKey: "deleteSourceClipsAfterMerge")
     defaults.set(true, forKey: "autoTrimEnabled")
@@ -61,6 +65,7 @@ struct AppSettingsTests {
 
     settings.reload()
 
+    #expect(settings.defaultClipOrder == .chronological)
     #expect(settings.transitionStyle == .slide)
     #expect(settings.deleteSourceClipsAfterMerge == true)
     #expect(settings.autoTrimEnabled == true)
@@ -73,16 +78,19 @@ struct AppSettingsTests {
     defer { defaults.removePersistentDomain(forName: suiteName) }
 
     let settings = AppSettings(defaults: defaults)
+    settings.defaultClipOrder = .chronological
     settings.transitionStyle = .dipToBlack
     settings.deleteSourceClipsAfterMerge = true
     settings.autoTrimInterval = .fiveSeconds
 
+    defaults.set("unknown_order", forKey: "defaultClipOrder")
     defaults.set("unknown_style", forKey: "transitionStyle")
     defaults.removeObject(forKey: "deleteSourceClipsAfterMerge")
     defaults.set(60, forKey: "autoTrimInterval")
 
     settings.reload()
 
+    #expect(settings.defaultClipOrder == .selectionOrder)
     #expect(settings.transitionStyle == .none)
     #expect(settings.deleteSourceClipsAfterMerge == false)
     #expect(settings.autoTrimInterval == .thirtySeconds)
@@ -94,6 +102,7 @@ struct AppSettingsTests {
     defer { defaults.removePersistentDomain(forName: suiteName) }
 
     let settings = AppSettings(defaults: defaults)
+    settings.defaultClipOrder = .chronological
     settings.transitionStyle = .dipToBlack
     settings.deleteSourceClipsAfterMerge = true
     settings.autoTrimEnabled = true
@@ -102,10 +111,13 @@ struct AppSettingsTests {
     let snapshot = settings.makeConfiguration()
 
     // Mutating settings afterwards must not affect the captured snapshot.
+    settings.defaultClipOrder = .selectionOrder
     settings.transitionStyle = .none
     settings.autoTrimEnabled = false
 
     #expect(MergeConfiguration.transitionDuration == 0.5)
+    #expect(snapshot.defaultClipOrder == .chronological)
+    #expect(snapshot.withAutoTrimEnabled(false).defaultClipOrder == .chronological)
     #expect(snapshot.transitionStyle == .dipToBlack)
     #expect(snapshot.deleteSourceClipsAfterMerge == true)
     #expect(snapshot.autoTrimEnabled == true)
@@ -120,6 +132,14 @@ struct AppSettingsTests {
 
   @Test("Setting option enums expose complete, clean display names and values")
   func optionEnumsMetadata() {
+    #expect(ClipOrder.allCases == [.selectionOrder, .chronological])
+    #expect(ClipOrder.selectionOrder.displayName == "Selection Order")
+    #expect(ClipOrder.chronological.displayName == "Chronological")
+    for order in ClipOrder.allCases {
+      #expect(order.id == order.rawValue)
+      expectValidUserFacingCopy(order.displayName)
+    }
+
     #expect(TransitionStyle.allCases == [.none, .crossDissolve, .dipToBlack, .slide])
     #expect(TransitionStyle.none.displayName == "None")
     for style in TransitionStyle.allCases {
@@ -142,5 +162,54 @@ struct AppSettingsTests {
       expectValidUserFacingCopy(interval.displayName)
       expectValidUserFacingCopy(interval.markLabel)
     }
+  }
+
+  @Test("ClipOrder.sorted orders timestamped clips oldest-first, breaks ties stably, and trails untimestamped clips")
+  func clipOrderSortingBehavior() {
+    let base = Date(timeIntervalSince1970: 1_750_000_000)
+    let newer = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/newer.mov"),
+      duration: 4.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      creationDate: base.addingTimeInterval(120)
+    )
+    let untimestampedA = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/no_date_a.mov"),
+      duration: 3.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      creationDate: nil
+    )
+    let olderTie1 = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/older_1.mov"),
+      duration: 5.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      creationDate: base
+    )
+    let olderTie2 = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/older_2.mov"),
+      duration: 6.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      creationDate: base
+    )
+    let untimestampedB = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/no_date_b.mov"),
+      duration: 2.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      creationDate: nil
+    )
+
+    let input = [newer, untimestampedA, olderTie1, olderTie2, untimestampedB]
+
+    #expect(ClipOrder.selectionOrder.sorted(input).map(\.id) == input.map(\.id))
+    #expect(
+      ClipOrder.chronological.sorted(input).map(\.id) == [
+        olderTie1.id,
+        olderTie2.id,
+        newer.id,
+        untimestampedA.id,
+        untimestampedB.id,
+      ]
+    )
+    #expect(ClipOrder.chronological.sorted([newer]).map(\.id) == [newer.id])
   }
 }

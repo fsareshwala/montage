@@ -137,6 +137,7 @@ enum HostAppContent {
   static let settingsSectionTitle = "Settings"
   static let settingsSectionFooter =
     "Montage automatically copies the capture date, time, and GPS location from the first clip onto the saved video."
+  static let defaultClipOrderTitle = "Default Clip Order"
   static let transitionStyleTitle = "Transition Style"
   static let sourceCleanupTitle = "Post-Merge Source Cleanup"
   static let sourceCleanupDescription =
@@ -171,6 +172,7 @@ enum HostAppContent {
       howItWorksSectionTitle,
       settingsSectionTitle,
       settingsSectionFooter,
+      defaultClipOrderTitle,
       transitionStyleTitle,
       sourceCleanupTitle,
       sourceCleanupDescription,
@@ -249,6 +251,7 @@ struct ContentView: View {
         AnimationCompatibility.shared.snappy(duration: 0.25),
         value: settings.autoTrimEnabled
       )
+      .compatibleSensoryFeedback(.selection, trigger: settings.defaultClipOrder)
       .compatibleSensoryFeedback(.selection, trigger: settings.transitionStyle)
       .compatibleSensoryFeedback(.selection, trigger: settings.autoTrimInterval)
       .onAppear {
@@ -345,6 +348,12 @@ struct ContentView: View {
 
   private var settingsSection: some View {
     Section {
+      SettingPickerRow(
+        title: HostAppContent.defaultClipOrderTitle,
+        systemImage: "arrow.up.arrow.down",
+        selection: defaultClipOrderBinding
+      )
+
       SettingPickerRow(
         title: HostAppContent.transitionStyleTitle,
         systemImage: "sparkles.rectangle.stack",
@@ -456,6 +465,15 @@ struct ContentView: View {
 
   // MARK: - Settings Bindings & Actions
 
+  private var defaultClipOrderBinding: Binding<ClipOrder> {
+    Binding(
+      get: { settings.defaultClipOrder },
+      set: { newValue in
+        Self.applyDefaultClipOrder(newValue, to: settings, analytics: analytics)
+      }
+    )
+  }
+
   private var transitionStyleBinding: Binding<TransitionStyle> {
     Binding(
       get: { settings.transitionStyle },
@@ -489,6 +507,27 @@ struct ContentView: View {
       set: { newValue in
         Self.applySourceCleanupEnabled(newValue, to: settings, analytics: analytics)
       }
+    )
+  }
+
+  static func applyDefaultClipOrder(
+    _ newValue: ClipOrder,
+    to settings: AppSettings,
+    analytics: any AnalyticsLogging
+  ) {
+    let previous = settings.defaultClipOrder
+    guard newValue != previous else {
+      return
+    }
+
+    settings.defaultClipOrder = newValue
+    analytics.setUserProperty(.preferredClipOrder(newValue))
+    analytics.log(
+      .settingChanged(
+        setting: .defaultClipOrder,
+        value: newValue.analyticsValue,
+        previousValue: previous.analyticsValue
+      )
     )
   }
 

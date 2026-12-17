@@ -88,6 +88,8 @@ struct HostAppPresentationTests {
       #expect(!step.symbolName.isEmpty)
       #expect(UIImage(systemName: step.symbolName) != nil)
     }
+
+    #expect(HostAppContent.defaultClipOrderTitle == "Default Clip Order")
   }
 
   @Test("HostAppContent external links point to valid GitHub HTTPS URLs")

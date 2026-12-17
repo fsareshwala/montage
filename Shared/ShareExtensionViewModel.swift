@@ -253,8 +253,9 @@ final class ShareExtensionViewModel: ObservableObject {
         return
       }
 
-      clipState.load(loaded)
-      initialLoadedClipCount = loaded.count
+      let orderedClips = settings.defaultClipOrder.sorted(loaded)
+      clipState.load(orderedClips)
+      initialLoadedClipCount = orderedClips.count
 
       let elapsedMilliseconds = max(
         0,
@@ -262,16 +263,16 @@ final class ShareExtensionViewModel: ObservableObject {
       )
       let currentConfig = configuration
       let orientationAudit = clipState.orientationAudit
-      let totalInputDuration = loaded.reduce(0.0) { $0 + $1.duration }
+      let totalInputDuration = orderedClips.reduce(0.0) { $0 + $1.duration }
 
       analytics.log(
         .shareSheetOpened(
           ShareSheetOpenedPayload(
-            initialClipCount: loaded.count,
+            initialClipCount: orderedClips.count,
             mode: ShareSessionMode.classify(clipState: clipState, configuration: currentConfig),
             totalInputDuration: totalInputDuration,
             referenceOrientation: orientationAudit?.referenceOrientation
-              ?? loaded.first?.orientation,
+              ?? orderedClips.first?.orientation,
             orientationMismatchCount: orientationAudit?.mismatchCount ?? 0,
             hasHeavyTrimWarning: clipState.trimAudit(for: currentConfig) != nil,
             hasSingleClipTrimWarning: clipState.singleClipTrimPlan(for: currentConfig) != nil,

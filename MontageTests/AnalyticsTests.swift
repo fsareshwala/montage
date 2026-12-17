@@ -304,6 +304,7 @@ struct AnalyticsTests {
     #expect(truncated?.count == AnalyticsParameterValue.maxStringLength)
 
     let allProperties: [AnalyticsUserProperty] = [
+      .preferredClipOrder(.chronological),
       .preferredTransitionStyle(.dipToBlack),
       .preferredAutoTrimEnabled(true),
       .preferredAutoTrimInterval(.thirtySeconds),
@@ -717,6 +718,9 @@ struct AnalyticsTests {
     let settings = AppSettings(defaults: defaults)
     let recorder = RecordingAnalyticsLogger()
 
+    ContentView.applyDefaultClipOrder(.chronological, to: settings, analytics: recorder)
+    ContentView.applyDefaultClipOrder(.chronological, to: settings, analytics: recorder)
+
     ContentView.applyTransitionStyle(.crossDissolve, to: settings, analytics: recorder)
     // Repeating the same selection should not emit a duplicate event.
     ContentView.applyTransitionStyle(.crossDissolve, to: settings, analytics: recorder)
@@ -725,6 +729,7 @@ struct AnalyticsTests {
     ContentView.applyAutoTrimInterval(.fifteenSeconds, to: settings, analytics: recorder)
     ContentView.applySourceCleanupEnabled(true, to: settings, analytics: recorder)
 
+    #expect(settings.defaultClipOrder == .chronological)
     #expect(settings.transitionStyle == .crossDissolve)
     #expect(settings.autoTrimEnabled == true)
     #expect(settings.autoTrimInterval == .fifteenSeconds)
@@ -733,6 +738,11 @@ struct AnalyticsTests {
     let events = recorder.eventsSnapshot()
     #expect(
       events == [
+        .settingChanged(
+          setting: .defaultClipOrder,
+          value: "chronological",
+          previousValue: "selection_order"
+        ),
         .settingChanged(
           setting: .transitionStyle,
           value: "cross_dissolve",
@@ -758,6 +768,7 @@ struct AnalyticsTests {
 
     #expect(
       recorder.userPropertiesSnapshot() == [
+        .preferredClipOrder(.chronological),
         .preferredTransitionStyle(.crossDissolve),
         .preferredAutoTrimEnabled(true),
         .preferredAutoTrimInterval(.fifteenSeconds),
