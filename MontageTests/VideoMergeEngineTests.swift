@@ -2126,6 +2126,104 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     #expect(duplicateResolved[0].location?.coordinate.latitude == 34.0522)
     #expect(duplicateResolved[2].assetLocalIdentifier == "ASSET-ADJUSTED")
   }
+
+  @Test("matchClipsToCandidates preserves dotted suggestedName stems for trimmed and dated filenames")
+  func matchClipsToCandidatesPreservesDottedSuggestedNameStems() {
+    let rawDate = Date(timeIntervalSince1970: 1_715_000_000)
+    let adjustedDateA = Date(timeIntervalSince1970: 1_710_000_000)
+    let adjustedDateB = Date(timeIntervalSince1970: 1_711_000_000)
+    let venueLocation = CLLocation(latitude: 37.7749, longitude: -122.4194)
+
+    #expect(
+      VideoMergeEngine.normalizedMediaStem(for: "trim.A1B2C3D4-E5F6-7890")
+        == "trim.a1b2c3d4-e5f6-7890"
+    )
+    #expect(
+      VideoMergeEngine.normalizedMediaStem(for: "trim.A1B2C3D4-E5F6-7890.MOV")
+        == "trim.a1b2c3d4-e5f6-7890"
+    )
+    #expect(
+      VideoMergeEngine.normalizedMediaStem(for: "2026.12.08_party")
+        == "2026.12.08_party"
+    )
+    #expect(
+      VideoMergeEngine.normalizedMediaStem(for: "2026.12.08_party.mp4")
+        == "2026.12.08_party"
+    )
+
+    // Extensionless NSItemProvider.suggestedName values containing dots (Apple Photos trimmed
+    // exports and date-dotted filenames) must match their .MOV/.mp4 PHAssetResource counterparts
+    // and disambiguate sibling trim.<UUID> clips of identical duration and dimensions.
+    let trimmedClipB = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/00_trim.MOV"),
+      duration: 9.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      creationDate: rawDate,
+      filename: "trim.BBBB2222-CCCC-3333"
+    )
+    let trimmedClipA = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/01_trim.MOV"),
+      duration: 9.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      creationDate: rawDate,
+      filename: "trim.AAAA1111-BBBB-2222"
+    )
+    let dottedDateClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/02_party.mp4"),
+      duration: 7.4,
+      naturalSize: CGSize(width: 1920, height: 1080),
+      creationDate: nil,
+      filename: "2026.12.08_party"
+    )
+
+    let candidateTrimA = VideoMergeEngine.PhotoAssetCandidate(
+      localIdentifier: "ASSET-TRIM-A",
+      duration: 9.0,
+      pixelWidth: 1080,
+      pixelHeight: 1920,
+      creationDate: adjustedDateA,
+      location: venueLocation
+    ) {
+      ["trim.AAAA1111-BBBB-2222.MOV"]
+    }
+    let candidateTrimB = VideoMergeEngine.PhotoAssetCandidate(
+      localIdentifier: "ASSET-TRIM-B",
+      duration: 9.0,
+      pixelWidth: 1080,
+      pixelHeight: 1920,
+      creationDate: adjustedDateB,
+      location: nil
+    ) {
+      ["trim.BBBB2222-CCCC-3333.MOV"]
+    }
+    let candidateDottedDate = VideoMergeEngine.PhotoAssetCandidate(
+      localIdentifier: "ASSET-DOTTED-DATE",
+      duration: 7.45,
+      pixelWidth: 1920,
+      pixelHeight: 1080,
+      creationDate: adjustedDateA,
+      location: venueLocation
+    ) {
+      ["2026.12.08_party.mp4"]
+    }
+
+    let resolved = VideoMergeEngine.matchClipsToCandidates(
+      clips: [trimmedClipB, trimmedClipA, dottedDateClip],
+      directCandidatesByID: [:],
+      timestampedCandidates: [],
+      fallbackCandidatesLoader: { _ in
+        return [candidateTrimA, candidateTrimB, candidateDottedDate]
+      }
+    )
+
+    #expect(resolved[0].assetLocalIdentifier == "ASSET-TRIM-B")
+    #expect(resolved[0].creationDate == adjustedDateB)
+    #expect(resolved[1].assetLocalIdentifier == "ASSET-TRIM-A")
+    #expect(resolved[1].creationDate == adjustedDateA)
+    #expect(resolved[1].location?.coordinate.latitude == 37.7749)
+    #expect(resolved[2].assetLocalIdentifier == "ASSET-DOTTED-DATE")
+    #expect(resolved[2].creationDate == adjustedDateA)
+  }
 }
 
 // MARK: - Deterministic Mock Photo Library Controller
