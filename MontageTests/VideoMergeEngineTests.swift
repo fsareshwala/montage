@@ -1,6 +1,9 @@
 import AVFoundation
+import CoreAudioTypes
 import CoreGraphics
 import CoreLocation
+import CoreMedia
+import CoreVideo
 import Foundation
 import Photos
 import Testing
@@ -2360,6 +2363,253 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     #expect(forwardOrderResolved[0].assetLocalIdentifier == "ASSET-5001")
     #expect(forwardOrderResolved[1].assetLocalIdentifier == nil)
     #expect(forwardOrderResolved[2].assetLocalIdentifier == nil)
+  }
+
+  @Test(
+    "Sequential re-encode merge covers full composition duration across high-LCM video and audio timescales"
+  )
+  func mergeSequentialHighLCMTimescalesCoversCompositionDuration() async throws {
+    let dir = try makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    // Prime/coprime video and audio timescales (2997, 1_000_000, 44_100, and 48_000) push the
+    // composition's least common multiple past kCMTimeMaxTimescale (1e9), exercising segment-end
+    // cursor tracking and full composition.duration instruction coverage.
+    let clip1URL = try await Self.makeCustomTimescaleFixture(
+      in: dir,
+      filename: "ntsc_44k.mov",
+      frameCount: 12,
+      frameStep: 100,
+      videoTimescale: 2_997,
+      transform: CGAffineTransform(rotationAngle: .pi / 2),
+      audioSampleRate: 44_100,
+      audioSampleCount: 17_657
+    )
+    let clip2URL = try await Self.makeCustomTimescaleFixture(
+      in: dir,
+      filename: "usec_48k.mov",
+      frameCount: 12,
+      frameStep: 33_333,
+      videoTimescale: 1_000_000,
+      transform: .identity,
+      audioSampleRate: 48_000,
+      audioSampleCount: 19_199
+    )
+    let clip3URL = try await Self.makeCustomTimescaleFixture(
+      in: dir,
+      filename: "ntsc_tail_48k.mov",
+      frameCount: 12,
+      frameStep: 100,
+      videoTimescale: 2_997,
+      transform: .identity,
+      audioSampleRate: 48_000,
+      audioSampleCount: 19_219
+    )
+
+    let clip1 = makeClipItem(
+      from: clip1URL,
+      duration: 1_200.0 / 2_997.0,
+      size: CGSize(width: 160, height: 90),
+      transform: CGAffineTransform(rotationAngle: .pi / 2)
+    )
+    let clip2 = makeClipItem(
+      from: clip2URL,
+      duration: 399_996.0 / 1_000_000.0,
+      size: CGSize(width: 160, height: 90),
+      transform: .identity
+    )
+    let clip3 = makeClipItem(
+      from: clip3URL,
+      duration: 1_200.0 / 2_997.0,
+      size: CGSize(width: 160, height: 90),
+      transform: .identity
+    )
+
+    let outputURL = dir.appendingPathComponent("high_lcm_merged.mov")
+    let engine = VideoMergeEngine()
+    let outputDuration = try await engine.mergeToFile(
+      clips: [clip1, clip2, clip3],
+      configuration: MergeConfiguration(transitionStyle: .none),
+      outputURL: outputURL
+    )
+
+    let expectedTotal = clip1.duration + clip2.duration + clip3.duration
+    #expect(FileManager.default.fileExists(atPath: outputURL.path))
+    #expect(abs(outputDuration - expectedTotal) < 0.15)
+  }
+
+  @concurrent
+  private static func makeCustomTimescaleFixture(
+    in directory: URL,
+    filename: String,
+    frameCount: Int,
+    frameStep: CMTimeValue,
+    videoTimescale: CMTimeScale,
+    transform: CGAffineTransform,
+    audioSampleRate: Int,
+    audioSampleCount: Int
+  ) async throws -> URL {
+    let outputURL = directory.appendingPathComponent(filename)
+    try? FileManager.default.removeItem(at: outputURL)
+
+    let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
+    let videoInput = AVAssetWriterInput(
+      mediaType: .video,
+      outputSettings: [
+        AVVideoCodecKey: AVVideoCodecType.h264,
+        AVVideoWidthKey: 160,
+        AVVideoHeightKey: 90,
+      ]
+    )
+    videoInput.mediaTimeScale = videoTimescale
+    videoInput.transform = transform
+
+    let audioInput = AVAssetWriterInput(
+      mediaType: .audio,
+      outputSettings: [
+        AVFormatIDKey: kAudioFormatMPEG4AAC,
+        AVSampleRateKey: audioSampleRate,
+        AVNumberOfChannelsKey: 1,
+        AVEncoderBitRateKey: 64_000,
+      ]
+    )
+    let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+      assetWriterInput: videoInput,
+      sourcePixelBufferAttributes: nil
+    )
+    writer.add(videoInput)
+    writer.add(audioInput)
+
+    guard writer.startWriting() else {
+      throw VideoMergeError.exportFailed(
+        writer.error?.localizedDescription ?? "startWriting failed"
+      )
+    }
+
+    writer.startSession(atSourceTime: .zero)
+
+    var pixelBufferOut: CVPixelBuffer?
+    let cvStatus = CVPixelBufferCreate(
+      kCFAllocatorDefault,
+      160,
+      90,
+      kCVPixelFormatType_32BGRA,
+      nil,
+      &pixelBufferOut
+    )
+    let pixelBuffer = try #require(pixelBufferOut)
+    #expect(cvStatus == kCVReturnSuccess)
+
+    var asbd = AudioStreamBasicDescription(
+      mSampleRate: Float64(audioSampleRate),
+      mFormatID: kAudioFormatLinearPCM,
+      mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+      mBytesPerPacket: 2,
+      mFramesPerPacket: 1,
+      mBytesPerFrame: 2,
+      mChannelsPerFrame: 1,
+      mBitsPerChannel: 16,
+      mReserved: 0
+    )
+    var formatDescOut: CMAudioFormatDescription?
+    let fmtStatus = CMAudioFormatDescriptionCreate(
+      allocator: kCFAllocatorDefault,
+      asbd: &asbd,
+      layoutSize: 0,
+      layout: nil,
+      magicCookieSize: 0,
+      magicCookie: nil,
+      extensions: nil,
+      formatDescriptionOut: &formatDescOut
+    )
+    let formatDesc = try #require(formatDescOut)
+    #expect(fmtStatus == noErr)
+
+    let byteCount = audioSampleCount * 2
+    var blockOut: CMBlockBuffer?
+    _ = CMBlockBufferCreateWithMemoryBlock(
+      allocator: kCFAllocatorDefault,
+      memoryBlock: nil,
+      blockLength: byteCount,
+      blockAllocator: kCFAllocatorDefault,
+      customBlockSource: nil,
+      offsetToData: 0,
+      dataLength: byteCount,
+      flags: 0,
+      blockBufferOut: &blockOut
+    )
+    let blockBuffer = try #require(blockOut)
+    _ = CMBlockBufferFillDataBytes(
+      with: 0,
+      blockBuffer: blockBuffer,
+      offsetIntoDestination: 0,
+      dataLength: byteCount
+    )
+
+    var sampleOut: CMSampleBuffer?
+    _ = CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+      allocator: kCFAllocatorDefault,
+      dataBuffer: blockBuffer,
+      formatDescription: formatDesc,
+      sampleCount: audioSampleCount,
+      presentationTimeStamp: .zero,
+      packetDescriptions: nil,
+      sampleBufferOut: &sampleOut
+    )
+    let sampleBuffer = try #require(sampleOut)
+
+    let videoBox = UncheckedSendableBox(videoInput)
+    let adaptorBox = UncheckedSendableBox(adaptor)
+    let pixelBox = UncheckedSendableBox(pixelBuffer)
+    let audioBox = UncheckedSendableBox(audioInput)
+    let sampleBox = UncheckedSendableBox(sampleBuffer)
+
+    await withTaskGroup(of: Void.self) { group in
+      group.addTask {
+        let queue = DispatchQueue(label: "CustomTimescaleFixture.video")
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+          var index = 0
+          var finished = false
+          videoBox.value.requestMediaDataWhenReady(on: queue) {
+            while videoBox.value.isReadyForMoreMediaData && index < frameCount {
+              let pts = CMTime(value: CMTimeValue(index) * frameStep, timescale: videoTimescale)
+              _ = adaptorBox.value.append(pixelBox.value, withPresentationTime: pts)
+              index += 1
+            }
+
+            if index >= frameCount, !finished {
+              finished = true
+              videoBox.value.markAsFinished()
+              continuation.resume()
+            }
+          }
+        }
+      }
+
+      group.addTask {
+        let queue = DispatchQueue(label: "CustomTimescaleFixture.audio")
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+          var appended = false
+          var finished = false
+          audioBox.value.requestMediaDataWhenReady(on: queue) {
+            if !appended, audioBox.value.isReadyForMoreMediaData {
+              appended = true
+              _ = audioBox.value.append(sampleBox.value)
+            }
+
+            if appended, !finished {
+              finished = true
+              audioBox.value.markAsFinished()
+              continuation.resume()
+            }
+          }
+        }
+      }
+    }
+
+    await writer.finishWriting()
+    #expect(writer.status == .completed)
+    return outputURL
   }
 }
 
