@@ -2903,6 +2903,110 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     #expect(abs(loaded[0].duration - 2.2) < 0.25)
     #expect(abs(loaded[1].duration - 3.0) < 0.25)
   }
+
+  @Test("Slo-Mo TimeScaledSegment ramps stretch playback duration cleanly, and mixed HDR HLG + SDR merges export without passthrough")
+  func sloMoTimeScalingAndHdrSdrMix() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let rawHighFPSURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "slomo_raw.mov",
+      duration: 2.0,
+      fps: 60,
+      color: .red,
+      includeAudio: true
+    )
+    let companionURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "normal_companion.mov",
+      duration: 1.5,
+      fps: 30,
+      color: .blue,
+      includeAudio: true
+    )
+
+    let sloMoSegments = [
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: .zero,
+          duration: CMTime(seconds: 0.5, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 0.5, preferredTimescale: 600)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(seconds: 0.5, preferredTimescale: 600),
+          duration: CMTime(seconds: 1.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 4.0, preferredTimescale: 600)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(seconds: 1.5, preferredTimescale: 600),
+          duration: CMTime(seconds: 0.5, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 0.5, preferredTimescale: 600)
+      ),
+    ]
+
+    let sloMoClip = makeClipItem(from: rawHighFPSURL, duration: 2.0)
+      .updatingScaledSegments(sloMoSegments)
+    #expect(abs(sloMoClip.duration - 5.0) < 0.01)
+
+    let companionClip = makeClipItem(from: companionURL, duration: 1.5)
+    let engine = VideoMergeEngine()
+
+    let sloMoPassthrough = try await engine.canUsePassthroughExport(
+      clips: [sloMoClip, companionClip],
+      configuration: MergeConfiguration()
+    )
+    #expect(sloMoPassthrough == false)
+
+    let sloMoOutputURL = dir.appendingPathComponent("slomo_merged.mov")
+    let mergedSloMoDuration = try await engine.mergeToFile(
+      clips: [sloMoClip, companionClip],
+      configuration: MergeConfiguration(),
+      outputURL: sloMoOutputURL
+    )
+    #expect(abs(mergedSloMoDuration - 6.5) < 0.25)
+
+    let hdrURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "hdr_clip.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 1.0,
+      color: .green,
+      isHDRHLG: true
+    )
+    let sdrURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "sdr_clip.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 1.0,
+      color: .blue,
+      isHDRHLG: false
+    )
+    let hdrClip = makeClipItem(from: hdrURL, duration: 1.0)
+    let sdrClip = makeClipItem(from: sdrURL, duration: 1.0)
+
+    let mixedColorPassthrough = try await engine.canUsePassthroughExport(
+      clips: [hdrClip, sdrClip],
+      configuration: MergeConfiguration()
+    )
+    #expect(mixedColorPassthrough == false)
+
+    let mixedHDRSDRURL = dir.appendingPathComponent("mixed_hdr_sdr.mov")
+    let mixedDuration = try await engine.mergeToFile(
+      clips: [hdrClip, sdrClip],
+      configuration: MergeConfiguration(transitionStyle: .crossDissolve),
+      outputURL: mixedHDRSDRURL
+    )
+    #expect(abs(mixedDuration - 1.5) < 0.2)
+    #expect(FileManager.default.fileExists(atPath: mixedHDRSDRURL.path) == true)
+  }
 }
 
 // MARK: - Deterministic Mock Photo Library Controller

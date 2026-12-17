@@ -640,6 +640,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
   public let creationDate: Date?
   public let location: CLLocation?
   public let filename: String?
+  public let scaledSegments: [TimeScaledSegment]?
 
   public init(
     id: UUID = UUID(),
@@ -653,7 +654,8 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     preferredTransform: CGAffineTransform = .identity,
     creationDate: Date? = nil,
     location: CLLocation? = nil,
-    filename: String? = nil
+    filename: String? = nil,
+    scaledSegments: [TimeScaledSegment]? = nil
   ) {
     self.id = id
     self.fileURL = fileURL
@@ -675,6 +677,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     self.creationDate = creationDate
     self.location = location
     self.filename = filename
+    self.scaledSegments = scaledSegments
   }
 
   /// Display dimensions after applying a video track's `preferredTransform`.
@@ -737,7 +740,41 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       preferredTransform: preferredTransform,
       creationDate: resolvedDate ?? creationDate,
       location: resolvedLocation ?? location,
-      filename: filename
+      filename: filename,
+      scaledSegments: scaledSegments
+    )
+  }
+
+  /// Returns a copy of this clip configured with PhotoKit Slo-Mo time-scaled segments and updated
+  /// playback duration.
+  public func updatingScaledSegments(_ segments: [TimeScaledSegment]) -> ClipItem {
+    guard !segments.isEmpty else {
+      return self
+    }
+
+    var totalTarget = CMTime.zero
+    for segment in segments {
+      totalTarget = CMTimeAdd(totalTarget, segment.targetDuration)
+    }
+
+    guard totalTarget.isValid, totalTarget.isNumeric, totalTarget.seconds > 0 else {
+      return self
+    }
+
+    return ClipItem(
+      id: id,
+      fileURL: fileURL,
+      assetLocalIdentifier: assetLocalIdentifier,
+      hasResolvedPhotoAsset: hasResolvedPhotoAsset,
+      duration: totalTarget.seconds,
+      mediaDuration: totalTarget,
+      thumbnail: thumbnail,
+      naturalSize: naturalSize,
+      preferredTransform: preferredTransform,
+      creationDate: creationDate,
+      location: location,
+      filename: filename,
+      scaledSegments: segments
     )
   }
 }

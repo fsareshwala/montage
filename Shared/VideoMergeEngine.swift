@@ -313,7 +313,7 @@ public actor VideoMergeEngine {
     try Task.checkCancellation()
 
     // Match back to PHAssets when Photo Library access is granted so we can preserve
-    // exact dates/locations and offer post-merge cleanup.
+    // exact dates/locations, Slo-Mo speed ramps, and post-merge cleanup eligibility.
     if photoLibrary.authorizationStatus().allowsPhotoAccess {
       loadedClips = photoLibrary.resolvePhotoAssets(
         for: loadedClips,
@@ -321,6 +321,7 @@ public actor VideoMergeEngine {
           self.resolvePhotoAssets(for: clips)
         }
       )
+      loadedClips = await enrichSloMoSegmentsIfNeeded(for: loadedClips)
     }
 
     try Task.checkCancellation()
@@ -473,7 +474,7 @@ public actor VideoMergeEngine {
       }
     }
 
-    let resolvedClips: [ClipItem]
+    var resolvedClips: [ClipItem]
     if !wasAuthorizedBeforePrompt || needsPhotoAssetResolution {
       resolvedClips = photoLibrary.resolvePhotoAssets(
         for: clips,
@@ -484,6 +485,8 @@ public actor VideoMergeEngine {
     } else {
       resolvedClips = clips
     }
+
+    resolvedClips = await enrichSloMoSegmentsIfNeeded(for: resolvedClips)
 
     // 1. Prepare temporary export destination inside the shared App Group container.
     let exportDir = Self.exportStagingRootURL
@@ -592,6 +595,7 @@ public actor VideoMergeEngine {
     let exportOutcome = try await exportComposition(
       prepared.composition,
       videoComposition: prepared.videoComposition,
+      sdrFallbackVideoComposition: prepared.sdrFallbackVideoComposition,
       audioMix: prepared.audioMix,
       timeRange: prepared.exportTimeRange,
       canUsePassthrough: prepared.canUsePassthrough,
@@ -700,20 +704,44 @@ public actor VideoMergeEngine {
     let videoTrack: AVAssetTrack
     let audioTrack: AVAssetTrack?
     let videoTimeRange: CMTimeRange
+    let scaledSegments: [TimeScaledSegment]?
     let naturalSize: CGSize
     let preferredTransform: CGAffineTransform
     let nominalFrameRate: Float
     let videoCodecType: FourCharCode?
     let audioCodecType: FourCharCode?
+    let colorProfile: VideoColorProfile
+
+    var hasTimeScaling: Bool {
+      guard let scaledSegments, !scaledSegments.isEmpty else {
+        return false
+      }
+
+      return scaledSegments.contains { segment in
+        return segment.isTimeScaled
+      }
+    }
 
     var duration: CMTime {
-      videoTimeRange.duration
+      if hasTimeScaling, let scaledSegments {
+        var total = CMTime.zero
+        for segment in scaledSegments {
+          total = CMTimeAdd(total, segment.targetDuration)
+        }
+
+        if total.isValid, total.isNumeric, CMTimeCompare(total, .zero) > 0 {
+          return total
+        }
+      }
+
+      return videoTimeRange.duration
     }
   }
 
   private struct PreparedComposition {
     let composition: AVMutableComposition
     let videoComposition: AVVideoComposition
+    let sdrFallbackVideoComposition: AVVideoComposition?
     let audioMix: AVMutableAudioMix?
     let exportTimeRange: CMTimeRange?
     let outputDuration: TimeInterval
@@ -904,10 +932,30 @@ public actor VideoMergeEngine {
         && !audioSchedules.isEmpty)
       || trimResult.appliedAudioFade
 
+    let hasHDRClips = trackInfos.contains { info in
+      return info.colorProfile.isHDR
+    }
+
+    let primaryColorSpace: VideoColorSpaceConfiguration
+    let sdrFallbackVideoComposition: AVVideoComposition?
+    if hasHDRClips {
+      primaryColorSpace = .hdrHLG
+      sdrFallbackVideoComposition = compositionBuilder.makeVideoComposition(
+        renderSize: renderSize,
+        frameDuration: frameDuration,
+        instructions: videoInstructions,
+        colorSpace: .sdrBT709
+      )
+    } else {
+      primaryColorSpace = .automatic
+      sdrFallbackVideoComposition = nil
+    }
+
     let videoComposition = compositionBuilder.makeVideoComposition(
       renderSize: renderSize,
       frameDuration: frameDuration,
-      instructions: videoInstructions
+      instructions: videoInstructions,
+      colorSpace: primaryColorSpace
     )
 
     let audioMix: AVMutableAudioMix?
@@ -932,6 +980,7 @@ public actor VideoMergeEngine {
     return PreparedComposition(
       composition: composition,
       videoComposition: videoComposition,
+      sdrFallbackVideoComposition: sdrFallbackVideoComposition,
       audioMix: audioMix,
       exportTimeRange: trimResult.exportTimeRange,
       outputDuration: trimResult.outputDuration,
@@ -995,11 +1044,13 @@ public actor VideoMergeEngine {
           videoTrack: videoTrack,
           audioTrack: audioTrack,
           videoTimeRange: videoTimeRange,
+          scaledSegments: clip.scaledSegments,
           naturalSize: naturalSize,
           preferredTransform: preferredTransform,
           nominalFrameRate: frameRate,
           videoCodecType: singleMediaSubType(from: videoFormats),
-          audioCodecType: audioCodecType
+          audioCodecType: audioCodecType,
+          colorProfile: VideoColorProfile.detect(from: videoFormats)
         )
       )
     }
@@ -1027,6 +1078,7 @@ public actor VideoMergeEngine {
       !needsAudioMix,
       trackInfos.count >= 2,
       let first = trackInfos.first,
+      !first.hasTimeScaling,
       let firstVideoCodec = first.videoCodecType
     else {
       return false
@@ -1045,6 +1097,14 @@ public actor VideoMergeEngine {
     }
 
     for info in trackInfos.dropFirst() {
+      if info.hasTimeScaling {
+        return false
+      }
+
+      if info.colorProfile != first.colorProfile {
+        return false
+      }
+
       let widthMatches = abs(info.naturalSize.width - first.naturalSize.width) <= 1.0
       let heightMatches = abs(info.naturalSize.height - first.naturalSize.height) <= 1.0
       guard widthMatches, heightMatches else {
@@ -1163,6 +1223,114 @@ public actor VideoMergeEngine {
     )
   }
 
+  private func insertTrackMedia(
+    for info: LoadedTrackInfo,
+    maxTargetDuration: CMTime?,
+    intoVideoTrack destinationVideoTrack: AVMutableCompositionTrack,
+    intoAudioTrack destinationAudioTrack: AVMutableCompositionTrack?,
+    at insertionStart: CMTime
+  ) async throws -> CMTime {
+    if !info.hasTimeScaling {
+      let sourceRange: CMTimeRange
+      if let maxTargetDuration {
+        sourceRange = CMTimeRange(start: info.videoTimeRange.start, duration: maxTargetDuration)
+      } else {
+        sourceRange = info.videoTimeRange
+      }
+
+      try destinationVideoTrack.insertTimeRange(
+        sourceRange,
+        of: info.videoTrack,
+        at: insertionStart
+      )
+      let videoEnd = CMTimeAdd(insertionStart, sourceRange.duration)
+      try await insertClampedAudio(
+        from: info.audioTrack,
+        matchingVideoRange: sourceRange,
+        into: destinationAudioTrack,
+        at: insertionStart
+      )
+      return videoEnd
+    }
+
+    guard let segments = info.scaledSegments, !segments.isEmpty else {
+      throw VideoMergeError.unreadableVideo
+    }
+
+    var segmentCursor = insertionStart
+    var remainingTarget = maxTargetDuration
+
+    for segment in segments {
+      if let currentRemaining = remainingTarget, CMTimeCompare(currentRemaining, .zero) <= 0 {
+        break
+      }
+
+      var effectiveSource = segment.sourceRange
+      var effectiveTargetDuration = segment.targetDuration
+
+      if let currentRemaining = remainingTarget,
+        CMTimeCompare(effectiveTargetDuration, currentRemaining) > 0
+      {
+        let ratio = currentRemaining.seconds / max(0.0001, effectiveTargetDuration.seconds)
+        let clampedSourceSeconds = max(0.001, effectiveSource.duration.seconds * ratio)
+        let clampedSourceDuration = CMTime(
+          seconds: clampedSourceSeconds,
+          preferredTimescale: Self.compositionTimescale
+        )
+        effectiveSource = CMTimeRange(start: effectiveSource.start, duration: clampedSourceDuration)
+        effectiveTargetDuration = currentRemaining
+      }
+
+      try destinationVideoTrack.insertTimeRange(
+        effectiveSource,
+        of: info.videoTrack,
+        at: segmentCursor
+      )
+      if abs(effectiveSource.duration.seconds - effectiveTargetDuration.seconds) > 0.001 {
+        destinationVideoTrack.scaleTimeRange(
+          CMTimeRange(start: segmentCursor, duration: effectiveSource.duration),
+          toDuration: effectiveTargetDuration
+        )
+      }
+
+      if let sourceAudio = info.audioTrack, let destinationAudioTrack {
+        if let placement = try await clampedAudioPlacement(
+          for: sourceAudio,
+          matchingVideoRange: effectiveSource,
+          at: segmentCursor
+        ) {
+          try? destinationAudioTrack.insertTimeRange(
+            placement.sourceRange,
+            of: sourceAudio,
+            at: placement.destinationStart
+          )
+          let sourceFraction =
+            placement.sourceRange.duration.seconds / max(0.0001, effectiveSource.duration.seconds)
+          let scaledAudioDuration = CMTime(
+            seconds: max(0.001, effectiveTargetDuration.seconds * sourceFraction),
+            preferredTimescale: Self.compositionTimescale
+          )
+          if abs(placement.sourceRange.duration.seconds - scaledAudioDuration.seconds) > 0.001 {
+            destinationAudioTrack.scaleTimeRange(
+              CMTimeRange(
+                start: placement.destinationStart,
+                duration: placement.sourceRange.duration
+              ),
+              toDuration: scaledAudioDuration
+            )
+          }
+        }
+      }
+
+      segmentCursor = CMTimeAdd(segmentCursor, effectiveTargetDuration)
+      if let currentRemaining = remainingTarget {
+        remainingTarget = CMTimeSubtract(currentRemaining, effectiveTargetDuration)
+      }
+    }
+
+    return segmentCursor
+  }
+
   private func buildSequentialTracks(
     in composition: AVMutableComposition,
     trackInfos: [LoadedTrackInfo],
@@ -1190,15 +1358,14 @@ public actor VideoMergeEngine {
     var cursor = CMTime.zero
 
     for info in trackInfos {
-      let sourceRange = info.videoTimeRange
-      try compVideoTrack.insertTimeRange(sourceRange, of: info.videoTrack, at: cursor)
-      let nextCursor = compVideoTrack.timeRange.end
-      try await insertClampedAudio(
-        from: info.audioTrack,
-        matchingVideoRange: sourceRange,
-        into: compAudioTrack,
+      let insertedEnd = try await insertTrackMedia(
+        for: info,
+        maxTargetDuration: nil,
+        intoVideoTrack: compVideoTrack,
+        intoAudioTrack: compAudioTrack,
         at: cursor
       )
+      let nextCursor = CMTimeMaximum(insertedEnd, compVideoTrack.timeRange.end)
       segmentRanges.append(CMTimeRange(start: cursor, end: nextCursor))
       cursor = nextCursor
     }
@@ -1304,9 +1471,6 @@ public actor VideoMergeEngine {
       clipEnds.append(end)
 
       let lane = index % 2
-      let sourceRange = CMTimeRange(start: info.videoTimeRange.start, duration: clipDuration)
-      try videoTracks[lane].insertTimeRange(sourceRange, of: info.videoTrack, at: start)
-
       let destinationAudioTrack: AVMutableCompositionTrack?
       if audioTracks.count == 2 {
         destinationAudioTrack = audioTracks[lane]
@@ -1314,10 +1478,11 @@ public actor VideoMergeEngine {
         destinationAudioTrack = nil
       }
 
-      try await insertClampedAudio(
-        from: info.audioTrack,
-        matchingVideoRange: sourceRange,
-        into: destinationAudioTrack,
+      _ = try await insertTrackMedia(
+        for: info,
+        maxTargetDuration: clipDuration,
+        intoVideoTrack: videoTracks[lane],
+        intoAudioTrack: destinationAudioTrack,
         at: start
       )
     }
@@ -1555,6 +1720,7 @@ public actor VideoMergeEngine {
   private func exportComposition(
     _ composition: AVComposition,
     videoComposition: AVVideoComposition,
+    sdrFallbackVideoComposition: AVVideoComposition?,
     audioMix: AVAudioMix?,
     timeRange: CMTimeRange?,
     canUsePassthrough: Bool,
@@ -1573,22 +1739,49 @@ public actor VideoMergeEngine {
       )
     }
 
-    attempts.append(
-      ExportAttempt(
-        preset: AVAssetExportPresetHighestQuality,
-        presetKind: .highestQuality,
-        videoComposition: videoComposition,
-        audioMix: audioMix
+    if let sdrFallbackVideoComposition {
+      attempts.append(
+        ExportAttempt(
+          preset: AVAssetExportPresetHEVCHighestQuality,
+          presetKind: .highestQuality,
+          videoComposition: videoComposition,
+          audioMix: audioMix
+        )
       )
-    )
-    attempts.append(
-      ExportAttempt(
-        preset: AVAssetExportPreset1920x1080,
-        presetKind: .hd1080p,
-        videoComposition: videoComposition,
-        audioMix: audioMix
+      attempts.append(
+        ExportAttempt(
+          preset: AVAssetExportPresetHighestQuality,
+          presetKind: .highestQuality,
+          videoComposition: sdrFallbackVideoComposition,
+          audioMix: audioMix
+        )
       )
-    )
+      attempts.append(
+        ExportAttempt(
+          preset: AVAssetExportPreset1920x1080,
+          presetKind: .hd1080p,
+          videoComposition: sdrFallbackVideoComposition,
+          audioMix: audioMix
+        )
+      )
+    } else {
+      attempts.append(
+        ExportAttempt(
+          preset: AVAssetExportPresetHighestQuality,
+          presetKind: .highestQuality,
+          videoComposition: videoComposition,
+          audioMix: audioMix
+        )
+      )
+      attempts.append(
+        ExportAttempt(
+          preset: AVAssetExportPreset1920x1080,
+          presetKind: .hd1080p,
+          videoComposition: videoComposition,
+          audioMix: audioMix
+        )
+      )
+    }
 
     var lastError: Error?
 
@@ -1738,6 +1931,33 @@ public actor VideoMergeEngine {
         self.fetchDurationScopedFallbackCandidates(for: remainingUnresolved)
       }
     )
+  }
+
+  private func enrichSloMoSegmentsIfNeeded(for clips: [ClipItem]) async -> [ClipItem] {
+    var enriched: [ClipItem] = []
+    enriched.reserveCapacity(clips.count)
+
+    for clip in clips {
+      guard clip.scaledSegments == nil, let localID = clip.assetLocalIdentifier else {
+        enriched.append(clip)
+        continue
+      }
+
+      guard let segments = await photoLibrary.loadSloMoSegments(forAssetLocalIdentifier: localID)
+      else {
+        enriched.append(clip)
+        continue
+      }
+
+      let totalSourceSeconds = segments.reduce(0.0) { $0 + $1.sourceRange.duration.seconds }
+      if abs(clip.duration - totalSourceSeconds) <= 0.4 {
+        enriched.append(clip.updatingScaledSegments(segments))
+      } else {
+        enriched.append(clip)
+      }
+    }
+
+    return enriched
   }
 
   private nonisolated func makePhotoAssetCandidate(from asset: PHAsset) -> PhotoAssetCandidate {
@@ -2671,6 +2891,9 @@ nonisolated protocol PhotoLibraryControlling: Sendable {
   func deleteSourceAssets(
     localIdentifiers: [String]
   ) async throws -> SourceCleanupExecutionResult
+  func loadSloMoSegments(
+    forAssetLocalIdentifier localIdentifier: String
+  ) async -> [TimeScaledSegment]?
 }
 
 extension PhotoLibraryControlling {
@@ -2678,6 +2901,12 @@ extension PhotoLibraryControlling {
     localIdentifiers: [String]
   ) async throws -> SourceCleanupExecutionResult {
     return .skippedNoDeletableAssets
+  }
+
+  func loadSloMoSegments(
+    forAssetLocalIdentifier localIdentifier: String
+  ) async -> [TimeScaledSegment]? {
+    return nil
   }
 }
 
@@ -2773,5 +3002,53 @@ nonisolated final class SystemPhotoLibraryController: PhotoLibraryControlling {
     } catch let error as PHPhotosError where error.code == .userCancelled {
       return .declined(count: deletableAssets.count)
     }
+  }
+
+  func loadSloMoSegments(
+    forAssetLocalIdentifier localIdentifier: String
+  ) async -> [TimeScaledSegment]? {
+    let fetchResult = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil)
+    guard let asset = fetchResult.firstObject, asset.mediaSubtypes.contains(.videoHighFrameRate)
+    else {
+      return nil
+    }
+
+    let assetBox: UncheckedSendableBox<AVAsset>? = await withCheckedContinuation { continuation in
+      let once = OnceAssetContinuation(continuation)
+      let options = PHVideoRequestOptions()
+      options.version = .current
+      options.deliveryMode = .highQualityFormat
+      options.isNetworkAccessAllowed = true
+      PHImageManager.default().requestAVAsset(forVideo: asset, options: options) { avAsset, _, _ in
+        if let avAsset {
+          once.resume(returning: UncheckedSendableBox(avAsset))
+        } else {
+          once.resume(returning: nil)
+        }
+      }
+    }
+
+    guard let assetBox else {
+      return nil
+    }
+
+    return await TimeScaledSegment.extractScaledSegments(from: assetBox.value)
+  }
+}
+
+private nonisolated final class OnceAssetContinuation: @unchecked Sendable {
+  private let lock = NSLock()
+  private var continuation: CheckedContinuation<UncheckedSendableBox<AVAsset>?, Never>?
+
+  init(_ continuation: CheckedContinuation<UncheckedSendableBox<AVAsset>?, Never>) {
+    self.continuation = continuation
+  }
+
+  func resume(returning value: UncheckedSendableBox<AVAsset>?) {
+    lock.lock()
+    let pending = continuation
+    continuation = nil
+    lock.unlock()
+    pending?.resume(returning: value)
   }
 }

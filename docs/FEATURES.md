@@ -55,17 +55,29 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
   `MontageTests/ShareExtensionViewModelTests.swift`, `MontageTests/VideoMergeEngineTests.swift`,
   `MontageUITests/PhotosShareSheetUITests.swift`.
 
-### 2. Mixed Orientation Normalization, Passthrough Fast Path, & Mismatch Warning
+### 2. Mixed Orientation Normalization, Slo-Mo Ramps, HDR/SDR Color Fidelity, & Passthrough Fast Path
 
 - Reads `preferredTransform`, `naturalSize`, and track format descriptions from each `AVAsset`;
   locks composition `renderSize` to Clip 1's oriented dimensions, aspect-fits subsequent clips
-  without cropping or rotation, and anchors `AVVideoComposition` instruction boundaries to actual
-  inserted track ends while extending the final instruction through `composition.duration` so
-  mixed video/audio timescale rounding never leaves an uninstructed tail.
-- **Passthrough fast path:** When all clips match dimensions, `preferredTransform`, video codec, and
-  audio presence/codec with `TransitionStyle.none` and no Auto-Trim cut, preserves source track
-  transform and attempts passthrough before falling back to normalized `AVVideoComposition`
-  re-encode presets (`AGENTS.md §3`).
+  without cropping or rotation, upgrades composition frame rate up to `60` fps when high-frame-rate
+  sources are present, and anchors `AVVideoComposition` instruction boundaries to actual inserted
+  track ends while extending the final instruction through `composition.duration` so mixed
+  video/audio timescale rounding never leaves an uninstructed tail.
+- **Slo-Mo speed-ramp preservation:** Resolves PhotoKit `.videoHighFrameRate` `AVComposition`
+  time-scaled segments (`TimeScaledSegment`) when unbaked and applies segment-by-segment
+  `scaleTimeRange` across video and audio tracks so 1x -> slow-motion -> 1x speed ramps and audio
+  sync remain intact.
+- **Mixed HDR/SDR color management:** `VideoColorProfile` classifies `HLG` / `PQ` HDR vs. `SDR`
+  tracks from `CMFormatDescription` transfer extensions. Prevents mismatched HDR+SDR raw passthrough
+  splices; when any clip is HDR and re-encoding is required, exports Rec. 2020 HLG via
+  `AVAssetExportPresetHEVCHighestQuality` (`perFrameHDRDisplayMetadataPolicy = .propagate` on
+  iOS 17+) and falls back to dynamically tone-mapped Rec. 709 SDR (`.sdrBT709`) on 8-bit H.264
+  presets (`AVAssetExportPresetHighestQuality` -> `AVAssetExportPreset1920x1080`).
+- **Passthrough fast path:** When all clips match dimensions, `preferredTransform`, video codec,
+  color profile (`SDR` or homogeneous `HDR`), and audio presence/codec with `TransitionStyle.none`,
+  no Slo-Mo time-scaling, and no Auto-Trim cut, preserves source track transform and attempts
+  passthrough before falling back to normalized `AVVideoComposition` re-encode presets
+  (`AGENTS.md §3`).
 - **Mismatch warning:** `ClipOrientationAudit` compares all clips to Clip 1 (`portrait`,
   `landscape`, `square`). Mismatches trigger a non-blocking **Incompatible Orientations** banner,
   show Clip 1's reference orientation, and highlight mismatched rows (amber tint, orange thumbnail

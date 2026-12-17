@@ -49,6 +49,7 @@ enum TestVideoFixtureFactory {
     transform: CGAffineTransform = .identity,
     includeAudio: Bool = false,
     audioDuration: TimeInterval? = nil,
+    isHDRHLG: Bool = false,
     creationDate: Date? = nil,
     locationISO6709: String? = nil
   ) async throws -> URL {
@@ -80,11 +81,21 @@ enum TestVideoFixtureFactory {
     let width = Int(size.width)
     let height = Int(size.height)
 
-    let videoSettings: [String: Any] = [
-      AVVideoCodecKey: AVVideoCodecType.h264,
+    var videoSettings: [String: Any] = [
       AVVideoWidthKey: width,
       AVVideoHeightKey: height,
     ]
+    if isHDRHLG {
+      videoSettings[AVVideoCodecKey] = AVVideoCodecType.hevc
+      videoSettings[AVVideoColorPropertiesKey] = [
+        AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_2020,
+        AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_2100_HLG,
+        AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_2020,
+      ]
+    } else {
+      videoSettings[AVVideoCodecKey] = AVVideoCodecType.h264
+    }
+
     let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
     videoInput.transform = transform
 

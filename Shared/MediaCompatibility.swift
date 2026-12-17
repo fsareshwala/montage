@@ -186,6 +186,172 @@ public nonisolated final class VideoThumbnailGenerator: Sendable {
   }
 }
 
+// MARK: - HDR & Color Space Configuration
+
+/// Color transfer characteristics detected from a video track's format descriptions.
+public nonisolated enum VideoColorProfile: String, Sendable, Equatable {
+  case sdr
+  case hdrHLG
+  case hdrPQ
+
+  public var isHDR: Bool {
+    switch self {
+    case .hdrHLG, .hdrPQ:
+      return true
+    case .sdr:
+      return false
+    }
+  }
+
+  /// Inspects `CMFormatDescription` transfer-function extensions to classify SDR vs. HDR tracks.
+  public static func detect(from formatDescriptions: [CMFormatDescription]) -> VideoColorProfile {
+    for description in formatDescriptions {
+      let rawTransfer =
+        CMFormatDescriptionGetExtension(
+          description,
+          extensionKey: kCMFormatDescriptionExtension_TransferFunction
+        ) as? String
+      guard let rawTransfer else {
+        continue
+      }
+
+      if rawTransfer == (kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG as String)
+        || rawTransfer == AVVideoTransferFunction_ITU_R_2100_HLG
+      {
+        return .hdrHLG
+      }
+
+      if rawTransfer == (kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ as String)
+        || rawTransfer == AVVideoTransferFunction_SMPTE_ST_2084_PQ
+      {
+        return .hdrPQ
+      }
+    }
+
+    return .sdr
+  }
+}
+
+/// Working color space configuration applied to `AVVideoComposition` during re-encode or preview.
+public nonisolated enum VideoColorSpaceConfiguration: Sendable, Equatable {
+  /// Leaves color properties unset for standard SDR-only compositions.
+  case automatic
+  /// Explicit Rec. 709 SDR working space so HDR sources dynamically tone-map cleanly for H.264 presets.
+  case sdrBT709
+  /// Wide-gamut Rec. 2020 HLG HDR working space preserving HDR highlights while up-mapping SDR clips.
+  case hdrHLG
+
+  public var colorPrimaries: String? {
+    switch self {
+    case .automatic:
+      return nil
+    case .sdrBT709:
+      return AVVideoColorPrimaries_ITU_R_709_2
+    case .hdrHLG:
+      return AVVideoColorPrimaries_ITU_R_2020
+    }
+  }
+
+  public var colorTransferFunction: String? {
+    switch self {
+    case .automatic:
+      return nil
+    case .sdrBT709:
+      return AVVideoTransferFunction_ITU_R_709_2
+    case .hdrHLG:
+      return AVVideoTransferFunction_ITU_R_2100_HLG
+    }
+  }
+
+  public var colorYCbCrMatrix: String? {
+    switch self {
+    case .automatic:
+      return nil
+    case .sdrBT709:
+      return AVVideoYCbCrMatrix_ITU_R_709_2
+    case .hdrHLG:
+      return AVVideoYCbCrMatrix_ITU_R_2020
+    }
+  }
+
+  public var propagatesHDRMetadata: Bool {
+    switch self {
+    case .automatic, .hdrHLG:
+      return true
+    case .sdrBT709:
+      return false
+    }
+  }
+}
+
+// MARK: - Slo-Mo Time-Scaled Segment Model
+
+/// Represents a source media range mapped onto a target playback duration (such as a PhotoKit
+/// Slo-Mo 1x -> 0.25x -> 1x speed ramp).
+public nonisolated struct TimeScaledSegment: Sendable, Equatable {
+  public let sourceRange: CMTimeRange
+  public let targetDuration: CMTime
+
+  public init(sourceRange: CMTimeRange, targetDuration: CMTime) {
+    self.sourceRange = sourceRange
+    self.targetDuration = targetDuration
+  }
+
+  /// Indicates whether `targetDuration` stretches or compresses `sourceRange.duration`.
+  public var isTimeScaled: Bool {
+    let delta = abs(sourceRange.duration.seconds - targetDuration.seconds)
+    if delta > 0.002 {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  /// Extracts non-empty time-scaled segments from a PhotoKit `AVComposition` when at least one
+  /// segment scales playback speed.
+  public static func extractScaledSegments(from asset: AVAsset) async -> [TimeScaledSegment]? {
+    guard
+      let composition = asset as? AVComposition,
+      let videoTrack = try? await composition.loadTracks(withMediaType: .video).first
+    else {
+      return nil
+    }
+
+    let trackSegments = (try? await videoTrack.load(.segments)) ?? []
+    var extracted: [TimeScaledSegment] = []
+    extracted.reserveCapacity(trackSegments.count)
+    var hasAnyScaledSegment = false
+
+    for segment in trackSegments where !segment.isEmpty {
+      let source = segment.timeMapping.source
+      let target = segment.timeMapping.target
+      guard
+        source.isValid,
+        target.isValid,
+        source.duration.isNumeric,
+        target.duration.isNumeric,
+        CMTimeCompare(source.duration, .zero) > 0,
+        CMTimeCompare(target.duration, .zero) > 0
+      else {
+        continue
+      }
+
+      let item = TimeScaledSegment(sourceRange: source, targetDuration: target.duration)
+      if item.isTimeScaled {
+        hasAnyScaledSegment = true
+      }
+
+      extracted.append(item)
+    }
+
+    if hasAnyScaledSegment, !extracted.isEmpty {
+      return extracted
+    } else {
+      return nil
+    }
+  }
+}
+
 // MARK: - Video Composition Builder Compatibility
 
 /// Single-API builder for `AVVideoComposition` and its instructions, using immutable
@@ -290,19 +456,27 @@ public nonisolated final class VideoCompositionBuilder: Sendable {
   public func makeVideoComposition(
     renderSize: CGSize,
     frameDuration: CMTime,
-    instructions: [AVVideoCompositionInstruction]
+    instructions: [AVVideoCompositionInstruction],
+    colorSpace: VideoColorSpaceConfiguration = .automatic
   ) -> AVVideoComposition {
     if #available(iOS 26, *) {
+      let hdrPolicy: AVVideoComposition.PerFrameHDRDisplayMetadataPolicy
+      if colorSpace.propagatesHDRMetadata {
+        hdrPolicy = .propagate
+      } else {
+        hdrPolicy = .generate
+      }
+
       let config = AVVideoComposition.Configuration(
         animationTool: nil,
-        colorPrimaries: nil,
-        colorTransferFunction: nil,
-        colorYCbCrMatrix: nil,
+        colorPrimaries: colorSpace.colorPrimaries,
+        colorTransferFunction: colorSpace.colorTransferFunction,
+        colorYCbCrMatrix: colorSpace.colorYCbCrMatrix,
         customVideoCompositorClass: nil,
         frameDuration: frameDuration,
         instructions: instructions,
         outputBufferDescription: nil,
-        perFrameHDRDisplayMetadataPolicy: .propagate,
+        perFrameHDRDisplayMetadataPolicy: hdrPolicy,
         renderScale: 1.0,
         renderSize: renderSize,
         sourceSampleDataTrackIDs: [],
@@ -315,6 +489,17 @@ public nonisolated final class VideoCompositionBuilder: Sendable {
       videoComposition.renderSize = renderSize
       videoComposition.frameDuration = frameDuration
       videoComposition.instructions = instructions
+      videoComposition.colorPrimaries = colorSpace.colorPrimaries
+      videoComposition.colorTransferFunction = colorSpace.colorTransferFunction
+      videoComposition.colorYCbCrMatrix = colorSpace.colorYCbCrMatrix
+      if #available(iOS 17, *) {
+        if colorSpace.propagatesHDRMetadata {
+          videoComposition.perFrameHDRDisplayMetadataPolicy = .propagate
+        } else {
+          videoComposition.perFrameHDRDisplayMetadataPolicy = .generate
+        }
+      }
+
       return videoComposition
     }
   }
