@@ -89,10 +89,12 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
 
 - Always copies Clip 1's `creationDate` and `location` onto the saved `PHAssetCreationRequest`
   (resolving `PHAsset` metadata via per-clip timestamp windows plus a duration-scoped filename/size
-  fallback that strips only recognized audiovisual extensions so dotted `suggestedName` stems like
-  Photos `trim.<UUID>` clips, Photos-adjusted dates, mixed timestamp/untimestamped batches,
-  duplicate shared + `PHPicker` clips, and save-time permission grants or retries all preserve
-  library metadata); noted in the host app's **Settings** section footer rather than toggled.
+  fallback that strips only recognized audiovisual extensions, rejects conflicting non-empty
+  filenames, and restricts claimed-asset reuse to verified duplicate selections so dotted
+  `suggestedName` stems like Photos `trim.<UUID>` clips, Limited Photo Access sibling clips,
+  Photos-adjusted dates, mixed timestamp/untimestamped batches, duplicate shared + `PHPicker`
+  clips, and save-time permission grants or retries all preserve accurate library metadata); noted
+  in the host app's **Settings** section footer rather than toggled.
 - **Rationale:** Merging clips days later would otherwise stamp "today" and drop GPS, breaking
   Photos chronology; iOS Photos already supports stripping/editing metadata if needed.
 - **Files:** `Shared/ClipItem.swift`, `Shared/VideoMergeEngine.swift`, `Montage/ContentView.swift`,
