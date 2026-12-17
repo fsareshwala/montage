@@ -95,7 +95,13 @@ final class ShareExtensionViewModel: ObservableObject {
   @Published var selectionFeedbackTrigger = 0
   @Published var completionFeedbackTrigger = 0
 
-  private let extensionItems: [NSExtensionItem]
+  private enum InitialInputSource {
+    case extensionItems([NSExtensionItem])
+    case itemProviders(providers: [NSItemProvider], assetIdentifiers: [String?])
+  }
+
+  private let initialInputSource: InitialInputSource
+  private let sessionOrigin: MergeSessionOrigin
   private let settings: AppSettings
   private let engine: any VideoMerging
   private let analytics: any AnalyticsLogging
@@ -142,7 +148,43 @@ final class ShareExtensionViewModel: ObservableObject {
     onCancel: @escaping () -> Void,
     onComplete: @escaping () -> Void
   ) {
-    self.extensionItems = extensionItems
+    self.initialInputSource = .extensionItems(extensionItems)
+    self.sessionOrigin = .shareExtension
+    let resolvedSettings = settings ?? AppSettings()
+    self.settings = resolvedSettings
+    self.isAutoTrimEnabledForMerge = resolvedSettings.autoTrimEnabled
+    self.engine = engine
+    if let analytics {
+      self.analytics = analytics
+    } else if AppSettings.isRunningInTests || AppSettings.isRunningInPreviews {
+      self.analytics = NoOpAnalyticsLogger()
+    } else {
+      self.analytics = ExtensionAnalyticsLogger.shared
+    }
+
+    self.maxClipCount = max(1, maxClipCount ?? ShareExtensionLimits.maxClipCount)
+    self.completionDismissDelayMilliseconds = completionDismissDelayMilliseconds
+    self.onCancel = onCancel
+    self.onComplete = onComplete
+  }
+
+  init(
+    providers: [NSItemProvider],
+    assetIdentifiers: [String?] = [],
+    sessionOrigin: MergeSessionOrigin = .hostApp,
+    settings: AppSettings? = nil,
+    engine: any VideoMerging = VideoMergeEngine(),
+    analytics: (any AnalyticsLogging)? = nil,
+    maxClipCount: Int? = nil,
+    completionDismissDelayMilliseconds: UInt64 = 1100,
+    onCancel: @escaping () -> Void,
+    onComplete: @escaping () -> Void
+  ) {
+    self.initialInputSource = .itemProviders(
+      providers: providers,
+      assetIdentifiers: assetIdentifiers
+    )
+    self.sessionOrigin = sessionOrigin
     let resolvedSettings = settings ?? AppSettings()
     self.settings = resolvedSettings
     self.isAutoTrimEnabledForMerge = resolvedSettings.autoTrimEnabled
@@ -275,11 +317,18 @@ final class ShareExtensionViewModel: ObservableObject {
     isLoadingClips = true
     errorMessage = nil
 
-    analytics.log(.screenView(screenName: "share_sheet", screenClass: "ShareExtensionView"))
+    let screenName: String
+    if sessionOrigin == .hostApp {
+      screenName = "host_merge_sheet"
+    } else {
+      screenName = "share_sheet"
+    }
+
+    analytics.log(.screenView(screenName: screenName, screenClass: "ShareExtensionView"))
     analytics.syncSettingsProperties(from: settings.makeConfiguration())
 
     do {
-      let loaded = try await engine.loadClips(from: extensionItems) { [weak self] current, total in
+      let progressHandler: @Sendable (Int, Int) -> Void = { [weak self] current, total in
         Task { @MainActor [weak self] in
           guard let self, !self.hasFinalizedSession, self.activeLoadToken == token else {
             return
@@ -289,6 +338,22 @@ final class ShareExtensionViewModel: ObservableObject {
           self.totalToLoad = total
         }
       }
+
+      let loaded: [ClipItem]
+      switch initialInputSource {
+      case .extensionItems(let extensionItems):
+        loaded = try await engine.loadClips(from: extensionItems, onProgress: progressHandler)
+
+      case .itemProviders(let providers, let assetIdentifiers):
+        let clampedProviders = Array(providers.prefix(maxClipCount))
+        let clampedIdentifiers = Array(assetIdentifiers.prefix(maxClipCount))
+        loaded = try await engine.loadClips(
+          from: clampedProviders,
+          assetIdentifiers: clampedIdentifiers,
+          onProgress: progressHandler
+        )
+      }
+
       guard !Task.isCancelled, !hasFinalizedSession, activeLoadToken == token else {
         engine.cleanupTemporaryFiles(for: loaded)
         return
@@ -318,7 +383,8 @@ final class ShareExtensionViewModel: ObservableObject {
             hasHeavyTrimWarning: clipState.trimAudit(for: currentConfig) != nil,
             hasSingleClipTrimWarning: clipState.singleClipTrimPlan(for: currentConfig) != nil,
             configuration: currentConfig,
-            loadDurationMilliseconds: elapsedMilliseconds
+            loadDurationMilliseconds: elapsedMilliseconds,
+            origin: sessionOrigin
           )
         )
       )

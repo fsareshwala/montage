@@ -89,6 +89,7 @@ struct HostAppPresentationTests {
       #expect(UIImage(systemName: step.symbolName) != nil)
     }
 
+    #expect(HostAppContent.selectVideosButtonTitle == "Select Videos to Merge")
     #expect(HostAppContent.defaultClipOrderTitle == "Default Clip Order")
     #expect(HostAppContent.sourceCleanupDescription.contains("Favorited items"))
     #expect(HostAppContent.sourceCleanupDescription.contains("albums"))
