@@ -430,7 +430,8 @@ public actor VideoMergeEngine {
     var seenSourceIdentifiers: Set<String> = []
     var sourceAssetIdentifiers: [String] = []
     for clip in resolvedClips {
-      if let identifier = clip.assetLocalIdentifier,
+      if clip.hasResolvedPhotoAsset,
+        let identifier = clip.assetLocalIdentifier,
         seenSourceIdentifiers.insert(identifier).inserted
       {
         sourceAssetIdentifiers.append(identifier)
