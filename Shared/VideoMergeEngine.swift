@@ -215,6 +215,7 @@ public actor VideoMergeEngine {
 
   private let assetExporter: any VideoAssetExporting
   private let photoLibrary: any PhotoLibraryControlling
+  private let livePhotoExtractor: any LivePhotoVideoExtracting
   private let thumbnailGenerator = VideoThumbnailGenerator.shared
   private let compositionBuilder = VideoCompositionBuilder.shared
   private let resourceCompatibility = PhotoAssetResourceCompatibility.shared
@@ -222,44 +223,45 @@ public actor VideoMergeEngine {
   public init() {
     self.assetExporter = VideoAssetExporter.shared
     self.photoLibrary = SystemPhotoLibraryController.shared
+    self.livePhotoExtractor = LivePhotoVideoExtractor.shared
   }
 
   init(
     assetExporter: any VideoAssetExporting = VideoAssetExporter.shared,
-    photoLibrary: any PhotoLibraryControlling = SystemPhotoLibraryController.shared
+    photoLibrary: any PhotoLibraryControlling = SystemPhotoLibraryController.shared,
+    livePhotoExtractor: any LivePhotoVideoExtracting = LivePhotoVideoExtractor.shared
   ) {
     self.assetExporter = assetExporter
     self.photoLibrary = photoLibrary
+    self.livePhotoExtractor = livePhotoExtractor
   }
 
   // MARK: - Loading Shared Clips
 
-  /// Extracts movie attachments from `NSExtensionItem`s, copies them to a temporary directory,
-  /// generates low-memory thumbnails, and resolves matching `PHAsset` metadata when authorized.
+  /// Extracts video and Live Photo attachments from `NSExtensionItem`s, copies them to a temporary
+  /// directory, generates low-memory thumbnails, and resolves matching `PHAsset` metadata when
+  /// authorized.
   public func loadClips(
     from extensionItems: [NSExtensionItem],
     onProgress: (@Sendable (Int, Int) -> Void)? = nil
   ) async throws -> [ClipItem] {
-    let movieProviders = extractMovieProviders(from: extensionItems)
-    return try await loadClips(from: movieProviders, onProgress: onProgress)
+    let mediaProviders = extractSupportedMediaProviders(from: extensionItems)
+    return try await loadClips(from: mediaProviders, onProgress: onProgress)
   }
 
-  /// Extracts movie attachments from item providers (such as Share Extension items or
-  /// `PHPickerViewController` results), copies them to a temporary directory, generates
+  /// Extracts video and Live Photo attachments from item providers (such as Share Extension items
+  /// or `PHPickerViewController` results), copies them to a temporary directory, generates
   /// low-memory thumbnails, and resolves matching `PHAsset` metadata when authorized.
   public func loadClips(
     from providers: [NSItemProvider],
     assetIdentifiers: [String?] = [],
     onProgress: (@Sendable (Int, Int) -> Void)? = nil
   ) async throws -> [ClipItem] {
-    var movieEntries: [(provider: NSItemProvider, assetIdentifier: String?)] = []
-    movieEntries.reserveCapacity(providers.count)
+    var mediaEntries: [(provider: NSItemProvider, assetIdentifier: String?)] = []
+    mediaEntries.reserveCapacity(providers.count)
 
     for (index, provider) in providers.enumerated() {
-      let isMovie =
-        provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier)
-        || provider.hasItemConformingToTypeIdentifier(UTType.video.identifier)
-      if isMovie {
+      if isSupportedMediaProvider(provider) {
         let assetIdentifier: String?
         if index < assetIdentifiers.count {
           assetIdentifier = assetIdentifiers[index]
@@ -267,13 +269,13 @@ public actor VideoMergeEngine {
           assetIdentifier = nil
         }
 
-        movieEntries.append((provider: provider, assetIdentifier: assetIdentifier))
+        mediaEntries.append((provider: provider, assetIdentifier: assetIdentifier))
       }
     }
 
     Self.cleanupStaleTemporaryFiles()
 
-    guard !movieEntries.isEmpty else {
+    guard !mediaEntries.isEmpty else {
       return []
     }
 
@@ -292,11 +294,11 @@ public actor VideoMergeEngine {
     }
 
     var loadedClips: [ClipItem] = []
-    loadedClips.reserveCapacity(movieEntries.count)
+    loadedClips.reserveCapacity(mediaEntries.count)
 
-    for (index, entry) in movieEntries.enumerated() {
+    for (index, entry) in mediaEntries.enumerated() {
       try Task.checkCancellation()
-      onProgress?(index + 1, movieEntries.count)
+      onProgress?(index + 1, mediaEntries.count)
 
       if let clip = try await loadSingleClip(
         from: entry.provider,
@@ -1629,6 +1631,7 @@ public actor VideoMergeEngine {
     let pixelHeight: Int
     let creationDate: Date?
     let location: CLLocation?
+    let isLivePhoto: Bool
     private let resourceFilenamesProvider: @Sendable () -> [String]
 
     init(
@@ -1638,6 +1641,7 @@ public actor VideoMergeEngine {
       pixelHeight: Int,
       creationDate: Date?,
       location: CLLocation?,
+      isLivePhoto: Bool = false,
       resourceFilenamesProvider: @escaping @Sendable () -> [String]
     ) {
       self.localIdentifier = localIdentifier
@@ -1646,6 +1650,7 @@ public actor VideoMergeEngine {
       self.pixelHeight = pixelHeight
       self.creationDate = creationDate
       self.location = location
+      self.isLivePhoto = isLivePhoto
       self.resourceFilenamesProvider = resourceFilenamesProvider
     }
 
@@ -1701,16 +1706,24 @@ public actor VideoMergeEngine {
           date.addingTimeInterval(30) as NSDate
         )
       }
-      let mediaPredicate = NSPredicate(
+      let videoPredicate = NSPredicate(
         format: "mediaType == %d",
         PHAssetMediaType.video.rawValue
+      )
+      let livePhotoPredicate = NSPredicate(
+        format: "mediaType == %d AND ((mediaSubtype & %d) != 0)",
+        PHAssetMediaType.image.rawValue,
+        PHAssetMediaSubtype.photoLive.rawValue
+      )
+      let mediaPredicate = NSCompoundPredicate(
+        orPredicateWithSubpredicates: [videoPredicate, livePhotoPredicate]
       )
       let compoundDatePredicate = NSCompoundPredicate(orPredicateWithSubpredicates: datePredicates)
       fetchOptions.predicate = NSCompoundPredicate(
         andPredicateWithSubpredicates: [mediaPredicate, compoundDatePredicate]
       )
 
-      let fetchResult = PHAsset.fetchAssets(with: .video, options: fetchOptions)
+      let fetchResult = PHAsset.fetchAssets(with: fetchOptions)
       timestampedCandidates.reserveCapacity(fetchResult.count)
       fetchResult.enumerateObjects { asset, _, _ in
         timestampedCandidates.append(self.makePhotoAssetCandidate(from: asset))
@@ -1730,13 +1743,15 @@ public actor VideoMergeEngine {
   private nonisolated func makePhotoAssetCandidate(from asset: PHAsset) -> PhotoAssetCandidate {
     let compatibility = resourceCompatibility
     let assetBox = UncheckedSendableBox(asset)
+    let isLivePhoto = asset.mediaType == .image && asset.mediaSubtypes.contains(.photoLive)
     return PhotoAssetCandidate(
       localIdentifier: asset.localIdentifier,
       duration: asset.duration,
       pixelWidth: asset.pixelWidth,
       pixelHeight: asset.pixelHeight,
       creationDate: asset.creationDate,
-      location: asset.location
+      location: asset.location,
+      isLivePhoto: isLivePhoto
     ) {
       let resources = PHAssetResource.assetResources(for: assetBox.value)
       return resources.compactMap { resource in
@@ -1763,18 +1778,35 @@ public actor VideoMergeEngine {
         clip.duration + 0.6
       )
     }
-    let mediaPredicate = NSPredicate(
+    let videoMediaPredicate = NSPredicate(
       format: "mediaType == %d",
       PHAssetMediaType.video.rawValue
     )
     let compoundDurationPredicate = NSCompoundPredicate(
       orPredicateWithSubpredicates: durationPredicates
     )
-    fetchOptions.predicate = NSCompoundPredicate(
-      andPredicateWithSubpredicates: [mediaPredicate, compoundDurationPredicate]
+    let videoClause = NSCompoundPredicate(
+      andPredicateWithSubpredicates: [videoMediaPredicate, compoundDurationPredicate]
     )
 
-    let fetchResult = PHAsset.fetchAssets(with: .video, options: fetchOptions)
+    let hasShortLivePhotoSizedClip = unresolvedClips.contains { clip in
+      return clip.duration > 0 && clip.duration <= 6.0
+    }
+
+    if hasShortLivePhotoSizedClip {
+      let livePhotoClause = NSPredicate(
+        format: "mediaType == %d AND ((mediaSubtype & %d) != 0)",
+        PHAssetMediaType.image.rawValue,
+        PHAssetMediaSubtype.photoLive.rawValue
+      )
+      fetchOptions.predicate = NSCompoundPredicate(
+        orPredicateWithSubpredicates: [videoClause, livePhotoClause]
+      )
+    } else {
+      fetchOptions.predicate = videoClause
+    }
+
+    let fetchResult = PHAsset.fetchAssets(with: fetchOptions)
     var candidates: [PhotoAssetCandidate] = []
     candidates.reserveCapacity(fetchResult.count)
     fetchResult.enumerateObjects { asset, _, _ in
@@ -1898,7 +1930,11 @@ public actor VideoMergeEngine {
     "3gp",
     "avi",
     "h264",
+    "heic",
+    "heif",
     "hevc",
+    "jpg",
+    "jpeg",
     "m2ts",
     "m2v",
     "m4v",
@@ -1908,6 +1944,7 @@ public actor VideoMergeEngine {
     "mpeg",
     "mpg",
     "mts",
+    "png",
     "ts",
     "webm",
   ]
@@ -1967,8 +2004,14 @@ public actor VideoMergeEngine {
       }
 
       let durationDelta = abs(candidate.duration - clip.duration)
-      guard durationDelta <= 0.6 else {
-        continue
+      if candidate.isLivePhoto {
+        guard clip.duration > 0, clip.duration <= 6.0 else {
+          continue
+        }
+      } else {
+        guard durationDelta <= 0.6 else {
+          continue
+        }
       }
 
       var score = 0
@@ -1995,7 +2038,9 @@ public actor VideoMergeEngine {
       }
 
       // Duration closeness bonus.
-      if durationDelta <= 0.15 {
+      if candidate.isLivePhoto {
+        score += 20
+      } else if durationDelta <= 0.15 {
         score += 25
       } else if durationDelta <= 0.35 {
         score += 15
@@ -2003,12 +2048,34 @@ public actor VideoMergeEngine {
         score += 5
       }
 
-      // Pixel dimension match (accounting for orientation swap).
-      let matchesDims =
-        (abs(CGFloat(candidate.pixelWidth) - oriented.width) <= 2
-          && abs(CGFloat(candidate.pixelHeight) - oriented.height) <= 2)
-        || (abs(CGFloat(candidate.pixelWidth) - oriented.height) <= 2
-          && abs(CGFloat(candidate.pixelHeight) - oriented.width) <= 2)
+      // Pixel dimension match (accounting for orientation swap, or aspect ratio for Live Photos
+      // whose still image dimensions are higher-resolution than their paired .mov track).
+      let matchesDims: Bool
+      if candidate.isLivePhoto,
+        candidate.pixelWidth > 0,
+        candidate.pixelHeight > 0,
+        oriented.width > 0,
+        oriented.height > 0
+      {
+        let candidateAspect = CGFloat(candidate.pixelWidth) / CGFloat(candidate.pixelHeight)
+        let clipAspect = oriented.width / oriented.height
+        let swappedClipAspect = oriented.height / oriented.width
+        if abs(candidateAspect - clipAspect) <= 0.05
+          || abs(candidateAspect - swappedClipAspect) <= 0.05
+        {
+          matchesDims = true
+        } else {
+          matchesDims = false
+        }
+      } else {
+        let exactOrSwapped =
+          (abs(CGFloat(candidate.pixelWidth) - oriented.width) <= 2
+            && abs(CGFloat(candidate.pixelHeight) - oriented.height) <= 2)
+          || (abs(CGFloat(candidate.pixelWidth) - oriented.height) <= 2
+            && abs(CGFloat(candidate.pixelHeight) - oriented.width) <= 2)
+        matchesDims = exactOrSwapped
+      }
+
       if matchesDims {
         score += 15
       } else if hasLargeDateMismatch {
@@ -2040,8 +2107,14 @@ public actor VideoMergeEngine {
       // Reusing an already-claimed PHAsset is reserved for true duplicate selections (such as the
       // same clip shared initially and picked again via Add Video).
       if isClaimed {
-        let hasExactUnnamedDuplicateMatch =
-          hasExactDateMatch && durationDelta <= 0.15 && matchesDims
+        let closeDuration: Bool
+        if candidate.isLivePhoto {
+          closeDuration = true
+        } else {
+          closeDuration = durationDelta <= 0.15
+        }
+
+        let hasExactUnnamedDuplicateMatch = hasExactDateMatch && closeDuration && matchesDims
         if !hasNameMatch, !hasExactUnnamedDuplicateMatch {
           continue
         }
@@ -2063,7 +2136,29 @@ public actor VideoMergeEngine {
 
   // MARK: - NSItemProvider Extraction Helpers
 
-  private func extractMovieProviders(from extensionItems: [NSExtensionItem]) -> [NSItemProvider] {
+  private nonisolated func isMovieOrVideoProvider(_ provider: NSItemProvider) -> Bool {
+    if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
+      return true
+    }
+
+    if provider.hasItemConformingToTypeIdentifier(UTType.video.identifier) {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  private nonisolated func isSupportedMediaProvider(_ provider: NSItemProvider) -> Bool {
+    if isMovieOrVideoProvider(provider) {
+      return true
+    }
+
+    return livePhotoExtractor.isLivePhotoProvider(provider)
+  }
+
+  private func extractSupportedMediaProviders(
+    from extensionItems: [NSExtensionItem]
+  ) -> [NSItemProvider] {
     var providers: [NSItemProvider] = []
     for item in extensionItems {
       guard let attachments = item.attachments else {
@@ -2071,9 +2166,7 @@ public actor VideoMergeEngine {
       }
 
       for provider in attachments {
-        if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier)
-          || provider.hasItemConformingToTypeIdentifier(UTType.video.identifier)
-        {
+        if isSupportedMediaProvider(provider) {
           providers.append(provider)
         }
       }
@@ -2088,19 +2181,38 @@ public actor VideoMergeEngine {
     assetLocalIdentifier: String?,
     destinationDirectory: URL
   ) async throws -> ClipItem? {
-    let typeIdentifier: String
-    if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
-      typeIdentifier = UTType.movie.identifier
-    } else {
-      typeIdentifier = UTType.video.identifier
-    }
+    let copiedURL: URL
+    let originalFilename: String
 
-    let (copiedURL, originalFilename) = try await copyFileRepresentation(
-      from: provider,
-      typeIdentifier: typeIdentifier,
-      index: index,
-      destinationDirectory: destinationDirectory
-    )
+    if isMovieOrVideoProvider(provider) {
+      let typeIdentifier: String
+      if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
+        typeIdentifier = UTType.movie.identifier
+      } else {
+        typeIdentifier = UTType.video.identifier
+      }
+
+      let copied = try await copyFileRepresentation(
+        from: provider,
+        typeIdentifier: typeIdentifier,
+        index: index,
+        destinationDirectory: destinationDirectory
+      )
+      copiedURL = copied.copiedURL
+      originalFilename = copied.originalFilename
+    } else if livePhotoExtractor.isLivePhotoProvider(provider) {
+      let extracted = try await livePhotoExtractor.extractPairedVideo(
+        from: provider,
+        assetLocalIdentifier: assetLocalIdentifier,
+        allowPhotoLibraryFallback: photoLibrary.authorizationStatus().allowsPhotoAccess,
+        index: index,
+        destinationDirectory: destinationDirectory
+      )
+      copiedURL = extracted.copiedURL
+      originalFilename = extracted.originalFilename
+    } else {
+      return nil
+    }
 
     let asset = AVURLAsset(url: copiedURL)
     let videoTracks = try await asset.loadTracks(withMediaType: .video)

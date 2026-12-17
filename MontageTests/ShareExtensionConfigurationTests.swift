@@ -57,7 +57,11 @@ struct ShareExtensionConfigurationTests {
     let maxMovieCount = try #require(
       activationRule["NSExtensionActivationSupportsMovieWithMaxCount"] as? Int
     )
+    let maxImageCount = try #require(
+      activationRule["NSExtensionActivationSupportsImageWithMaxCount"] as? Int
+    )
     #expect(maxMovieCount >= 2)
+    #expect(maxImageCount == maxMovieCount)
     #expect(activationRule["NSExtensionActivationSupportsAttachmentsWithMinCount"] == nil)
     #expect(ShareExtensionLimits.maxClipCount(in: extensionBundle) == maxMovieCount)
     #expect(ShareExtensionLimits.defaultMaxClipCount == maxMovieCount)

@@ -14,7 +14,11 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
   overwrite completion/cancellation, locks clip mutations and save actions while the video picker,
   clip-addition task, or merge/completion phase is active, and blocks interactive pull-to-dismiss
   while merging/saving.
-- Accepts 1–30 videos from Photos (cap from `ShareExtension/Info.plist`).
+- Accepts 1–30 videos and **Live Photos** from Photos (`NSExtensionActivationSupportsMovieWithMaxCount`
+  and `NSExtensionActivationSupportsImageWithMaxCount` = `30` in `ShareExtension/Info.plist`, and
+  `PHPickerFilter.any(of: [.videos, .livePhotos])` in `VideoLibraryPickerView`). Extracts paired
+  `.mov` resources (`.fullSizePairedVideo` / `.pairedVideo`) from `PHLivePhoto` items while
+  skipping flat static photos.
 - Displays an inset-grouped `UICollectionView` under **Video Clips** (no section footer; switches to
   **Selected Clip** with drag handles hidden for 1 clip) with always-visible trailing drag handles
   (`UICellAccessory.reorder(displayed: .always)` for 2+ clips), thumbnails, durations, and live
