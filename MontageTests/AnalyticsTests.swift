@@ -966,4 +966,110 @@ struct AnalyticsTests {
     )
     #expect(events.last?.name == "share_dismissed")
   }
+
+  @Test("Background flushes defer screen_view files and foreground flushes restore host screen attribution")
+  func deferredBackgroundScreenViewsAndHostScreenRestoration() {
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("MontageAnalyticsScreenAttribution-\(UUID().uuidString)", isDirectory: true)
+    defer {
+      try? FileManager.default.removeItem(at: tempDir)
+      FirebaseAnalyticsLogger.activeHostScreen = nil
+    }
+
+    let baseDate = Date(timeIntervalSince1970: 1_735_000_000)
+    let queue = AppGroupAnalyticsQueue(directoryURL: tempDir, maxQueuedRecords: 20)
+    queue.enqueue(
+      .screenView(screenName: "share_sheet", screenClass: "ShareExtensionView"),
+      now: baseDate
+    )
+    queue.enqueueUserProperty(
+      .preferredTransitionStyle(.crossDissolve),
+      now: baseDate.addingTimeInterval(0.01)
+    )
+    queue.enqueue(
+      .shareDismissed(
+        ShareDismissedPayload(
+          clipCount: 2,
+          initialClipCount: 2,
+          wasMerging: false,
+          canSave: true,
+          hadOrientationWarning: false,
+          hadHeavyTrimWarning: false,
+          reorderedCount: 0,
+          removedCount: 0,
+          addedClipsCount: 0
+        )
+      ),
+      now: baseDate.addingTimeInterval(0.02)
+    )
+
+    #expect(queue.pendingCount(includeScreenViews: true) == 3)
+    #expect(queue.pendingCount(includeScreenViews: false) == 2)
+    #expect(AnalyticsBackgroundFlushScheduler.shouldScheduleFlush(for: queue) == true)
+
+    // 1. Background drain delivers non-screen_view records, preserves screen_view on disk, and
+    // stops rescheduling BGAppRefreshTask once only screen_view remains.
+    var backgroundDeliveredEvents: [(name: String, screenName: String?)] = []
+    var backgroundProperties: [(name: String, value: String?)] = []
+    let bgDrained = FirebaseAnalyticsLogger.deliverQueuedEvents(
+      from: queue,
+      includeScreenViews: false,
+      activeScreen: FirebaseAnalyticsLogger.HostScreenContext(
+        screenName: "host_settings",
+        screenClass: "ContentView"
+      ),
+      logEvent: { name, params in
+        backgroundDeliveredEvents.append((name, params["screen_name"] as? String))
+      },
+      setUserProperty: { value, name in
+        backgroundProperties.append((name, value))
+      }
+    )
+
+    #expect(bgDrained == 2)
+    #expect(backgroundDeliveredEvents.map(\.name) == ["share_dismissed"])
+    #expect(backgroundProperties.count == 1)
+    #expect(backgroundProperties[0].name == "pref_transition_style")
+    #expect(queue.pendingCount(includeScreenViews: true) == 1)
+    #expect(queue.pendingCount(includeScreenViews: false) == 0)
+    #expect(AnalyticsBackgroundFlushScheduler.shouldScheduleFlush(for: queue) == false)
+
+    // 2. Foreground drain delivers the deferred share_sheet screen_view (and any subsequent share
+    // events) and then immediately restores the active Host App screen_view.
+    FirebaseAnalyticsLogger.shared.log(
+      .screenView(screenName: "host_settings", screenClass: "ContentView")
+    )
+    #expect(
+      FirebaseAnalyticsLogger.activeHostScreen
+        == FirebaseAnalyticsLogger.HostScreenContext(
+          screenName: "host_settings",
+          screenClass: "ContentView"
+        )
+    )
+
+    queue.enqueue(
+      .otherAppTapped(appName: "Forecash"),
+      now: baseDate.addingTimeInterval(0.03)
+    )
+
+    var foregroundDeliveredEvents: [(name: String, screenName: String?)] = []
+    let fgDrained = FirebaseAnalyticsLogger.deliverQueuedEvents(
+      from: queue,
+      includeScreenViews: true,
+      activeScreen: FirebaseAnalyticsLogger.activeHostScreen,
+      logEvent: { name, params in
+        foregroundDeliveredEvents.append((name, params["screen_name"] as? String))
+      },
+      setUserProperty: { _, _ in }
+    )
+
+    #expect(fgDrained == 2)
+    #expect(queue.pendingCount() == 0)
+    #expect(foregroundDeliveredEvents.count == 3)
+    #expect(foregroundDeliveredEvents[0].name == "screen_view")
+    #expect(foregroundDeliveredEvents[0].screenName == "share_sheet")
+    #expect(foregroundDeliveredEvents[1].name == "tap_other_app")
+    #expect(foregroundDeliveredEvents[2].name == "screen_view")
+    #expect(foregroundDeliveredEvents[2].screenName == "host_settings")
+  }
 }

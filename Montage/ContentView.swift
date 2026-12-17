@@ -201,7 +201,6 @@ enum HostAppContent {
 struct ContentView: View {
   @StateObject private var settings = AppSettings()
   @State private var photoAuthStatus: PHAuthorizationStatus = Self.initialPhotoAuthStatus()
-  @State private var hasLoggedScreenView = false
   @State private var lastLoggedBannerStatus: PHAuthorizationStatus?
 
   @Environment(\.scenePhase) private var scenePhase
@@ -253,11 +252,11 @@ struct ContentView: View {
       .compatibleSensoryFeedback(.selection, trigger: settings.transitionStyle)
       .compatibleSensoryFeedback(.selection, trigger: settings.autoTrimInterval)
       .onAppear {
-        refreshState()
+        refreshState(logScreenView: true)
       }
       .compatibleOnChange(of: scenePhase) { newPhase in
         if newPhase == .active {
-          refreshState()
+          refreshState(logScreenView: false)
         }
       }
     }
@@ -605,10 +604,9 @@ struct ContentView: View {
     )
   }
 
-  private func refreshState() {
+  private func refreshState(logScreenView: Bool) {
     settings.reload()
-    if !hasLoggedScreenView {
-      hasLoggedScreenView = true
+    if logScreenView {
       analytics.log(.screenView(screenName: "host_settings", screenClass: "ContentView"))
     }
 

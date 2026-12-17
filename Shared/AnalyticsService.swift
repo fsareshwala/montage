@@ -983,6 +983,12 @@ public nonisolated struct QueuedAnalyticsRecord: Sendable, Codable, Equatable {
       queuedAt: queuedAt
     )
   }
+
+  /// Indicates whether this record represents a `screen_view` event that GoogleAppMeasurement
+  /// only accepts while the host application is in the foreground.
+  public var isScreenViewEvent: Bool {
+    return kind == .event && name == "screen_view"
+  }
 }
 
 /// Lock-free, multi-process-safe analytics spool stored inside the shared App Group container.
@@ -1048,16 +1054,48 @@ public nonisolated struct AppGroupAnalyticsQueue: Sendable {
   }
 
   /// Returns the number of spooled `.json` records currently waiting to be flushed.
-  public func pendingCount() -> Int {
-    return sortedRecordFileURLs().count
+  /// When `includeScreenViews` is `false`, `screen_view` records (which Firebase rejects while
+  /// the app is backgrounded) are excluded from the count so background refreshes are not
+  /// rescheduled solely for foreground-only screen views.
+  public func pendingCount(includeScreenViews: Bool = true) -> Int {
+    let files = sortedRecordFileURLs()
+    if includeScreenViews {
+      return files.count
+    }
+
+    guard !files.isEmpty else {
+      return 0
+    }
+
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .millisecondsSince1970
+    var count = 0
+    for fileURL in files {
+      guard let data = try? Data(contentsOf: fileURL) else {
+        continue
+      }
+
+      if let record = try? decoder.decode(QueuedAnalyticsRecord.self, from: data) {
+        if !record.isScreenViewEvent {
+          count += 1
+        }
+      } else {
+        count += 1
+      }
+    }
+
+    return count
   }
 
   /// Reads spooled records in chronological order while `shouldContinue` returns `true`, invokes
   /// `consumer` for each valid record, and deletes processed (or corrupt) files individually.
+  /// When `includeScreenViews` is `false`, valid `screen_view` records remain on disk for the
+  /// next foreground launch or resume.
   /// Serialized across threads in the same process so concurrent foreground and background flushes
   /// cannot double-deliver the same spooled files.
   @discardableResult
   public func drain(
+    includeScreenViews: Bool = true,
     while shouldContinue: () -> Bool = {
       return true
     },
@@ -1087,6 +1125,10 @@ public nonisolated struct AppGroupAnalyticsQueue: Sendable {
       }
 
       if let record = try? decoder.decode(QueuedAnalyticsRecord.self, from: data) {
+        if !includeScreenViews, record.isScreenViewEvent {
+          continue
+        }
+
         consumer(record)
         drainedCount += 1
       }
@@ -1142,7 +1184,7 @@ public nonisolated enum AnalyticsBackgroundFlushScheduler {
       return false
     }
 
-    if queue.pendingCount() > 0 {
+    if queue.pendingCount(includeScreenViews: false) > 0 {
       return true
     } else {
       return false
