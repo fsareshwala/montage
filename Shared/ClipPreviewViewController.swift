@@ -99,7 +99,11 @@ final class ClipPreviewViewController: UIViewController {
     view.backgroundColor = .black
     view.clipsToBounds = true
     view.isAccessibilityElement = true
-    view.accessibilityLabel = "Video preview, duration \(clip.formattedDuration)"
+    if clip.isMuted {
+      view.accessibilityLabel = "Video preview, duration \(clip.formattedDuration), muted"
+    } else {
+      view.accessibilityLabel = "Video preview, duration \(clip.formattedDuration)"
+    }
 
     posterImageView.translatesAutoresizingMaskIntoConstraints = false
     posterImageView.contentMode = .scaleAspectFill
@@ -185,6 +189,7 @@ final class ClipPreviewViewController: UIViewController {
     let player = AVQueuePlayer()
     player.actionAtItemEnd = .none
     player.automaticallyWaitsToMinimizeStalling = false
+    player.isMuted = clip.isMuted
 
     let looper = AVPlayerLooper(player: player, templateItem: templateItem)
     self.queuePlayer = player

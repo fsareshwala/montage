@@ -897,6 +897,11 @@ public actor VideoMergeEngine {
       )
     }
 
+    let clipGains = Self.measureOutlierAttenuationGains(for: trackInfos)
+    let hasCustomAudioGain = clipGains.contains { gain in
+      return abs(gain - 1.0) > 0.001
+    }
+
     let composition = AVMutableComposition()
     var (videoInstructions, audioSchedules):
       (
@@ -906,7 +911,8 @@ public actor VideoMergeEngine {
           try await buildSequentialTracks(
             in: composition,
             trackInfos: trackInfos,
-            transforms: transforms
+            transforms: transforms,
+            clipGains: clipGains
           )
         } else {
           try await buildTransitionTracks(
@@ -914,7 +920,8 @@ public actor VideoMergeEngine {
             trackInfos: trackInfos,
             transforms: transforms,
             renderSize: renderSize,
-            configuration: configuration
+            configuration: configuration,
+            clipGains: clipGains
           )
         }
 
@@ -931,6 +938,7 @@ public actor VideoMergeEngine {
         && trackInfos.count > 1
         && !audioSchedules.isEmpty)
       || trimResult.appliedAudioFade
+      || (hasCustomAudioGain && !audioSchedules.isEmpty)
 
     let hasHDRClips = trackInfos.contains { info in
       return info.colorProfile.isHDR
@@ -1010,7 +1018,14 @@ public actor VideoMergeEngine {
       async let frameRateTask = videoTrack.load(.nominalFrameRate)
       async let videoFormatsTask = videoTrack.load(.formatDescriptions)
 
-      let audioTrack = try await audioTracksTask.first
+      let rawAudioTrack = try await audioTracksTask.first
+      let effectiveAudioTrack: AVAssetTrack?
+      if clip.isMuted {
+        effectiveAudioTrack = nil
+      } else {
+        effectiveAudioTrack = rawAudioTrack
+      }
+
       let trackTimeRange = try await trackTimeRangeTask
       let trackSegments = (try? await trackSegmentsTask) ?? []
       let assetDuration = try await assetDurationTask
@@ -1020,8 +1035,8 @@ public actor VideoMergeEngine {
       let videoFormats = try await videoFormatsTask
 
       let audioCodecType: FourCharCode?
-      if let audioTrack {
-        let audioFormats = try? await audioTrack.load(.formatDescriptions)
+      if let effectiveAudioTrack {
+        let audioFormats = try? await effectiveAudioTrack.load(.formatDescriptions)
         audioCodecType = singleMediaSubType(from: audioFormats ?? [])
       } else {
         audioCodecType = nil
@@ -1042,7 +1057,7 @@ public actor VideoMergeEngine {
         LoadedTrackInfo(
           asset: asset,
           videoTrack: videoTrack,
-          audioTrack: audioTrack,
+          audioTrack: effectiveAudioTrack,
           videoTimeRange: videoTimeRange,
           scaledSegments: clip.scaledSegments,
           naturalSize: naturalSize,
@@ -1334,7 +1349,8 @@ public actor VideoMergeEngine {
   private func buildSequentialTracks(
     in composition: AVMutableComposition,
     trackInfos: [LoadedTrackInfo],
-    transforms: [CGAffineTransform]
+    transforms: [CGAffineTransform],
+    clipGains: [Float]
   ) async throws -> ([AVVideoCompositionInstruction], [AudioLaneVolumeSchedule]) {
     guard let compVideoTrack = addTracks(to: composition, mediaType: .video, count: 1).first else {
       throw VideoMergeError.compositionFailed("Unable to create video track.")
@@ -1392,8 +1408,47 @@ public actor VideoMergeEngine {
       )
     }
 
-    let audioSchedules =
-      compAudioTrack.map { [AudioLaneVolumeSchedule(track: $0, initialVolume: 1.0)] } ?? []
+    let audioSchedules: [AudioLaneVolumeSchedule]
+    if let compAudioTrack {
+      let firstGain = clipGains.first ?? 1.0
+      var schedule = AudioLaneVolumeSchedule(track: compAudioTrack, initialVolume: firstGain)
+      let hasCustomGains = clipGains.contains { gain in
+        return abs(gain - 1.0) > 0.001
+      }
+
+      if hasCustomGains {
+        for (index, segmentRange) in segmentRanges.enumerated() {
+          let gain: Float
+          if index < clipGains.count {
+            gain = clipGains[index]
+          } else {
+            gain = 1.0
+          }
+
+          if index == 0 {
+            schedule.setVolume(gain, at: .zero)
+          } else {
+            let previousGain = clipGains[index - 1]
+            let microRampSeconds = min(0.015, max(0, segmentRange.duration.seconds * 0.25))
+            if abs(gain - previousGain) > 0.001, microRampSeconds > 0.001 {
+              let rampDuration = CMTime(
+                seconds: microRampSeconds,
+                preferredTimescale: Self.compositionTimescale
+              )
+              let rampRange = CMTimeRange(start: segmentRange.start, duration: rampDuration)
+              schedule.addRamp(from: previousGain, to: gain, timeRange: rampRange)
+            } else {
+              schedule.setVolume(gain, at: segmentRange.start)
+            }
+          }
+        }
+      }
+
+      audioSchedules = [schedule]
+    } else {
+      audioSchedules = []
+    }
+
     return (videoInstructions, audioSchedules)
   }
 
@@ -1402,7 +1457,8 @@ public actor VideoMergeEngine {
     trackInfos: [LoadedTrackInfo],
     transforms: [CGAffineTransform],
     renderSize: CGSize,
-    configuration: MergeConfiguration
+    configuration: MergeConfiguration,
+    clipGains: [Float]
   ) async throws -> ([AVVideoCompositionInstruction], [AudioLaneVolumeSchedule]) {
     let videoTracks = addTracks(to: composition, mediaType: .video, count: 2)
     guard videoTracks.count == 2 else {
@@ -1417,10 +1473,11 @@ public actor VideoMergeEngine {
       audioTracks = []
     }
 
+    let firstGain = clipGains.first ?? 1.0
     var audioSchedules: [AudioLaneVolumeSchedule] = []
     if audioTracks.count == 2 {
-      var laneZero = AudioLaneVolumeSchedule(track: audioTracks[0], initialVolume: 1.0)
-      laneZero.setVolume(1.0, at: .zero)
+      var laneZero = AudioLaneVolumeSchedule(track: audioTracks[0], initialVolume: firstGain)
+      laneZero.setVolume(firstGain, at: .zero)
       var laneOne = AudioLaneVolumeSchedule(track: audioTracks[1], initialVolume: 0.0)
       laneOne.setVolume(0.0, at: .zero)
       audioSchedules = [laneZero, laneOne]
@@ -1491,6 +1548,13 @@ public actor VideoMergeEngine {
     var videoInstructions: [AVVideoCompositionInstruction] = []
     for index in 0..<trackInfos.count {
       let lane = index % 2
+      let currentGain: Float
+      if index < clipGains.count {
+        currentGain = clipGains[index]
+      } else {
+        currentGain = 1.0
+      }
+
       let passStart: CMTime
       if index == 0 {
         passStart = CMTime(value: 0, timescale: Self.compositionTimescale)
@@ -1525,7 +1589,9 @@ public actor VideoMergeEngine {
       // Reset audio volume at the start of a clip if no incoming ramp handled it.
       if audioSchedules.count == 2 {
         if index > 0, CMTimeCompare(transitionDurations[index - 1], .zero) <= 0 {
-          audioSchedules[lane].setVolume(1.0, at: clipStarts[index])
+          let previousLane = (index - 1) % 2
+          audioSchedules[previousLane].setVolume(0.0, at: clipStarts[index])
+          audioSchedules[lane].setVolume(currentGain, at: clipStarts[index])
         }
       }
 
@@ -1541,6 +1607,13 @@ public actor VideoMergeEngine {
 
       let transRange = CMTimeRange(start: clipStarts[index + 1], end: clipEnds[index])
       let nextLane = (index + 1) % 2
+      let nextGain: Float
+      if index + 1 < clipGains.count {
+        nextGain = clipGains[index + 1]
+      } else {
+        nextGain = 1.0
+      }
+
       videoInstructions.append(
         contentsOf: makeTransitionInstructions(
           style: configuration.transitionStyle,
@@ -1558,13 +1631,13 @@ public actor VideoMergeEngine {
       // Audio crossfade across the transition window.
       if audioSchedules.count == 2 {
         audioSchedules[lane].addRamp(
-          from: 1.0,
+          from: currentGain,
           to: 0.0,
           timeRange: transRange
         )
         audioSchedules[nextLane].addRamp(
           from: 0.0,
-          to: 1.0,
+          to: nextGain,
           timeRange: transRange
         )
       }
@@ -1813,6 +1886,229 @@ public actor VideoMergeEngine {
     }
 
     throw VideoMergeError.exportFailed(lastError?.localizedDescription ?? "Unknown export error.")
+  }
+
+  // MARK: - Loud-Outlier Audio Leveling
+
+  /// Minimum loudness spread across active clips (in dB) required before any automatic outlier
+  /// attenuation engages, keeping normal same-session clips on the lossless Passthrough path.
+  public nonisolated static let outlierLoudnessSpreadThresholdDB: Double = 6.0
+
+  /// Minimum excess above the lower-median baseline (in dB) before an individual clip is attenuated.
+  public nonisolated static let outlierClipExcessTriggerDB: Double = 3.0
+
+  /// Maximum gain reduction (in dB) applied to any loud outlier clip so audio is never crushed.
+  public nonisolated static let maxOutlierAttenuationDB: Double = 6.0
+
+  /// Computes linear `AVAudioMix` volume multipliers (`0.5...1.0`) across clips from their gated
+  /// RMS loudness measurements in dBFS (`nil` for muted, audio-less, or silent clips).
+  public nonisolated static func computeOutlierAttenuationGains(
+    loudnessDBFS: [Double?]
+  ) -> [Float] {
+    let activeLevels = loudnessDBFS.compactMap { $0 }
+    guard activeLevels.count >= 2 else {
+      return Array(repeating: 1.0, count: loudnessDBFS.count)
+    }
+
+    let sortedLevels = activeLevels.sorted()
+    let minDB = sortedLevels[0]
+    let maxDB = sortedLevels[sortedLevels.count - 1]
+    let spreadDB = maxDB - minDB
+    guard spreadDB > outlierLoudnessSpreadThresholdDB else {
+      return Array(repeating: 1.0, count: loudnessDBFS.count)
+    }
+
+    let baselineDB = sortedLevels[(sortedLevels.count - 1) / 2]
+    var gains: [Float] = []
+    gains.reserveCapacity(loudnessDBFS.count)
+
+    for maybeLevel in loudnessDBFS {
+      guard let level = maybeLevel else {
+        gains.append(1.0)
+        continue
+      }
+
+      let excessDB = level - baselineDB
+      if excessDB > outlierClipExcessTriggerDB {
+        let reductionDB = min(maxOutlierAttenuationDB, excessDB)
+        let linearGain = Float(pow(10.0, -reductionDB / 20.0))
+        gains.append(max(0.0, min(1.0, linearGain)))
+      } else {
+        gains.append(1.0)
+      }
+    }
+
+    return gains
+  }
+
+  private nonisolated static func measureOutlierAttenuationGains(
+    for trackInfos: [LoadedTrackInfo]
+  ) -> [Float] {
+    let activeAudioCount = trackInfos.filter { $0.audioTrack != nil }.count
+    guard activeAudioCount >= 2 else {
+      return Array(repeating: 1.0, count: trackInfos.count)
+    }
+
+    var levels: [Double?] = []
+    levels.reserveCapacity(trackInfos.count)
+    for info in trackInfos {
+      guard let audioTrack = info.audioTrack else {
+        levels.append(nil)
+        continue
+      }
+
+      let level = measureClipLoudnessDBFS(
+        asset: info.asset,
+        audioTrack: audioTrack,
+        timeRange: info.videoTimeRange
+      )
+      levels.append(level)
+    }
+
+    return computeOutlierAttenuationGains(loudnessDBFS: levels)
+  }
+
+  /// Streams mono 16 kHz Float32 PCM chunks in small fixed-size buffers to compute gated 400 ms
+  /// window RMS loudness in dBFS without buffering full audio tracks in Share Extension memory.
+  nonisolated static func measureClipLoudnessDBFS(
+    asset: AVAsset,
+    audioTrack: AVAssetTrack,
+    timeRange: CMTimeRange
+  ) -> Double? {
+    guard
+      timeRange.isValid,
+      timeRange.duration.isNumeric,
+      CMTimeCompare(timeRange.duration, .zero) > 0,
+      let reader = try? AVAssetReader(asset: asset)
+    else {
+      return nil
+    }
+
+    let maxSampledDuration = CMTime(seconds: 60.0, preferredTimescale: compositionTimescale)
+    let sampledDuration = CMTimeMinimum(timeRange.duration, maxSampledDuration)
+    reader.timeRange = CMTimeRange(start: timeRange.start, duration: sampledDuration)
+
+    let outputSettings: [String: Any] = [
+      AVFormatIDKey: kAudioFormatLinearPCM,
+      AVSampleRateKey: 16_000,
+      AVNumberOfChannelsKey: 1,
+      AVLinearPCMBitDepthKey: 32,
+      AVLinearPCMIsFloatKey: true,
+      AVLinearPCMIsBigEndianKey: false,
+      AVLinearPCMIsNonInterleaved: false,
+    ]
+    let output = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: outputSettings)
+    output.alwaysCopiesSampleData = false
+    guard reader.canAdd(output) else {
+      return nil
+    }
+
+    reader.add(output)
+    guard reader.startReading() else {
+      return nil
+    }
+
+    let windowTargetSamples = 6_400
+    let minimumPartialWindowSamples = 800
+    let silenceGateMeanSquare = 1.0e-6
+
+    var windowSumSquares: Double = 0
+    var windowSampleCount = 0
+    var gatedWindowMeanSquares: [Double] = []
+    let scratchCapacity = 4_096
+    var scratch = [Float](repeating: 0, count: scratchCapacity)
+    let floatSize = MemoryLayout<Float>.size
+
+    while reader.status == .reading {
+      var didFinishStream = false
+      autoreleasepool {
+        guard let sampleBuffer = output.copyNextSampleBuffer() else {
+          didFinishStream = true
+          return
+        }
+
+        guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else {
+          return
+        }
+
+        let totalBytes = CMBlockBufferGetDataLength(blockBuffer)
+        let totalFloats = totalBytes / floatSize
+        guard totalFloats > 0 else {
+          return
+        }
+
+        var floatOffset = 0
+        while floatOffset < totalFloats {
+          let chunkFloats = min(scratchCapacity, totalFloats - floatOffset)
+          let byteOffset = floatOffset * floatSize
+          let byteCount = chunkFloats * floatSize
+          let status = scratch.withUnsafeMutableBytes { rawBuffer -> OSStatus in
+            guard let baseAddress = rawBuffer.baseAddress else {
+              return -1
+            }
+
+            return CMBlockBufferCopyDataBytes(
+              blockBuffer,
+              atOffset: byteOffset,
+              dataLength: byteCount,
+              destination: baseAddress
+            )
+          }
+
+          if status != kCMBlockBufferNoErr {
+            break
+          }
+
+          for sampleIndex in 0..<chunkFloats {
+            let sample = Double(scratch[sampleIndex])
+            if sample.isFinite {
+              windowSumSquares += sample * sample
+              windowSampleCount += 1
+              if windowSampleCount >= windowTargetSamples {
+                let meanSquare = windowSumSquares / Double(windowSampleCount)
+                if meanSquare >= silenceGateMeanSquare {
+                  gatedWindowMeanSquares.append(meanSquare)
+                }
+
+                windowSumSquares = 0
+                windowSampleCount = 0
+              }
+            }
+          }
+
+          floatOffset += chunkFloats
+        }
+      }
+
+      if didFinishStream {
+        break
+      }
+    }
+
+    if reader.status == .reading {
+      reader.cancelReading()
+    }
+
+    if windowSampleCount >= minimumPartialWindowSamples {
+      let meanSquare = windowSumSquares / Double(windowSampleCount)
+      if meanSquare >= silenceGateMeanSquare {
+        gatedWindowMeanSquares.append(meanSquare)
+      }
+    }
+
+    guard !gatedWindowMeanSquares.isEmpty else {
+      return nil
+    }
+
+    let overallMeanSquare =
+      gatedWindowMeanSquares.reduce(0.0, +) / Double(gatedWindowMeanSquares.count)
+    guard overallMeanSquare > 0 else {
+      return nil
+    }
+
+    let rms = sqrt(overallMeanSquare)
+    let dbFS = 20.0 * log10(rms)
+    return max(-60.0, min(0.0, dbFS))
   }
 
   // MARK: - PhotoKit Saving and Metadata Matching

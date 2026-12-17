@@ -49,6 +49,7 @@ enum TestVideoFixtureFactory {
     transform: CGAffineTransform = .identity,
     includeAudio: Bool = false,
     audioDuration: TimeInterval? = nil,
+    audioSineAmplitude: Double = 0.0,
     isHDRHLG: Bool = false,
     creationDate: Date? = nil,
     locationISO6709: String? = nil
@@ -124,7 +125,8 @@ enum TestVideoFixtureFactory {
         pixelBuffer: pixelBuffer,
         totalFrames: totalFrames,
         fps: fps,
-        duration: effectiveAudioDuration
+        duration: effectiveAudioDuration,
+        audioSineAmplitude: audioSineAmplitude
       )
     } else {
       try await writeLegacy(
@@ -134,7 +136,8 @@ enum TestVideoFixtureFactory {
         pixelBuffer: pixelBuffer,
         totalFrames: totalFrames,
         fps: fps,
-        duration: effectiveAudioDuration
+        duration: effectiveAudioDuration,
+        audioSineAmplitude: audioSineAmplitude
       )
     }
 
@@ -154,7 +157,8 @@ enum TestVideoFixtureFactory {
     pixelBuffer: CVPixelBuffer,
     totalFrames: Int,
     fps: Int32,
-    duration: TimeInterval
+    duration: TimeInterval,
+    audioSineAmplitude: Double
   ) async throws {
     let videoReceiver = writer.inputPixelBufferReceiver(
       for: videoInput,
@@ -195,10 +199,11 @@ enum TestVideoFixtureFactory {
           try await videoReceiver.append(readOnlyFrame, with: pts)
           frameIndex += 1
         } else {
-          let (sampleBuffer, sampleCount) = try makeSilentAudioChunk(
+          let (sampleBuffer, sampleCount) = try makeAudioChunk(
             formatDescription: formatDescription,
             offset: audioOffset,
-            totalSamples: totalSamples
+            totalSamples: totalSamples,
+            sineAmplitude: audioSineAmplitude
           )
           let readySample = CMReadySampleBuffer(unsafeBuffer: sampleBuffer)
           try await audioReceiver.append(readySample)
@@ -225,7 +230,8 @@ enum TestVideoFixtureFactory {
     pixelBuffer: CVPixelBuffer,
     totalFrames: Int,
     fps: Int32,
-    duration: TimeInterval
+    duration: TimeInterval,
+    audioSineAmplitude: Double
   ) async throws {
     let adaptor = AVAssetWriterInputPixelBufferAdaptor(
       assetWriterInput: videoInput,
@@ -282,10 +288,11 @@ enum TestVideoFixtureFactory {
             audioBox.value.requestMediaDataWhenReady(on: queue) {
               do {
                 while audioBox.value.isReadyForMoreMediaData && offset < totalSamples {
-                  let (sampleBuffer, sampleCount) = try makeSilentAudioChunk(
+                  let (sampleBuffer, sampleCount) = try makeAudioChunk(
                     formatDescription: formatDescription,
                     offset: offset,
-                    totalSamples: totalSamples
+                    totalSamples: totalSamples,
+                    sineAmplitude: audioSineAmplitude
                   )
                   _ = audioBox.value.append(sampleBuffer)
                   offset += sampleCount
@@ -312,16 +319,19 @@ enum TestVideoFixtureFactory {
     }
   }
 
-  private static func makeSilentAudioChunk(
+  private static func makeAudioChunk(
     formatDescription: CMAudioFormatDescription,
     offset: Int,
-    totalSamples: Int
+    totalSamples: Int,
+    sineAmplitude: Double
   ) throws -> (sampleBuffer: CMSampleBuffer, sampleCount: Int) {
     let sampleCount = min(audioChunkSize, totalSamples - offset)
     let pts = CMTime(value: CMTimeValue(offset), timescale: CMTimeScale(audioSampleRate))
-    let sampleBuffer = try makeSilentAudioSampleBuffer(
+    let sampleBuffer = try makeAudioSampleBuffer(
       formatDescription: formatDescription,
       sampleCount: sampleCount,
+      sampleOffset: offset,
+      sineAmplitude: sineAmplitude,
       presentationTimeStamp: pts
     )
     return (sampleBuffer, sampleCount)
@@ -410,9 +420,11 @@ enum TestVideoFixtureFactory {
     return formatDescription
   }
 
-  private static func makeSilentAudioSampleBuffer(
+  private static func makeAudioSampleBuffer(
     formatDescription: CMAudioFormatDescription,
     sampleCount: Int,
+    sampleOffset: Int,
+    sineAmplitude: Double,
     presentationTimeStamp: CMTime
   ) throws -> CMSampleBuffer {
     let byteCount = sampleCount * MemoryLayout<Int16>.size
@@ -425,21 +437,49 @@ enum TestVideoFixtureFactory {
       customBlockSource: nil,
       offsetToData: 0,
       dataLength: byteCount,
-      flags: 0,
+      flags: kCMBlockBufferAssureMemoryNowFlag,
       blockBufferOut: &blockBuffer
     )
     guard blockStatus == kCMBlockBufferNoErr, let blockBuffer else {
       throw FixtureError.audioFormatFailed
     }
 
-    let fillStatus = CMBlockBufferFillDataBytes(
-      with: 0,
-      blockBuffer: blockBuffer,
-      offsetIntoDestination: 0,
-      dataLength: byteCount
-    )
-    guard fillStatus == kCMBlockBufferNoErr else {
-      throw FixtureError.audioFormatFailed
+    let clampedAmplitude = max(0.0, min(0.98, sineAmplitude))
+    if clampedAmplitude > 0 {
+      var samples = [Int16](repeating: 0, count: sampleCount)
+      let frequency = 440.0
+      let angularStep = (2.0 * Double.pi * frequency) / audioSampleRate
+      let scale = Double(Int16.max) * clampedAmplitude
+      for index in 0..<sampleCount {
+        let phase = Double(sampleOffset + index) * angularStep
+        samples[index] = Int16((sin(phase) * scale).rounded())
+      }
+
+      let replaceStatus = samples.withUnsafeBytes { rawBuffer -> OSStatus in
+        guard let baseAddress = rawBuffer.baseAddress else {
+          return -1
+        }
+
+        return CMBlockBufferReplaceDataBytes(
+          with: baseAddress,
+          blockBuffer: blockBuffer,
+          offsetIntoDestination: 0,
+          dataLength: byteCount
+        )
+      }
+      guard replaceStatus == kCMBlockBufferNoErr else {
+        throw FixtureError.audioFormatFailed
+      }
+    } else {
+      let fillStatus = CMBlockBufferFillDataBytes(
+        with: 0,
+        blockBuffer: blockBuffer,
+        offsetIntoDestination: 0,
+        dataLength: byteCount
+      )
+      guard fillStatus == kCMBlockBufferNoErr else {
+        throw FixtureError.audioFormatFailed
+      }
     }
 
     var sampleBuffer: CMSampleBuffer?

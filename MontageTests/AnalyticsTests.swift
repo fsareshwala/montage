@@ -219,6 +219,11 @@ struct AnalyticsTests {
         clipCount: 3,
         autoTrimInterval: .fifteenSeconds
       ),
+      .shareClipMuteToggled(
+        isMuted: true,
+        mutedClipCount: 1,
+        clipCount: 3
+      ),
       .shareDismissed(
         ShareDismissedPayload(
           clipCount: 2,
@@ -277,10 +282,10 @@ struct AnalyticsTests {
   @Test("Every AnalyticsEvent and AnalyticsUserProperty conforms to GA4 naming and size limits")
   func eventAndUserPropertySchemaConformsToGA4Limits() {
     let events = Self.sampleEventsCoveringAllCases
-    #expect(events.count == 19)
+    #expect(events.count == 20)
 
     let uniqueEventNames = Set(events.map(\.name))
-    #expect(uniqueEventNames.count == 19)
+    #expect(uniqueEventNames.count == 20)
 
     for event in events {
       #expect(event.name.count <= AnalyticsEvent.maxNameLength)

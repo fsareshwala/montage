@@ -2904,6 +2904,154 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     #expect(abs(loaded[1].duration - 3.0) < 0.25)
   }
 
+  @Test("computeOutlierAttenuationGains preserves passthrough within 6 dB and caps loud outlier reduction at 6 dB")
+  func computeOutlierAttenuationGainsMath() {
+    // Spread <= 6 dB -> untouched unity gains so lossless Passthrough stays eligible.
+    let closeGains = VideoMergeEngine.computeOutlierAttenuationGains(
+      loudnessDBFS: [-20.0, -16.5, -14.2]
+    )
+    #expect(closeGains == [1.0, 1.0, 1.0])
+
+    // 2 clips with 16 dB spread -> loud clip capped at -6 dB (~0.5012), quiet clip untouched.
+    let twoClipOutlier = VideoMergeEngine.computeOutlierAttenuationGains(
+      loudnessDBFS: [-26.0, -10.0]
+    )
+    #expect(twoClipOutlier[0] == 1.0)
+    #expect(abs(twoClipOutlier[1] - Float(pow(10.0, -6.0 / 20.0))) < 0.002)
+
+    // 4 clips where 1 clip is a quiet whisper (-38 dBFS) and 3 are normal (-18 dBFS) -> normal clips stay at 1.0.
+    let singleWhisperOutlier = VideoMergeEngine.computeOutlierAttenuationGains(
+      loudnessDBFS: [-38.0, -18.0, -18.0, -17.5]
+    )
+    #expect(singleWhisperOutlier == [1.0, 1.0, 1.0, 1.0])
+
+    // 4 clips where 1 clip is a loud scream (-6 dBFS) and 3 are normal (-20 dBFS) -> only loud outlier reduced.
+    let singleScreamOutlier = VideoMergeEngine.computeOutlierAttenuationGains(
+      loudnessDBFS: [-20.0, -6.0, nil, -19.5]
+    )
+    #expect(singleScreamOutlier[0] == 1.0)
+    #expect(abs(singleScreamOutlier[1] - Float(pow(10.0, -6.0 / 20.0))) < 0.002)
+    #expect(singleScreamOutlier[2] == 1.0)
+    #expect(singleScreamOutlier[3] == 1.0)
+  }
+
+  @Test("End-to-end audio outlier leveling tames loud clips while per-clip muting silences muted clip spans")
+  func endToEndAudioOutlierLevelingAndPerClipMuting() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let quietURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "quiet_sine.mov",
+      duration: 1.2,
+      includeAudio: true,
+      audioSineAmplitude: 0.04
+    )
+    let similarQuietURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "similar_quiet_sine.mov",
+      duration: 1.2,
+      includeAudio: true,
+      audioSineAmplitude: 0.05
+    )
+    let loudURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "loud_sine.mov",
+      duration: 1.2,
+      includeAudio: true,
+      audioSineAmplitude: 0.85
+    )
+
+    let quietClip = makeClipItem(from: quietURL, duration: 1.2)
+    let similarQuietClip = makeClipItem(from: similarQuietURL, duration: 1.2)
+    let loudClip = makeClipItem(from: loudURL, duration: 1.2)
+
+    let engine = VideoMergeEngine()
+
+    // 1. Two clips within ~2 dB stay eligible for lossless Passthrough.
+    let closeEligible = try await engine.canUsePassthroughExport(
+      clips: [quietClip, similarQuietClip],
+      configuration: MergeConfiguration()
+    )
+    #expect(closeEligible == true)
+
+    // 2. Quiet (~-31 dBFS) + Loud (~-4.5 dBFS) diverge by > 20 dB -> disables passthrough and attenuates loud clip.
+    let outlierEligible = try await engine.canUsePassthroughExport(
+      clips: [quietClip, loudClip],
+      configuration: MergeConfiguration()
+    )
+    #expect(outlierEligible == false)
+
+    let rawLoudAsset = AVURLAsset(url: loudURL)
+    let rawLoudAudioTrack = try #require(
+      try await rawLoudAsset.loadTracks(withMediaType: .audio).first
+    )
+    let rawLoudDB = try #require(
+      VideoMergeEngine.measureClipLoudnessDBFS(
+        asset: rawLoudAsset,
+        audioTrack: rawLoudAudioTrack,
+        timeRange: CMTimeRange(
+          start: .zero,
+          duration: CMTime(seconds: 1.0, preferredTimescale: 600)
+        )
+      )
+    )
+
+    let leveledOutURL = dir.appendingPathComponent("leveled_out.mov")
+    _ = try await engine.mergeToFile(
+      clips: [quietClip, loudClip],
+      configuration: MergeConfiguration(),
+      outputURL: leveledOutURL
+    )
+    let leveledAsset = AVURLAsset(url: leveledOutURL)
+    let leveledAudioTrack = try #require(
+      try await leveledAsset.loadTracks(withMediaType: .audio).first
+    )
+    let leveledSecondHalfDB = try #require(
+      VideoMergeEngine.measureClipLoudnessDBFS(
+        asset: leveledAsset,
+        audioTrack: leveledAudioTrack,
+        timeRange: CMTimeRange(
+          start: CMTime(seconds: 1.3, preferredTimescale: 600),
+          duration: CMTime(seconds: 0.9, preferredTimescale: 600)
+        )
+      )
+    )
+    #expect(leveledSecondHalfDB < rawLoudDB - 4.0)
+
+    // 3. Muting the loud clip silences its entire span while keeping the first clip audible.
+    let mutedOutURL = dir.appendingPathComponent("muted_second.mov")
+    _ = try await engine.mergeToFile(
+      clips: [quietClip, loudClip.withMuted(true)],
+      configuration: MergeConfiguration(),
+      outputURL: mutedOutURL
+    )
+    let mutedAsset = AVURLAsset(url: mutedOutURL)
+    let mutedAudioTrack = try #require(
+      try await mutedAsset.loadTracks(withMediaType: .audio).first
+    )
+    let firstHalfDB = VideoMergeEngine.measureClipLoudnessDBFS(
+      asset: mutedAsset,
+      audioTrack: mutedAudioTrack,
+      timeRange: CMTimeRange(
+        start: .zero,
+        duration: CMTime(seconds: 1.0, preferredTimescale: 600)
+      )
+    )
+    let mutedSecondHalfDB = VideoMergeEngine.measureClipLoudnessDBFS(
+      asset: mutedAsset,
+      audioTrack: mutedAudioTrack,
+      timeRange: CMTimeRange(
+        start: CMTime(seconds: 1.35, preferredTimescale: 600),
+        duration: CMTime(seconds: 0.8, preferredTimescale: 600)
+      )
+    )
+    #expect(firstHalfDB != nil)
+    #expect(mutedSecondHalfDB == nil)
+  }
+
   @Test("Slo-Mo TimeScaledSegment ramps stretch playback duration cleanly, and mixed HDR HLG + SDR merges export without passthrough")
   func sloMoTimeScalingAndHdrSdrMix() async throws {
     let dir = try makeTempDirectory()
