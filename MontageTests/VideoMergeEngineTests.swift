@@ -2815,6 +2815,116 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     #expect(mixedResult.didDeleteAssets == true)
   }
 
+  @Test("mergeAndSave excludes trailing source clips completely removed by Auto-Trim from cleanup identifiers")
+  func mergeAndSaveExcludesClipsCompletelyRemovedByAutoTrimFromSourceCleanup() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let url1 = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "clip1.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 3.0,
+      color: .red
+    )
+    let url2 = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "clip2.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 3.0,
+      color: .green
+    )
+    let url3 = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "clip3.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 3.0,
+      color: .blue
+    )
+
+    let clips = [
+      ClipItem(
+        fileURL: url1,
+        assetLocalIdentifier: "ASSET-KEPT",
+        hasResolvedPhotoAsset: true,
+        duration: 3.0,
+        naturalSize: CGSize(width: 160, height: 90)
+      ),
+      ClipItem(
+        fileURL: url2,
+        assetLocalIdentifier: "ASSET-PARTIAL",
+        hasResolvedPhotoAsset: true,
+        duration: 3.0,
+        naturalSize: CGSize(width: 160, height: 90)
+      ),
+      ClipItem(
+        fileURL: url3,
+        assetLocalIdentifier: "ASSET-REMOVED",
+        hasResolvedPhotoAsset: true,
+        duration: 3.0,
+        naturalSize: CGSize(width: 160, height: 90)
+      ),
+    ]
+
+    let mockPhotoLibrary = MockPhotoLibraryController(
+      initialStatus: .authorized,
+      promptResult: .authorized
+    ) { pendingClips in
+      return pendingClips
+    }
+    let engine = VideoMergeEngine(
+      assetExporter: MockVideoAssetExporter(results: [.success, .success, .success]),
+      photoLibrary: mockPhotoLibrary
+    )
+
+    // Instant cuts: 3s + 3s + 3s = 9s trimmed to 5s cuts out Clip 3 (6s..<9s) completely.
+    let instantCutResult = try await engine.mergeAndSave(
+      clips: clips,
+      configuration: MergeConfiguration(
+        transitionStyle: .none,
+        deleteSourceClipsAfterMerge: true,
+        autoTrimEnabled: true,
+        autoTrimInterval: .fiveSeconds
+      )
+    )
+    #expect(instantCutResult.sourceAssetIdentifiers == ["ASSET-KEPT", "ASSET-PARTIAL"])
+
+    // Transitions (0.5s overlap): Clip 1 = 0..<3.0, Clip 2 = 2.5..<5.5, Clip 3 = 5.0..<8.0.
+    // Trimming to 5.0s leaves zero overlap with Clip 3, so ASSET-REMOVED remains excluded.
+    let transitionExcludedResult = try await engine.mergeAndSave(
+      clips: clips,
+      configuration: MergeConfiguration(
+        transitionStyle: .crossDissolve,
+        deleteSourceClipsAfterMerge: true,
+        autoTrimEnabled: true,
+        autoTrimInterval: .fiveSeconds
+      )
+    )
+    #expect(transitionExcludedResult.sourceAssetIdentifiers == ["ASSET-KEPT", "ASSET-PARTIAL"])
+
+    // Duplicate asset check: if Clip 3 reuses ASSET-KEPT (which contributed in Clip 1), ASSET-KEPT stays.
+    var duplicateClips = clips
+    duplicateClips[2] = ClipItem(
+      fileURL: url3,
+      assetLocalIdentifier: "ASSET-KEPT",
+      hasResolvedPhotoAsset: true,
+      duration: 3.0,
+      naturalSize: CGSize(width: 160, height: 90)
+    )
+    let duplicateResult = try await engine.mergeAndSave(
+      clips: duplicateClips,
+      configuration: MergeConfiguration(
+        transitionStyle: .none,
+        deleteSourceClipsAfterMerge: true,
+        autoTrimEnabled: true,
+        autoTrimInterval: .fiveSeconds
+      )
+    )
+    #expect(duplicateResult.sourceAssetIdentifiers == ["ASSET-KEPT", "ASSET-PARTIAL"])
+  }
+
   @Test("Live Photos load alongside videos while static images are skipped, and match PhotoKit Live Photo metadata")
   func livePhotoMixedLoadingAndMetadataResolution() async throws {
     let dir = try makeTempDirectory()
