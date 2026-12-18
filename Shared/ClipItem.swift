@@ -659,6 +659,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
   public let creationDate: Date?
   public let location: CLLocation?
   public let filename: String?
+  public let nominalFrameRate: Float?
   public let isMuted: Bool
   public let scaledSegments: [TimeScaledSegment]?
 
@@ -675,6 +676,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     creationDate: Date? = nil,
     location: CLLocation? = nil,
     filename: String? = nil,
+    nominalFrameRate: Float? = nil,
     isMuted: Bool = false,
     scaledSegments: [TimeScaledSegment]? = nil
   ) {
@@ -698,6 +700,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     self.creationDate = creationDate
     self.location = location
     self.filename = filename
+    self.nominalFrameRate = nominalFrameRate
     self.isMuted = isMuted
     self.scaledSegments = scaledSegments
   }
@@ -754,6 +757,16 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     }
   }
 
+  /// Indicates whether the clip's underlying video track was captured at a high frame rate
+  /// (`>= 90` fps, such as 120 fps or 240 fps iPhone Slo-Mo recordings).
+  public var isHighFrameRateSource: Bool {
+    guard let nominalFrameRate else {
+      return false
+    }
+
+    return nominalFrameRate >= 90
+  }
+
   /// Returns a copy of this clip enriched with resolved PhotoKit asset metadata while preserving
   /// any existing creation date or location when PhotoKit values are absent.
   public func updatingPhotoAsset(
@@ -774,6 +787,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       creationDate: resolvedDate ?? creationDate,
       location: resolvedLocation ?? location,
       filename: filename,
+      nominalFrameRate: nominalFrameRate,
       isMuted: isMuted,
       scaledSegments: scaledSegments
     )
@@ -794,6 +808,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       creationDate: creationDate,
       location: location,
       filename: filename,
+      nominalFrameRate: nominalFrameRate,
       isMuted: muted,
       scaledSegments: scaledSegments
     )
@@ -828,6 +843,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       creationDate: creationDate,
       location: location,
       filename: filename,
+      nominalFrameRate: nominalFrameRate,
       isMuted: isMuted,
       scaledSegments: segments
     )

@@ -78,9 +78,10 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
   track ends while extending the final instruction through `composition.duration` so mixed
   video/audio timescale rounding never leaves an uninstructed tail.
 - **Slo-Mo speed-ramp preservation:** Resolves PhotoKit `.videoHighFrameRate` `AVComposition`
-  time-scaled segments (`TimeScaledSegment`) when unbaked and applies segment-by-segment
-  `scaleTimeRange` across video and audio tracks so 1x -> slow-motion -> 1x speed ramps and audio
-  sync remain intact.
+  time-scaled segments (`TimeScaledSegment`) when unbaked (including unbaked high-frame-rate files
+  shared without a `PHPicker` identifier whose raw capture length is shorter than PhotoKit's slowed
+  `PHAsset.duration`) and applies segment-by-segment `scaleTimeRange` across video and audio tracks
+  so 1x -> slow-motion -> 1x speed ramps and audio sync remain intact.
 - **Mixed HDR/SDR color management:** `VideoColorProfile` classifies `HLG` / `PQ` HDR vs. `SDR`
   tracks from `CMFormatDescription` transfer extensions. Prevents mismatched HDR+SDR raw passthrough
   splices; when any clip is HDR and re-encoding is required, exports Rec. 2020 HLG via

@@ -2399,6 +2399,8 @@ public actor VideoMergeEngine {
 
   // MARK: - PhotoKit Saving and Metadata Matching
 
+  nonisolated static let maxSloMoStretchFactor: Double = 9.0
+
   nonisolated struct PhotoAssetCandidate: Sendable {
     let localIdentifier: String
     let duration: TimeInterval
@@ -2407,6 +2409,7 @@ public actor VideoMergeEngine {
     let creationDate: Date?
     let location: CLLocation?
     let isLivePhoto: Bool
+    let isHighFrameRateVideo: Bool
     private let resourceFilenamesProvider: @Sendable () -> [String]
 
     init(
@@ -2417,6 +2420,7 @@ public actor VideoMergeEngine {
       creationDate: Date?,
       location: CLLocation?,
       isLivePhoto: Bool = false,
+      isHighFrameRateVideo: Bool = false,
       resourceFilenamesProvider: @escaping @Sendable () -> [String]
     ) {
       self.localIdentifier = localIdentifier
@@ -2426,6 +2430,7 @@ public actor VideoMergeEngine {
       self.creationDate = creationDate
       self.location = location
       self.isLivePhoto = isLivePhoto
+      self.isHighFrameRateVideo = isHighFrameRateVideo
       self.resourceFilenamesProvider = resourceFilenamesProvider
     }
 
@@ -2546,6 +2551,8 @@ public actor VideoMergeEngine {
     let compatibility = resourceCompatibility
     let assetBox = UncheckedSendableBox(asset)
     let isLivePhoto = asset.mediaType == .image && asset.mediaSubtypes.contains(.photoLive)
+    let isHighFrameRateVideo =
+      asset.mediaType == .video && asset.mediaSubtypes.contains(.videoHighFrameRate)
     return PhotoAssetCandidate(
       localIdentifier: asset.localIdentifier,
       duration: asset.duration,
@@ -2553,7 +2560,8 @@ public actor VideoMergeEngine {
       pixelHeight: asset.pixelHeight,
       creationDate: asset.creationDate,
       location: asset.location,
-      isLivePhoto: isLivePhoto
+      isLivePhoto: isLivePhoto,
+      isHighFrameRateVideo: isHighFrameRateVideo
     ) {
       let resources = PHAssetResource.assetResources(for: assetBox.value)
       return resources.compactMap { resource in
@@ -2587,9 +2595,34 @@ public actor VideoMergeEngine {
     let compoundDurationPredicate = NSCompoundPredicate(
       orPredicateWithSubpredicates: durationPredicates
     )
-    let videoClause = NSCompoundPredicate(
-      andPredicateWithSubpredicates: [videoMediaPredicate, compoundDurationPredicate]
-    )
+    var rootClauses: [NSPredicate] = [
+      NSCompoundPredicate(
+        andPredicateWithSubpredicates: [videoMediaPredicate, compoundDurationPredicate]
+      )
+    ]
+
+    let highFrameRateClips = unresolvedClips.filter { clip in
+      return clip.isHighFrameRateSource && clip.duration > 0
+    }
+
+    if !highFrameRateClips.isEmpty {
+      let hfrMediaPredicate = NSPredicate(
+        format: "mediaType == %d AND ((mediaSubtype & %d) != 0)",
+        PHAssetMediaType.video.rawValue,
+        PHAssetMediaSubtype.videoHighFrameRate.rawValue
+      )
+      let hfrDurationPredicates = highFrameRateClips.map { clip in
+        NSPredicate(
+          format: "duration >= %f AND duration <= %f",
+          max(0, clip.duration - 0.6),
+          clip.duration * Self.maxSloMoStretchFactor + 0.6
+        )
+      }
+      let hfrDurationClause = NSCompoundPredicate(orPredicateWithSubpredicates: hfrDurationPredicates)
+      rootClauses.append(
+        NSCompoundPredicate(andPredicateWithSubpredicates: [hfrMediaPredicate, hfrDurationClause])
+      )
+    }
 
     let hasShortLivePhotoSizedClip = unresolvedClips.contains { clip in
       return clip.duration > 0 && clip.duration <= 6.0
@@ -2601,11 +2634,13 @@ public actor VideoMergeEngine {
         PHAssetMediaType.image.rawValue,
         PHAssetMediaSubtype.photoLive.rawValue
       )
-      fetchOptions.predicate = NSCompoundPredicate(
-        orPredicateWithSubpredicates: [videoClause, livePhotoClause]
-      )
+      rootClauses.append(livePhotoClause)
+    }
+
+    if rootClauses.count == 1 {
+      fetchOptions.predicate = rootClauses[0]
     } else {
-      fetchOptions.predicate = videoClause
+      fetchOptions.predicate = NSCompoundPredicate(orPredicateWithSubpredicates: rootClauses)
     }
 
     let fetchResult = PHAsset.fetchAssets(with: fetchOptions)
@@ -2806,14 +2841,23 @@ public actor VideoMergeEngine {
       }
 
       let durationDelta = abs(candidate.duration - clip.duration)
+      var isUnbakedSloMoCandidate = false
       if candidate.isLivePhoto {
         guard clip.duration > 0, clip.duration <= 6.0 else {
           continue
         }
-      } else {
-        guard durationDelta <= 0.6 else {
+      } else if durationDelta > 0.6 {
+        let allowsUnbakedSloMoStretch =
+          candidate.isHighFrameRateVideo
+          && clip.isHighFrameRateSource
+          && clip.duration > 0
+          && candidate.duration >= clip.duration - 0.6
+          && candidate.duration <= clip.duration * Self.maxSloMoStretchFactor + 0.6
+        guard allowsUnbakedSloMoStretch else {
           continue
         }
+
+        isUnbakedSloMoCandidate = true
       }
 
       var score = 0
@@ -2842,6 +2886,8 @@ public actor VideoMergeEngine {
       // Duration closeness bonus.
       if candidate.isLivePhoto {
         score += 20
+      } else if isUnbakedSloMoCandidate {
+        score += 15
       } else if durationDelta <= 0.15 {
         score += 25
       } else if durationDelta <= 0.35 {
@@ -2906,11 +2952,15 @@ public actor VideoMergeEngine {
         continue
       }
 
+      if isUnbakedSloMoCandidate, !hasNameMatch, !(hasExactDateMatch && matchesDims) {
+        continue
+      }
+
       // Reusing an already-claimed PHAsset is reserved for true duplicate selections (such as the
       // same clip shared initially and picked again via Add Video).
       if isClaimed {
         let closeDuration: Bool
-        if candidate.isLivePhoto {
+        if candidate.isLivePhoto || isUnbakedSloMoCandidate {
           closeDuration = true
         } else {
           closeDuration = durationDelta <= 0.15
@@ -3028,6 +3078,7 @@ public actor VideoMergeEngine {
     async let trackSegmentsTask = videoTrack.load(.segments)
     async let naturalSizeTask = videoTrack.load(.naturalSize)
     async let preferredTransformTask = videoTrack.load(.preferredTransform)
+    async let nominalFrameRateTask = videoTrack.load(.nominalFrameRate)
     async let creationDateTask = loadCreationDate(from: asset)
     async let locationTask = extractLocation(from: asset)
 
@@ -3050,6 +3101,7 @@ public actor VideoMergeEngine {
 
     let naturalSize = try await naturalSizeTask
     let preferredTransform = try await preferredTransformTask
+    let nominalFrameRate = try? await nominalFrameRateTask
     let creationDate = await creationDateTask
     let location = await locationTask
     let thumbnail = await thumbnailTask
@@ -3071,7 +3123,8 @@ public actor VideoMergeEngine {
       preferredTransform: preferredTransform,
       creationDate: creationDate,
       location: location,
-      filename: resolvedFilename
+      filename: resolvedFilename,
+      nominalFrameRate: nominalFrameRate
     )
   }
 
