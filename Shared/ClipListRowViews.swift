@@ -51,9 +51,6 @@ struct ClipRowDisplayState: Equatable {
 
 struct WarningBannerDisplayState: Equatable {
   let banner: ShareSheetWarningBanner
-  let isInteractionDisabled: Bool
-  let isAddingClips: Bool
-  let canAddMoreClips: Bool
 }
 
 struct ErrorBannerDisplayState: Equatable {
@@ -188,12 +185,7 @@ struct ClipListSnapshotState: Equatable {
       return nil
     }
 
-    return WarningBannerDisplayState(
-      banner: banner,
-      isInteractionDisabled: isInteractionDisabled,
-      isAddingClips: isAddingClips,
-      canAddMoreClips: canAddMoreClips
-    )
+    return WarningBannerDisplayState(banner: banner)
   }
 }
 

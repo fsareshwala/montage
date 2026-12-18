@@ -1153,7 +1153,8 @@ struct ClipListSnapshotStateTests {
       canAddMoreClips: true
     )
 
-    // Toggle isAddingClips -> only the warning banners (heavyTrim/orientation) reconfigure, NOT clip rows.
+    // Toggle isAddingClips -> warning banners have no inline action pills, so neither static
+    // warning banners nor clip rows need reconfiguring while the section header updates separately.
     let whileAdding = ClipListSnapshotState(
       clipState: clipState,
       configuration: autoTrimConfig,
@@ -1166,10 +1167,34 @@ struct ClipListSnapshotStateTests {
       comparedTo: beforeReorder,
       previousRowIDs: Set(beforeReorder.rowIdentifiers)
     )
-    #expect(addingChanged.contains(.warning(.heavyTrim)))
-    #expect(!addingChanged.contains(.clip(portrait.id)))
-    #expect(!addingChanged.contains(.clip(landscape.id)))
-    #expect(!addingChanged.contains(.clip(untouched.id)))
+    #expect(addingChanged.isEmpty)
+
+    // On a single-clip minimum-count notice, toggling isAddingClips reconfigures ONLY `.error`.
+    var singleClipState = ShareClipListState()
+    singleClipState.load([portrait])
+    let singleNotice = singleClipState.noticeMessage(for: MergeConfiguration())
+    let singleIdle = ClipListSnapshotState(
+      clipState: singleClipState,
+      configuration: MergeConfiguration(),
+      errorMessage: singleNotice,
+      isInteractionDisabled: false,
+      isAddingClips: false,
+      canAddMoreClips: true
+    )
+    let singleAdding = ClipListSnapshotState(
+      clipState: singleClipState,
+      configuration: MergeConfiguration(),
+      errorMessage: singleNotice,
+      isInteractionDisabled: false,
+      isAddingClips: true,
+      canAddMoreClips: true
+    )
+    #expect(
+      singleAdding.reconfiguredRows(
+        comparedTo: singleIdle,
+        previousRowIDs: Set(singleIdle.rowIdentifiers)
+      ) == [.error]
+    )
 
     // Swap first two clips -> portrait & landscape swap orderIndex and orientation reference/mismatch,
     // and untouched changes orientation mismatch status because reference flipped to landscape.

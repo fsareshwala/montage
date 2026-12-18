@@ -174,8 +174,8 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
 - **Multi-clip warnings (`ClipTrimAudit`):** Accounting for transition overlaps, shows a stacked
   amber **Heavy Auto-Trim** or **Clip Will Be Cut Out** banner when any clip loses `> 50%` (or
   `100%`), reporting exact trimmed duration, before/after output durations, and extra footage needed
-  for the next interval, with an inline **Add Video** pill (`PHPickerViewController`) and a prompt
-  to turn off Auto-Trim below.
+  for the next interval alongside a prompt to add clips (via the **Video Clips** header **+ Add**
+  button) or turn off Auto-Trim below.
 - **Single-clip trim:** When 1 clip exceeds an interval with Auto-Trim ON, shows an amber **Single
   Clip Trim** banner (exact trimmed duration + before/after lengths when different), amber row
   badge, **Selected Clip** header, and **Trim and Save**. Otherwise the save button stays disabled
@@ -184,9 +184,9 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
   interval, initialized from host setting) above Save so users can disable or opt into Auto-Trim for
   any merge without mutating `AppSettings`.
 - **Rationale:** Keeps library videos uniform length without silent destructive tail cuts. Showing
-  exact trimmed durations eliminates mental math; docking an always-available per-merge toggle lets
-  users override Auto-Trim on any merge while simplifying heavy-trim warnings to a single **Add
-  Video** action.
+  exact trimmed durations eliminates mental math; docking an always-available per-merge toggle and a
+  header **+ Add** button lets users override Auto-Trim or append footage on any merge while keeping
+  heavy-trim warning banners free of duplicate action pills.
 - **Files:** `Shared/AppSettings.swift`, `Shared/ClipItem.swift`, `Shared/ClipListRowViews.swift`,
   `Shared/VideoMergeEngine.swift`, `Shared/ShareExtensionViewModel.swift`,
   `Shared/ShareExtensionView.swift`, `Shared/ClipListCollectionView.swift`,
