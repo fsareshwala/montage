@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreGraphics
+import CoreMedia
 import Foundation
 import UIKit
 
@@ -62,7 +63,9 @@ final class ClipPreviewViewController: UIViewController {
   private let playerView = PlayerLayerView()
   private var queuePlayer: AVQueuePlayer?
   private var playerLooper: AVPlayerLooper?
+  private var preparationTask: Task<Void, Never>?
   private var readyForDisplayObservation: NSKeyValueObservation?
+  private var isPlaybackRequested = false
 
   var hasActivePlayer: Bool {
     if queuePlayer != nil {
@@ -87,6 +90,7 @@ final class ClipPreviewViewController: UIViewController {
   }
 
   deinit {
+    preparationTask?.cancel()
     readyForDisplayObservation?.invalidate()
     playerLooper?.disableLooping()
     queuePlayer?.pause()
@@ -145,6 +149,7 @@ final class ClipPreviewViewController: UIViewController {
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
+    isPlaybackRequested = true
     preparePlayerIfNeeded()
     queuePlayer?.play()
   }
@@ -161,6 +166,10 @@ final class ClipPreviewViewController: UIViewController {
 
   /// Stops playback and releases AVFoundation decoder buffers immediately.
   func stopAndReleasePlayer() {
+    isPlaybackRequested = false
+    preparationTask?.cancel()
+    preparationTask = nil
+
     readyForDisplayObservation?.invalidate()
     readyForDisplayObservation = nil
 
@@ -175,6 +184,159 @@ final class ClipPreviewViewController: UIViewController {
     playerView.alpha = 0
   }
 
+  /// Builds a playable `AVAsset` for `clip`, preserving PhotoKit Slo-Mo speed ramps via a
+  /// lightweight time-scaled `AVComposition` when `clip.hasTimeScaling` is `true` and falling back
+  /// to a zero-overhead `AVURLAsset` otherwise.
+  nonisolated static func makePreviewAsset(for clip: ClipItem) async -> AVAsset {
+    let sourceAsset = AVURLAsset(url: clip.fileURL)
+    guard clip.hasTimeScaling, let segments = clip.scaledSegments, !segments.isEmpty else {
+      return sourceAsset
+    }
+
+    guard let sourceVideoTrack = try? await sourceAsset.loadTracks(withMediaType: .video).first
+    else {
+      return sourceAsset
+    }
+
+    let videoTrackRange = (try? await sourceVideoTrack.load(.timeRange)) ?? .invalid
+    let preferredTransform =
+      (try? await sourceVideoTrack.load(.preferredTransform)) ?? clip.preferredTransform
+
+    let sourceAudioTrack: AVAssetTrack?
+    let audioTrackRange: CMTimeRange?
+    if clip.isMuted {
+      sourceAudioTrack = nil
+      audioTrackRange = nil
+    } else {
+      let loadedAudioTrack = try? await sourceAsset.loadTracks(withMediaType: .audio).first
+      sourceAudioTrack = loadedAudioTrack
+      if let loadedAudioTrack {
+        audioTrackRange = try? await loadedAudioTrack.load(.timeRange)
+      } else {
+        audioTrackRange = nil
+      }
+    }
+
+    let composition = AVMutableComposition()
+    guard
+      let compVideoTrack = composition.addMutableTrack(
+        withMediaType: .video,
+        preferredTrackID: kCMPersistentTrackID_Invalid
+      )
+    else {
+      return sourceAsset
+    }
+
+    compVideoTrack.preferredTransform = preferredTransform
+
+    let compAudioTrack: AVMutableCompositionTrack?
+    if sourceAudioTrack != nil {
+      compAudioTrack = composition.addMutableTrack(
+        withMediaType: .audio,
+        preferredTrackID: kCMPersistentTrackID_Invalid
+      )
+    } else {
+      compAudioTrack = nil
+    }
+
+    var cursor = CMTime.zero
+    for segment in segments {
+      let effectiveSource: CMTimeRange
+      let effectiveTargetDuration: CMTime
+      if videoTrackRange.isValid, videoTrackRange.duration.isNumeric {
+        let clamped = segment.sourceRange.intersection(videoTrackRange)
+        guard
+          clamped.isValid,
+          clamped.duration.isNumeric,
+          CMTimeCompare(clamped.duration, .zero) > 0
+        else {
+          continue
+        }
+
+        effectiveSource = clamped
+        if CMTimeCompare(clamped.duration, segment.sourceRange.duration) == 0 {
+          effectiveTargetDuration = segment.targetDuration
+        } else {
+          let ratio = clamped.duration.seconds / max(0.0001, segment.sourceRange.duration.seconds)
+          effectiveTargetDuration = CMTime(
+            seconds: max(0.001, segment.targetDuration.seconds * ratio),
+            preferredTimescale: 600
+          )
+        }
+      } else {
+        effectiveSource = segment.sourceRange
+        effectiveTargetDuration = segment.targetDuration
+      }
+
+      guard (try? compVideoTrack.insertTimeRange(effectiveSource, of: sourceVideoTrack, at: cursor))
+        != nil
+      else {
+        continue
+      }
+
+      if CMTimeCompare(effectiveSource.duration, effectiveTargetDuration) != 0 {
+        compVideoTrack.scaleTimeRange(
+          CMTimeRange(start: cursor, duration: effectiveSource.duration),
+          toDuration: effectiveTargetDuration
+        )
+      }
+
+      if let sourceAudioTrack,
+        let compAudioTrack,
+        let audioTrackRange,
+        audioTrackRange.isValid
+      {
+        let overlap = effectiveSource.intersection(audioTrackRange)
+        if overlap.isValid,
+          overlap.duration.isNumeric,
+          CMTimeCompare(overlap.duration, .zero) > 0
+        {
+          let scaleRatio =
+            effectiveTargetDuration.seconds / max(0.0001, effectiveSource.duration.seconds)
+          let relativeOffset = CMTimeSubtract(overlap.start, effectiveSource.start)
+          let destinationStart: CMTime
+          if CMTimeCompare(relativeOffset, .zero) > 0 {
+            let scaledOffset = CMTime(
+              seconds: relativeOffset.seconds * scaleRatio,
+              preferredTimescale: 600
+            )
+            destinationStart = CMTimeAdd(cursor, scaledOffset)
+          } else {
+            destinationStart = cursor
+          }
+
+          let scaledAudioDuration: CMTime
+          if CMTimeCompare(overlap.duration, effectiveSource.duration) == 0 {
+            scaledAudioDuration = effectiveTargetDuration
+          } else {
+            scaledAudioDuration = CMTime(
+              seconds: max(0.001, overlap.duration.seconds * scaleRatio),
+              preferredTimescale: 600
+            )
+          }
+
+          if (try? compAudioTrack.insertTimeRange(overlap, of: sourceAudioTrack, at: destinationStart))
+            != nil,
+            CMTimeCompare(overlap.duration, scaledAudioDuration) != 0
+          {
+            compAudioTrack.scaleTimeRange(
+              CMTimeRange(start: destinationStart, duration: overlap.duration),
+              toDuration: scaledAudioDuration
+            )
+          }
+        }
+      }
+
+      cursor = CMTimeAdd(cursor, effectiveTargetDuration)
+    }
+
+    if CMTimeCompare(composition.duration, .zero) > 0 {
+      return composition
+    } else {
+      return sourceAsset
+    }
+  }
+
   // MARK: - Private Helpers
 
   private func preparePlayerIfNeeded() {
@@ -182,18 +344,11 @@ final class ClipPreviewViewController: UIViewController {
       return
     }
 
-    let asset = AVURLAsset(url: clip.fileURL)
-    let templateItem = AVPlayerItem(asset: asset)
-    templateItem.preferredForwardBufferDuration = 1.0
-
     let player = AVQueuePlayer()
     player.actionAtItemEnd = .none
     player.automaticallyWaitsToMinimizeStalling = false
     player.isMuted = clip.isMuted
-
-    let looper = AVPlayerLooper(player: player, templateItem: templateItem)
     self.queuePlayer = player
-    self.playerLooper = looper
     playerView.playerLayer.player = player
 
     readyForDisplayObservation = playerView.playerLayer.observe(
@@ -204,6 +359,28 @@ final class ClipPreviewViewController: UIViewController {
       Task { @MainActor [weak self] in
         self?.handleReadyForDisplayChange(isReady)
       }
+    }
+
+    if clip.hasTimeScaling {
+      let clipToLoad = clip
+      preparationTask = Task { @MainActor [weak self, weak player] in
+        let previewAsset = await Self.makePreviewAsset(for: clipToLoad)
+        guard !Task.isCancelled, let self, let player, self.queuePlayer === player else {
+          return
+        }
+
+        let templateItem = AVPlayerItem(asset: previewAsset)
+        templateItem.preferredForwardBufferDuration = 1.0
+        self.playerLooper = AVPlayerLooper(player: player, templateItem: templateItem)
+        if self.isPlaybackRequested {
+          player.play()
+        }
+      }
+    } else {
+      let asset = AVURLAsset(url: clip.fileURL)
+      let templateItem = AVPlayerItem(asset: asset)
+      templateItem.preferredForwardBufferDuration = 1.0
+      self.playerLooper = AVPlayerLooper(player: player, templateItem: templateItem)
     }
   }
 
