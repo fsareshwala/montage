@@ -320,6 +320,23 @@ final class ShareExtensionViewModel: ObservableObject {
 
   // MARK: - Lifecycle Actions
 
+  func refreshSettingsFromForeground() {
+    guard !isMerging, !isCompleted, !hasFinalizedSession else {
+      return
+    }
+
+    settings.reload()
+    if !hasUserOverriddenAutoTrim {
+      isAutoTrimEnabledForMerge = settings.autoTrimEnabled
+    }
+
+    objectWillChange.send()
+    if hasStartedInitialLoad, !isLoadingClips {
+      analytics.syncSettingsProperties(from: settings.makeConfiguration())
+      recordActiveWarningsIfNeeded()
+    }
+  }
+
   func loadSharedClips() async {
     guard !hasStartedInitialLoad, !hasFinalizedSession else {
       return
@@ -701,8 +718,6 @@ final class ShareExtensionViewModel: ObservableObject {
       return nil
     }
 
-    settings.reload()
-    objectWillChange.send()
     let config = makeEffectiveConfiguration()
     guard clipState.canSave(with: config) else {
       return nil
@@ -714,7 +729,9 @@ final class ShareExtensionViewModel: ObservableObject {
     let isAutoTrimSkippedOverride = settings.autoTrimEnabled && !isAutoTrimEnabledForMerge
     let hasOrientationMismatch = clipState.orientationAudit?.hasMismatches ?? false
     let hasHeavyTrimWarning = clipState.trimAudit(for: config) != nil
-    let estimatedDuration = config.estimatedOutputDuration(for: currentClips.map(\.duration))
+    let estimatedDuration = config.estimatedOutputDuration(
+      forMediaDurations: currentClips.map(\.mediaDuration)
+    )
 
     errorMessage = nil
     mergePhase = .preparing
