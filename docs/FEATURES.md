@@ -13,7 +13,9 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
   `AGENTS.md §3`) and also presented directly inside the host app via **Select Videos to Merge** in
   `ContentView` (**How It Works** section -> `VideoLibraryPickerView` -> `ShareExtensionView`,
   `origin = host_app`); coordinated by `ShareExtensionViewModel` with token-guarded progress
-  callbacks so late export updates cannot overwrite completion/cancellation, locks clip mutations
+  callbacks so late export updates cannot overwrite completion/cancellation, refreshes `AppSettings`
+  on foreground return (preserving any per-merge Auto-Trim override) so the summary pill, warnings,
+  and save action always match the configuration that will export, locks clip mutations
   and save actions while the video picker, montage preview, clip-addition task, or merge/completion
   phase is active, and blocks interactive pull-to-dismiss while merging/saving.
 - Accepts 1–30 videos and **Live Photos** from Photos (`NSExtensionActivationSupportsMovieWithMaxCount`

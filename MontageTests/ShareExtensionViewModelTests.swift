@@ -1059,6 +1059,93 @@ struct ShareExtensionViewModelTests {
     let openedEvent = try #require(events.first(where: { $0.name == "share_sheet_opened" }))
     #expect(openedEvent.typedParameters["origin"] == .string("host_app"))
   }
+
+  @Test("refreshSettingsFromForeground syncs external settings before save while startMerge preserves previewed configuration and 600 Hz duration telemetry")
+  func foregroundSettingsSyncAndQuantizedMergeStartedDuration() async {
+    let suiteName = "com.sareshwala.faraaz.montage.tests.fg-sync.\(UUID().uuidString)"
+    let sharedDefaults = UserDefaults(suiteName: suiteName)!
+    sharedDefaults.removePersistentDomain(forName: suiteName)
+    defer {
+      sharedDefaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let extensionSettings = AppSettings(defaults: sharedDefaults)
+    let hostSettings = AppSettings(defaults: sharedDefaults)
+
+    // Sub-tick mediaDuration clips whose 600 Hz .roundTowardZero quantization crosses the 30s
+    // analytics bucket boundary under a 0.5s cross-dissolve when Auto-Trim is off:
+    // Unquantized: 15.4998 + 15.0014 - 0.5 = 30.0012s ("30_60s").
+    // 600 Hz quantized: 9299/600 + 9000/600 - 300/600 = 17999/600 = 29.9983s ("15_30s").
+    let clip1 = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/fg/c1.mov"),
+      duration: 15.4998,
+      mediaDuration: CMTime(value: 154_998, timescale: 10_000),
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+    let clip2 = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/fg/c2.mov"),
+      duration: 15.0014,
+      mediaDuration: CMTime(value: 150_014, timescale: 10_000),
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+
+    let analyticsRecorder = LockedRecorder<AnalyticsEvent>()
+    let analytics = ClosureAnalyticsLogger { event in
+      analyticsRecorder.record(event)
+    }
+    let mockEngine = MockVideoMergeEngine(initialClips: [clip1, clip2])
+    let viewModel = ShareExtensionViewModel(
+      extensionItems: [],
+      settings: extensionSettings,
+      engine: mockEngine,
+      analytics: analytics,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+
+    await viewModel.loadSharedClips()
+    #expect(viewModel.isAutoTrimEnabledForMerge == false)
+
+    // 1. Host app updates settings while Share Sheet is backgrounded; foreground sync updates UI
+    // before the user taps Save (including syncing isAutoTrimEnabledForMerge when un-overridden).
+    hostSettings.transitionStyle = .none
+    hostSettings.autoTrimEnabled = true
+    hostSettings.autoTrimInterval = .thirtySeconds
+    viewModel.refreshSettingsFromForeground()
+
+    #expect(viewModel.isAutoTrimEnabledForMerge == true)
+    #expect(viewModel.autoTrimInterval == .thirtySeconds)
+    #expect(viewModel.estimatedOutputDuration == 30.0)
+
+    // 2. Once the user manually overrides the per-merge Auto-Trim toggle, foreground syncs update
+    // other settings (such as transitionStyle and interval) without clobbering their choice.
+    viewModel.toggleAutoTrimForMerge()
+    #expect(viewModel.isAutoTrimEnabledForMerge == false)
+    hostSettings.transitionStyle = .crossDissolve
+    hostSettings.autoTrimInterval = .fifteenSeconds
+    viewModel.refreshSettingsFromForeground()
+    #expect(viewModel.isAutoTrimEnabledForMerge == false)
+    #expect(viewModel.autoTrimInterval == .fifteenSeconds)
+    #expect(viewModel.configuration.transitionStyle == .crossDissolve)
+
+    // 3. Unsynced external mutations occurring without a foreground transition do not ambush
+    // startMerge() with an unpreviewed configuration, and merge_started matches 600 Hz
+    // estimatedOutputDuration (29.9983s "15_30s" rather than unquantized 30.0012s "30_60s").
+    hostSettings.transitionStyle = .none
+    hostSettings.autoTrimInterval = .fiveSeconds
+    let previewedDuration = viewModel.estimatedOutputDuration
+    #expect(abs(previewedDuration - (17_999.0 / 600.0)) < 0.0001)
+
+    let mergeTask = viewModel.startMerge()
+    await mergeTask?.value
+
+    #expect(await mockEngine.lastMergeConfiguration?.autoTrimEnabled == false)
+    #expect(await mockEngine.lastMergeConfiguration?.transitionStyle == .crossDissolve)
+    #expect(await mockEngine.lastMergeConfiguration?.autoTrimInterval == .fifteenSeconds)
+    let mergeStartedEvent = analyticsRecorder.snapshot().first { $0.name == "merge_started" }
+    #expect(mergeStartedEvent?.typedParameters["duration_bucket"] == .string("15_30s"))
+  }
 }
 
 private nonisolated struct ClosureAnalyticsLogger: AnalyticsLogging {

@@ -92,6 +92,16 @@ struct ShareExtensionView: View {
     .task {
       await viewModel.loadSharedClips()
     }
+    .onReceive(
+      NotificationCenter.default.publisher(for: .NSExtensionHostWillEnterForeground)
+    ) { _ in
+      viewModel.refreshSettingsFromForeground()
+    }
+    .onReceive(
+      NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)
+    ) { _ in
+      viewModel.refreshSettingsFromForeground()
+    }
     .onDisappear {
       viewModel.handleExtensionDisappear()
     }
