@@ -142,10 +142,11 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
 
 ### 5. Post-Merge Source Clip Cleanup with Favorites & Album Protection (Host App Setting — Default: OFF)
 
-- Prompts via `PHAssetChangeRequest.deleteAssets(_:)` to delete PhotoKit-resolved source clips
-  *only after* the saved montage is verified (including on the first merge immediately after
-  granting Photo Library access at save time, while omitting inaccessible Limited Access `PHPicker`
-  asset identifiers that PhotoKit cannot resolve or delete).
+- Prompts via `PHAssetChangeRequest.deleteAssets(_:)` to delete PhotoKit-resolved source clips that
+  contributed media to the saved output *only after* the saved montage is verified (including on the
+  first merge immediately after granting Photo Library access at save time, while omitting trailing
+  clips completely cut out by Auto-Trim and inaccessible Limited Access `PHPicker` asset identifiers
+  that PhotoKit cannot resolve or delete).
 - **Favorites & album protection:** `SystemPhotoLibraryController.deleteSourceAssets` and
   `VideoMergeEngine.deletableSourceAssetIdentifiers` inspect `asset.isFavorite` and
   `PHAssetCollection.fetchAssetCollectionsContaining(asset, with: .album, options: nil)` so

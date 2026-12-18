@@ -561,8 +561,9 @@ public actor VideoMergeEngine {
     )
     var seenSourceIdentifiers: Set<String> = []
     var sourceAssetIdentifiers: [String] = []
-    for clip in resolvedClips {
-      if clip.hasResolvedPhotoAsset,
+    for (index, clip) in resolvedClips.enumerated() {
+      if exportSummary.includedClipIndices.contains(index),
+        clip.hasResolvedPhotoAsset,
         let identifier = clip.assetLocalIdentifier,
         seenSourceIdentifiers.insert(identifier).inserted
       {
@@ -667,6 +668,7 @@ public actor VideoMergeEngine {
     return ExportSummary(
       outputDuration: prepared.outputDuration,
       trimmedDuration: prepared.trimmedDuration,
+      includedClipIndices: prepared.includedClipIndices,
       exportPreset: exportOutcome.presetKind,
       wasPassthroughEligible: prepared.canUsePassthrough,
       usedFallbackPreset: exportOutcome.usedFallback
@@ -805,6 +807,7 @@ public actor VideoMergeEngine {
     let exportTimeRange: CMTimeRange?
     let outputDuration: TimeInterval
     let trimmedDuration: TimeInterval
+    let includedClipIndices: Set<Int>
     let canUsePassthrough: Bool
   }
 
@@ -818,6 +821,7 @@ public actor VideoMergeEngine {
   private struct ExportSummary {
     let outputDuration: TimeInterval
     let trimmedDuration: TimeInterval
+    let includedClipIndices: Set<Int>
     let exportPreset: ExportPresetKind
     let wasPassthroughEligible: Bool
     let usedFallbackPreset: Bool
@@ -962,9 +966,9 @@ public actor VideoMergeEngine {
     }
 
     let composition = AVMutableComposition()
-    var (videoInstructions, audioSchedules):
+    var (videoInstructions, audioSchedules, clipTimelineRanges):
       (
-        [AVVideoCompositionInstruction], [AudioLaneVolumeSchedule]
+        [AVVideoCompositionInstruction], [AudioLaneVolumeSchedule], [CMTimeRange]
       ) =
         if configuration.transitionStyle == .none || trackInfos.count == 1 {
           try await buildSequentialTracks(
@@ -1043,6 +1047,10 @@ public actor VideoMergeEngine {
 
     let fullCompositionSeconds = max(0, composition.duration.seconds)
     let trimmedDuration = max(0, fullCompositionSeconds - trimResult.outputDuration)
+    let includedClipIndices = Self.includedClipIndices(
+      for: clipTimelineRanges,
+      exportTimeRange: trimResult.exportTimeRange
+    )
 
     return PreparedComposition(
       composition: composition,
@@ -1052,6 +1060,7 @@ public actor VideoMergeEngine {
       exportTimeRange: trimResult.exportTimeRange,
       outputDuration: trimResult.outputDuration,
       trimmedDuration: trimmedDuration,
+      includedClipIndices: includedClipIndices,
       canUsePassthrough: canUsePassthrough
     )
   }
@@ -1410,7 +1419,7 @@ public actor VideoMergeEngine {
     trackInfos: [LoadedTrackInfo],
     transforms: [CGAffineTransform],
     clipGains: [Float]
-  ) async throws -> ([AVVideoCompositionInstruction], [AudioLaneVolumeSchedule]) {
+  ) async throws -> ([AVVideoCompositionInstruction], [AudioLaneVolumeSchedule], [CMTimeRange]) {
     guard let compVideoTrack = addTracks(to: composition, mediaType: .video, count: 1).first else {
       throw VideoMergeError.compositionFailed("Unable to create video track.")
     }
@@ -1508,7 +1517,7 @@ public actor VideoMergeEngine {
       audioSchedules = []
     }
 
-    return (videoInstructions, audioSchedules)
+    return (videoInstructions, audioSchedules, segmentRanges)
   }
 
   private func buildTransitionTracks(
@@ -1518,7 +1527,7 @@ public actor VideoMergeEngine {
     renderSize: CGSize,
     configuration: MergeConfiguration,
     clipGains: [Float]
-  ) async throws -> ([AVVideoCompositionInstruction], [AudioLaneVolumeSchedule]) {
+  ) async throws -> ([AVVideoCompositionInstruction], [AudioLaneVolumeSchedule], [CMTimeRange]) {
     let videoTracks = addTracks(to: composition, mediaType: .video, count: 2)
     guard videoTracks.count == 2 else {
       throw VideoMergeError.compositionFailed("Unable to create A/B video tracks.")
@@ -1702,7 +1711,11 @@ public actor VideoMergeEngine {
       }
     }
 
-    return (videoInstructions, audioSchedules)
+    let clipTimelineRanges = (0..<trackInfos.count).map { index in
+      CMTimeRange(start: clipStarts[index], end: clipEnds[index])
+    }
+
+    return (videoInstructions, audioSchedules, clipTimelineRanges)
   }
 
   private func makeTransitionInstructions(
@@ -1845,6 +1858,28 @@ public actor VideoMergeEngine {
     }
 
     return (exportTimeRange, targetSeconds, appliedAudioFade)
+  }
+
+  private nonisolated static func includedClipIndices(
+    for clipTimelineRanges: [CMTimeRange],
+    exportTimeRange: CMTimeRange?
+  ) -> Set<Int> {
+    guard let exportTimeRange else {
+      return Set(clipTimelineRanges.indices)
+    }
+
+    var included: Set<Int> = []
+    for (index, clipRange) in clipTimelineRanges.enumerated() {
+      let overlap = clipRange.intersection(exportTimeRange)
+      if overlap.duration.isValid,
+        overlap.duration.isNumeric,
+        overlap.duration.seconds > MergeConfiguration.autoTrimTolerance
+      {
+        included.insert(index)
+      }
+    }
+
+    return included
   }
 
   // MARK: - Exporting with Memory Safety
