@@ -3234,13 +3234,46 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     )
     #expect(abs(mergedSloMoDuration - 6.5) < 0.25)
 
-    // Verify whole-montage preview composition spec honors Auto-Trim 5s cut point.
+    // Verify whole-montage preview composition spec trims the underlying AVComposition to the
+    // Auto-Trim 5s cut point so AVPlayerViewController's scrubber matches the trimmed runtime.
     let previewSpec = try await engine.makePreviewComposition(
       clips: [sloMoClip, companionClip],
       configuration: MergeConfiguration(autoTrimEnabled: true, autoTrimInterval: .fiveSeconds)
     )
     #expect(abs(previewSpec.outputDuration - 5.0) < 0.05)
+    #expect(abs(previewSpec.composition.duration.seconds - 5.0) < 0.05)
     #expect(abs((previewSpec.playbackEndTime?.seconds ?? 0) - 5.0) < 0.05)
+    let lastInstructionEnd = previewSpec.videoComposition?.instructions.last?.timeRange.end.seconds ?? 0
+    #expect(abs(lastInstructionEnd - previewSpec.composition.duration.seconds) < 0.01)
+
+    // Verify Auto-Trim preview cutting mid-transition (cross-dissolve spanning 4.75s..<5.25s cut at 5.0s)
+    // clamps instructions cleanly and renders composited frames without error.
+    let straddlingURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "straddling_first.mov",
+      duration: 5.25,
+      fps: 30,
+      color: .green,
+      includeAudio: true
+    )
+    let straddlingFirstClip = makeClipItem(from: straddlingURL, duration: 5.25)
+    let transitionPreviewSpec = try await engine.makePreviewComposition(
+      clips: [straddlingFirstClip, companionClip],
+      configuration: MergeConfiguration(
+        transitionStyle: .crossDissolve,
+        autoTrimEnabled: true,
+        autoTrimInterval: .fiveSeconds
+      )
+    )
+    #expect(abs(transitionPreviewSpec.composition.duration.seconds - 5.0) < 0.05)
+    let previewFrameGenerator = AVAssetImageGenerator(asset: transitionPreviewSpec.composition)
+    previewFrameGenerator.videoComposition = transitionPreviewSpec.videoComposition
+    previewFrameGenerator.requestedTimeToleranceBefore = CMTime.zero
+    previewFrameGenerator.requestedTimeToleranceAfter = CMTime.zero
+    let midCutTransitionFrame = try await previewFrameGenerator.image(
+      at: CMTime(seconds: 4.9, preferredTimescale: 600)
+    )
+    #expect(midCutTransitionFrame.image.width > 0)
 
     // 2. Mixed HDR HLG HEVC + SDR H.264 disables passthrough and exports cleanly.
     let hdrURL = try await TestVideoFixtureFactory.makeVideo(

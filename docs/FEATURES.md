@@ -38,9 +38,9 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
   previews and exports), **Remove Clip** action, and trailing drag-handle exclusion.
 - **Instant whole-montage preview:** Tapping the header summary pill presents `MontagePreviewView`
   (`AVPlayerViewController`, PiP disabled) playing `VideoMergeEngine.makePreviewComposition`
-  (`AVComposition` + `AVVideoComposition` + `AVAudioMix` + `forwardPlaybackEndTime` at any
-  Auto-Trim cut point) straight from staged files with zero temporary export and deterministic
-  player teardown on dismissal.
+  (`AVComposition` + `AVVideoComposition` + `AVAudioMix` trimmed directly to any Auto-Trim cut point
+  so the transport scrubber matches the trimmed runtime) straight from staged files with zero
+  temporary export and deterministic player teardown on dismissal.
 - **Docked bottom bar:** Non-floating footer strictly below the clip list containing the per-merge
   **Auto-Trim** toggle (`§6`) above **Merge and Save** (2+ clips) or **Trim and Save** (eligible
   single clip, `§6`).
