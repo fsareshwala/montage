@@ -618,7 +618,11 @@ public actor VideoMergeEngine {
       throw VideoMergeError.insufficientClips
     }
 
-    let prepared = try await buildComposition(clips: clips, configuration: configuration)
+    let prepared = try await buildComposition(
+      clips: clips,
+      configuration: configuration,
+      trimCompositionToExportRange: true
+    )
     return PreviewCompositionSpec(
       composition: prepared.composition,
       videoComposition: prepared.videoComposition,
@@ -945,7 +949,8 @@ public actor VideoMergeEngine {
 
   private func buildComposition(
     clips: [ClipItem],
-    configuration: MergeConfiguration
+    configuration: MergeConfiguration,
+    trimCompositionToExportRange: Bool = false
   ) async throws -> PreparedComposition {
     let trackInfos = try await loadTrackInfos(for: clips)
 
@@ -990,17 +995,34 @@ public actor VideoMergeEngine {
 
     pruneEmptyAudioTracks(in: composition, audioSchedules: &audioSchedules)
 
+    let fullCompositionDuration = composition.duration
+    let fullCompositionSeconds = max(0, fullCompositionDuration.seconds)
+
     // Apply optional auto-trim to fixed intervals with a smooth 0.3s audio fade-out at the cut.
     let trimResult = applyAutoTrim(
-      fullDuration: composition.duration,
+      fullDuration: fullCompositionDuration,
       configuration: configuration,
       audioSchedules: &audioSchedules
     )
+
+    if trimCompositionToExportRange, let exportTimeRange = trimResult.exportTimeRange {
+      let exportEnd = exportTimeRange.end
+      if CMTimeCompare(fullCompositionDuration, exportEnd) > 0 {
+        composition.removeTimeRange(CMTimeRange(start: exportEnd, end: fullCompositionDuration))
+        pruneEmptyAudioTracks(in: composition, audioSchedules: &audioSchedules)
+      }
+
+      let trimmedCompositionEnd = composition.duration
+      if CMTimeCompare(trimmedCompositionEnd, .zero) > 0 {
+        videoInstructions = clampVideoInstructions(videoInstructions, to: trimmedCompositionEnd)
+      }
+    }
+
     let needsAudioMix =
       (configuration.transitionStyle != .none
         && trackInfos.count > 1
         && !audioSchedules.isEmpty)
-      || trimResult.appliedAudioFade
+      || (trimResult.appliedAudioFade && !audioSchedules.isEmpty)
       || (hasCustomAudioGain && !audioSchedules.isEmpty)
 
     let hasHDRClips = trackInfos.contains { info in
@@ -1045,7 +1067,6 @@ public actor VideoMergeEngine {
       needsAudioMix: needsAudioMix
     )
 
-    let fullCompositionSeconds = max(0, composition.duration.seconds)
     let trimmedDuration = max(0, fullCompositionSeconds - trimResult.outputDuration)
     let includedClipIndices = Self.includedClipIndices(
       for: clipTimelineRanges,
@@ -1858,6 +1879,47 @@ public actor VideoMergeEngine {
     }
 
     return (exportTimeRange, targetSeconds, appliedAudioFade)
+  }
+
+  private func clampVideoInstructions(
+    _ instructions: [AVVideoCompositionInstruction],
+    to maxEndTime: CMTime
+  ) -> [AVVideoCompositionInstruction] {
+    var clamped: [AVVideoCompositionInstruction] = []
+    clamped.reserveCapacity(instructions.count)
+
+    for instruction in instructions {
+      let range = instruction.timeRange
+      if CMTimeCompare(range.start, maxEndTime) >= 0 {
+        continue
+      }
+
+      if CMTimeCompare(range.end, maxEndTime) <= 0 {
+        clamped.append(instruction)
+      } else {
+        let truncatedRange = CMTimeRange(start: range.start, end: maxEndTime)
+        let backgroundColor = instruction.backgroundColor ?? Self.blackColor
+        clamped.append(
+          compositionBuilder.makeVideoInstruction(
+            timeRange: truncatedRange,
+            backgroundColor: backgroundColor,
+            layerInstructions: instruction.layerInstructions
+          )
+        )
+      }
+    }
+
+    if let last = clamped.last, CMTimeCompare(last.timeRange.end, maxEndTime) < 0 {
+      let extendedRange = CMTimeRange(start: last.timeRange.start, end: maxEndTime)
+      let backgroundColor = last.backgroundColor ?? Self.blackColor
+      clamped[clamped.count - 1] = compositionBuilder.makeVideoInstruction(
+        timeRange: extendedRange,
+        backgroundColor: backgroundColor,
+        layerInstructions: last.layerInstructions
+      )
+    }
+
+    return clamped
   }
 
   private nonisolated static func includedClipIndices(
