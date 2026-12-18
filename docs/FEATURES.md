@@ -18,9 +18,11 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
   phase is active, and blocks interactive pull-to-dismiss while merging/saving.
 - Accepts 1–30 videos and **Live Photos** from Photos (`NSExtensionActivationSupportsMovieWithMaxCount`
   and `NSExtensionActivationSupportsImageWithMaxCount` = `30` in `ShareExtension/Info.plist`, and
-  `PHPickerFilter.any(of: [.videos, .livePhotos])` in `VideoLibraryPickerView`). Extracts paired
-  `.mov` resources (`.fullSizePairedVideo` / `.pairedVideo`) from `PHLivePhoto` items while
-  skipping flat static photos.
+  `PHPickerFilter.any(of: [.videos, .livePhotos])` in `VideoLibraryPickerView`, enforcing the
+  combined 30-clip cap after filtering supported media providers so mixed video + Live Photo Share
+  Sheet selections never stage more than 30 clips and skipped static photos never consume clip
+  capacity). Extracts paired `.mov` resources (`.fullSizePairedVideo` / `.pairedVideo`) from
+  `PHLivePhoto` items while skipping flat static photos.
 - Displays an inset-grouped `UICollectionView` under **Video Clips** (no section footer; switches to
   **Selected Clip** with drag handles hidden for 1 clip) with always-visible trailing drag handles
   (`UICellAccessory.reorder(displayed: .always)` for 2+ clips), a trailing **+ Add** header button
