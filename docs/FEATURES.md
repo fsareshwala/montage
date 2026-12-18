@@ -88,11 +88,12 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
   iOS 17+) and falls back to dynamically tone-mapped Rec. 709 SDR (`.sdrBT709`) on 8-bit H.264
   presets (`AVAssetExportPresetHighestQuality` -> `AVAssetExportPreset1920x1080`).
 - **Automatic loud-outlier audio leveling (always on, no setting):** Streams mono 16 kHz Float32
-  PCM in fixed 16 KB chunks to measure gated 400 ms window RMS loudness across active unmuted
-  clips. Leaves clips within `<= 6.0` dB untouched (`1.0` unity gain, preserving lossless
-  passthrough); when active clips diverge by `> 6.0` dB, attenuates clips `> 3.0` dB above the
-  lower-median baseline by at most `-6.0` dB via `AVAudioMix` (with 15 ms boundary micro-ramps) so
-  sudden loud clips are tamed without letting a single quiet whisper clip muffle normal speech.
+  PCM in fixed 16 KB chunks to measure gated 400 ms window RMS loudness across the kept timeline
+  ranges of active unmuted clips (ignoring clips and tails cut off by Auto-Trim). Leaves clips
+  within `<= 6.0` dB untouched (`1.0` unity gain, preserving lossless passthrough); when active
+  clips diverge by `> 6.0` dB, attenuates clips `> 3.0` dB above the lower-median baseline by at
+  most `-6.0` dB via `AVAudioMix` (with 15 ms boundary micro-ramps) so sudden loud clips are tamed
+  without letting a single quiet whisper clip muffle normal speech.
 - **Passthrough fast path:** When all clips match dimensions, `preferredTransform`, video codec,
   color profile (`SDR` or homogeneous `HDR`), and effective audio presence/codec with
   `TransitionStyle.none`, no Slo-Mo time-scaling, no loud-outlier attenuation, and no Auto-Trim

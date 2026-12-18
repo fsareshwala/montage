@@ -3181,6 +3181,38 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     )
     #expect(firstHalfDB != nil)
     #expect(mutedSecondHalfDB == nil)
+
+    // 4. Trailing quiet clips 100% cut out by Auto-Trim must not trigger false -6 dB attenuation
+    // on the surviving loud clip.
+    let longLoudURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "long_loud_sine.mov",
+      duration: 5.5,
+      includeAudio: true,
+      audioSineAmplitude: 0.85
+    )
+    let longLoudClip = makeClipItem(from: longLoudURL, duration: 5.5)
+    let autoTrimOutURL = dir.appendingPathComponent("autotrim_excluded_quiet.mov")
+    _ = try await engine.mergeToFile(
+      clips: [longLoudClip, quietClip],
+      configuration: MergeConfiguration(autoTrimEnabled: true, autoTrimInterval: .fiveSeconds),
+      outputURL: autoTrimOutURL
+    )
+    let autoTrimAsset = AVURLAsset(url: autoTrimOutURL)
+    let autoTrimAudioTrack = try #require(
+      try await autoTrimAsset.loadTracks(withMediaType: .audio).first
+    )
+    let keptLoudDB = try #require(
+      VideoMergeEngine.measureClipLoudnessDBFS(
+        asset: autoTrimAsset,
+        audioTrack: autoTrimAudioTrack,
+        timeRange: CMTimeRange(
+          start: .zero,
+          duration: CMTime(seconds: 3.5, preferredTimescale: 600)
+        )
+      )
+    )
+    #expect(abs(keptLoudDB - rawLoudDB) < 1.5)
   }
 
   @Test("Slo-Mo TimeScaledSegment ramps stretch playback duration cleanly, and mixed HDR HLG + SDR merges export without passthrough")

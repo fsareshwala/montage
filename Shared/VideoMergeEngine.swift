@@ -986,7 +986,10 @@ public actor VideoMergeEngine {
       )
     }
 
-    let clipGains = Self.measureOutlierAttenuationGains(for: trackInfos)
+    let clipGains = Self.measureOutlierAttenuationGains(
+      for: trackInfos,
+      configuration: configuration
+    )
     let hasCustomAudioGain = clipGains.contains { gain in
       return abs(gain - 1.0) > 0.001
     }
@@ -2119,17 +2122,57 @@ public actor VideoMergeEngine {
   }
 
   private nonisolated static func measureOutlierAttenuationGains(
-    for trackInfos: [LoadedTrackInfo]
+    for trackInfos: [LoadedTrackInfo],
+    configuration: MergeConfiguration
   ) -> [Float] {
-    let activeAudioCount = trackInfos.filter { $0.audioTrack != nil }.count
+    let (spans, fullDuration) = configuration.timelineSpans(
+      forMediaDurations: trackInfos.map(\.duration)
+    )
+    let autoTrimTargetSeconds: TimeInterval?
+    if let targetSeconds = configuration.trimmedDuration(for: fullDuration),
+      targetSeconds > 0,
+      targetSeconds < fullDuration - MergeConfiguration.autoTrimTolerance
+    {
+      autoTrimTargetSeconds = targetSeconds
+    } else {
+      autoTrimTargetSeconds = nil
+    }
+
+    var measurementRanges: [CMTimeRange?] = []
+    measurementRanges.reserveCapacity(trackInfos.count)
+
+    for (index, info) in trackInfos.enumerated() {
+      guard info.audioTrack != nil else {
+        measurementRanges.append(nil)
+        continue
+      }
+
+      if let autoTrimTargetSeconds, index < spans.count {
+        let span = spans[index]
+        let keptTargetSeconds = max(0, min(span.end, autoTrimTargetSeconds) - span.start)
+        if keptTargetSeconds <= MergeConfiguration.autoTrimTolerance {
+          measurementRanges.append(nil)
+        } else if keptTargetSeconds >= span.duration - MergeConfiguration.autoTrimTolerance {
+          measurementRanges.append(info.videoTimeRange)
+        } else {
+          measurementRanges.append(
+            keptSourceTimeRange(for: info, keptTargetSeconds: keptTargetSeconds)
+          )
+        }
+      } else {
+        measurementRanges.append(info.videoTimeRange)
+      }
+    }
+
+    let activeAudioCount = measurementRanges.compactMap { $0 }.count
     guard activeAudioCount >= 2 else {
       return Array(repeating: 1.0, count: trackInfos.count)
     }
 
     var levels: [Double?] = []
     levels.reserveCapacity(trackInfos.count)
-    for info in trackInfos {
-      guard let audioTrack = info.audioTrack else {
+    for (index, info) in trackInfos.enumerated() {
+      guard let audioTrack = info.audioTrack, let measurementRange = measurementRanges[index] else {
         levels.append(nil)
         continue
       }
@@ -2137,12 +2180,78 @@ public actor VideoMergeEngine {
       let level = measureClipLoudnessDBFS(
         asset: info.asset,
         audioTrack: audioTrack,
-        timeRange: info.videoTimeRange
+        timeRange: measurementRange
       )
       levels.append(level)
     }
 
     return computeOutlierAttenuationGains(loudnessDBFS: levels)
+  }
+
+  private nonisolated static func keptSourceTimeRange(
+    for info: LoadedTrackInfo,
+    keptTargetSeconds: TimeInterval
+  ) -> CMTimeRange? {
+    guard keptTargetSeconds > MergeConfiguration.autoTrimTolerance else {
+      return nil
+    }
+
+    if info.hasTimeScaling, let segments = info.scaledSegments, !segments.isEmpty {
+      let sourceStart = segments[0].sourceRange.start
+      var sourceEnd = sourceStart
+      var remainingTarget = keptTargetSeconds
+
+      for segment in segments {
+        if remainingTarget <= 0 {
+          break
+        }
+
+        let segmentTarget = max(0, segment.targetDuration.seconds)
+        guard segmentTarget > 0 else {
+          continue
+        }
+
+        if remainingTarget >= segmentTarget {
+          if CMTimeCompare(segment.sourceRange.end, sourceEnd) > 0 {
+            sourceEnd = segment.sourceRange.end
+          }
+
+          remainingTarget -= segmentTarget
+        } else {
+          let fraction = remainingTarget / segmentTarget
+          let partialDuration = CMTime(
+            seconds: max(0.001, segment.sourceRange.duration.seconds * fraction),
+            preferredTimescale: compositionTimescale
+          )
+          let candidateEnd = CMTimeAdd(segment.sourceRange.start, partialDuration)
+          if CMTimeCompare(candidateEnd, sourceEnd) > 0 {
+            sourceEnd = candidateEnd
+          }
+
+          remainingTarget = 0
+          break
+        }
+      }
+
+      let range = CMTimeRange(start: sourceStart, end: sourceEnd)
+      if range.isValid, range.duration.isNumeric, CMTimeCompare(range.duration, .zero) > 0 {
+        return range
+      }
+    }
+
+    let requestedDuration = CMTime(
+      seconds: keptTargetSeconds,
+      preferredTimescale: compositionTimescale
+    )
+    let clampedDuration = CMTimeMinimum(info.videoTimeRange.duration, requestedDuration)
+    guard clampedDuration.isValid,
+      clampedDuration.isNumeric,
+      CMTimeCompare(clampedDuration, .zero) > 0
+    else {
+      return nil
+    }
+
+    return CMTimeRange(start: info.videoTimeRange.start, duration: clampedDuration)
   }
 
   /// Streams mono 16 kHz Float32 PCM chunks in small fixed-size buffers to compute gated 400 ms
