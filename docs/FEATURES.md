@@ -32,10 +32,11 @@ rationale, and files. Keep synchronized with code changes (`AGENTS.md §4`).
   highlights live (`§2`, `§6`), and shows **No Clips Remaining** + **Close** when empty.
 - **Press-and-hold preview & Per-Clip Mute:** `UIContextMenuConfiguration` + lightweight looping
   `ClipPreviewViewController` (`AVQueuePlayer` + `AVPlayerLooper` + `AVPlayerLayer`, 1s forward
-  buffer, immediate teardown on dismissal) zooming from the thumbnail with instant poster frame,
-  aspect-matched dimensions, **Mute Clip** / **Unmute Clip** action (also exposed as a VoiceOver
-  custom action, displaying a neutral `Muted` row badge and omitting the clip's audio track from
-  previews and exports), **Remove Clip** action, and trailing drag-handle exclusion.
+  buffer, preserving unbaked Slo-Mo speed ramps when present, immediate teardown on dismissal)
+  zooming from the thumbnail with instant poster frame, aspect-matched dimensions, **Mute Clip** /
+  **Unmute Clip** action (also exposed as a VoiceOver custom action, displaying a neutral `Muted`
+  row badge and omitting the clip's audio track from previews and exports), **Remove Clip** action,
+  and trailing drag-handle exclusion.
 - **Instant whole-montage preview:** Tapping the header summary pill presents `MontagePreviewView`
   (`AVPlayerViewController`, PiP disabled) playing `VideoMergeEngine.makePreviewComposition`
   (`AVComposition` + `AVVideoComposition` + `AVAudioMix` trimmed directly to any Auto-Trim cut point

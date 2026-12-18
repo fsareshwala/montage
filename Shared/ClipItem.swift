@@ -743,6 +743,17 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     creationDate?.formatted(date: .omitted, time: .shortened)
   }
 
+  /// Indicates whether `scaledSegments` carries at least one time-scaled playback segment.
+  public var hasTimeScaling: Bool {
+    guard let scaledSegments, !scaledSegments.isEmpty else {
+      return false
+    }
+
+    return scaledSegments.contains { segment in
+      return segment.isTimeScaled
+    }
+  }
+
   /// Returns a copy of this clip enriched with resolved PhotoKit asset metadata while preserving
   /// any existing creation date or location when PhotoKit values are absent.
   public func updatingPhotoAsset(

@@ -590,6 +590,77 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     #expect(noThumbController.view.accessibilityLabel == "Video preview, duration 0:02, muted")
     noThumbController.stopAndReleasePlayer()
     #expect(noThumbController.hasActivePlayer == false)
+
+    // Unbaked Slo-Mo clips with TimeScaledSegment ramps build a time-scaled AVComposition
+    // preserving portrait preferredTransform and slowed playback duration.
+    let rawSloMoURL = try await TestVideoFixtureFactory.makeVideo(
+      in: tempDir,
+      filename: "preview_slomo_portrait.mov",
+      size: CGSize(width: 192, height: 108),
+      duration: 2.0,
+      fps: 60,
+      transform: CGAffineTransform(rotationAngle: .pi / 2),
+      includeAudio: true
+    )
+    let sloMoSegments = [
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: .zero,
+          duration: CMTime(seconds: 0.5, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 0.5, preferredTimescale: 600)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(seconds: 0.5, preferredTimescale: 600),
+          duration: CMTime(seconds: 1.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 4.0, preferredTimescale: 600)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(seconds: 1.5, preferredTimescale: 600),
+          duration: CMTime(seconds: 0.5, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 0.5, preferredTimescale: 600)
+      ),
+    ]
+    let sloMoClip = ClipItem(
+      fileURL: rawSloMoURL,
+      duration: 2.0,
+      thumbnail: thumbnail,
+      naturalSize: CGSize(width: 192, height: 108),
+      preferredTransform: CGAffineTransform(rotationAngle: .pi / 2)
+    ).updatingScaledSegments(sloMoSegments)
+
+    let unmutedPreviewAsset = await ClipPreviewViewController.makePreviewAsset(for: sloMoClip)
+    let unmutedPreviewDuration = try await unmutedPreviewAsset.load(.duration)
+    #expect(abs(unmutedPreviewDuration.seconds - 5.0) < 0.05)
+    let unmutedVideoTracks = try await unmutedPreviewAsset.loadTracks(withMediaType: .video)
+    let unmutedAudioTracks = try await unmutedPreviewAsset.loadTracks(withMediaType: .audio)
+    #expect(unmutedVideoTracks.count == 1)
+    #expect(unmutedAudioTracks.count == 1)
+    let previewTransform = try await unmutedVideoTracks[0].load(.preferredTransform)
+    let orientedPreviewRect = CGRect(origin: .zero, size: CGSize(width: 192, height: 108))
+      .applying(previewTransform)
+    #expect(abs(abs(orientedPreviewRect.height) - 192) < 1.0)
+
+    let mutedPreviewAsset = await ClipPreviewViewController.makePreviewAsset(
+      for: sloMoClip.withMuted(true)
+    )
+    let mutedAudioTracks = try await mutedPreviewAsset.loadTracks(withMediaType: .audio)
+    #expect(mutedAudioTracks.isEmpty)
+
+    let sloMoController = ClipPreviewViewController(
+      clip: sloMoClip,
+      containerSize: CGSize(width: 393, height: 750)
+    )
+    sloMoController.loadViewIfNeeded()
+    #expect(sloMoController.hasActivePlayer == true)
+    #expect(sloMoController.view.accessibilityLabel == "Video preview, duration 0:05")
+    sloMoController.viewWillAppear(false)
+    sloMoController.viewWillDisappear(false)
+    #expect(sloMoController.hasActivePlayer == false)
   }
 
   @Test("ClipRowContentView muted badge, MinimumHitAreaButton 44pt target, context menu mute actions, and header Add button work cleanly")
