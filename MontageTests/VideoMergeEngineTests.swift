@@ -2263,6 +2263,46 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     #expect(duplicateResolved[0].creationDate == adjustedPhotosDate)
     #expect(duplicateResolved[0].location?.coordinate.latitude == 34.0522)
     #expect(duplicateResolved[2].assetLocalIdentifier == "ASSET-ADJUSTED")
+
+    // Unbaked high-frame-rate Slo-Mo Share Sheet file (e.g. 4.0s raw 240fps capture vs 14.0s
+    // slowed PHAsset.duration) matches its .videoHighFrameRate PHAsset while normal 30fps clips
+    // continue to reject mismatched durations.
+    let unbakedSloMoClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/06_IMG_7700.MOV"),
+      duration: 4.0,
+      naturalSize: CGSize(width: 1920, height: 1080),
+      creationDate: adjustedPhotosDate,
+      filename: "IMG_7700.MOV",
+      nominalFrameRate: 240
+    )
+    let normalSameStemWrongDurationClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/07_IMG_7700.MOV"),
+      duration: 4.0,
+      naturalSize: CGSize(width: 1920, height: 1080),
+      creationDate: adjustedPhotosDate,
+      filename: "IMG_7700.MOV",
+      nominalFrameRate: 30
+    )
+    let sloMoCandidate = VideoMergeEngine.PhotoAssetCandidate(
+      localIdentifier: "ASSET-SLOMO",
+      duration: 14.0,
+      pixelWidth: 1920,
+      pixelHeight: 1080,
+      creationDate: adjustedPhotosDate,
+      location: adjustedLocation,
+      isHighFrameRateVideo: true
+    ) {
+      ["IMG_7700.MOV"]
+    }
+    let sloMoResolved = VideoMergeEngine.matchClipsToCandidates(
+      clips: [normalSameStemWrongDurationClip, unbakedSloMoClip],
+      directCandidatesByID: [:],
+      timestampedCandidates: [sloMoCandidate],
+      fallbackCandidatesLoader: { _ in [sloMoCandidate] }
+    )
+    #expect(sloMoResolved[0].assetLocalIdentifier == nil)
+    #expect(sloMoResolved[1].assetLocalIdentifier == "ASSET-SLOMO")
+    #expect(sloMoResolved[1].location?.coordinate.latitude == 34.0522)
   }
 
   @Test("matchClipsToCandidates preserves dotted suggestedName stems for trimmed and dated filenames")
