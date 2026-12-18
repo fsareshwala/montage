@@ -76,26 +76,39 @@ private actor AnalyticsTestMergeEngine: VideoMerging {
 
   func loadClips(
     from extensionItems: [NSExtensionItem],
+    maxCount: Int?,
     onProgress: (@Sendable (Int, Int) -> Void)?
   ) async throws -> [ClipItem] {
     if let loadError {
       throw loadError
     }
 
-    onProgress?(clipsToLoad.count, clipsToLoad.count)
-    return clipsToLoad
+    let clamped: [ClipItem]
+    if let maxCount {
+      clamped = Array(clipsToLoad.prefix(max(0, maxCount)))
+    } else {
+      clamped = clipsToLoad
+    }
+
+    onProgress?(clamped.count, clamped.count)
+    return clamped
   }
 
   func loadClips(
     from providers: [NSItemProvider],
     assetIdentifiers: [String?],
+    maxCount: Int?,
     onProgress: (@Sendable (Int, Int) -> Void)?
   ) async throws -> [ClipItem] {
     if let loadError {
       throw loadError
     }
 
-    return pickedClipsToLoad
+    if let maxCount {
+      return Array(pickedClipsToLoad.prefix(max(0, maxCount)))
+    } else {
+      return pickedClipsToLoad
+    }
   }
 
   func mergeAndSave(

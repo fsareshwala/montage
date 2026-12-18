@@ -281,10 +281,15 @@ public actor VideoMergeEngine {
   /// authorized.
   public func loadClips(
     from extensionItems: [NSExtensionItem],
+    maxCount: Int? = nil,
     onProgress: (@Sendable (Int, Int) -> Void)? = nil
   ) async throws -> [ClipItem] {
     let mediaProviders = extractSupportedMediaProviders(from: extensionItems)
-    return try await loadClips(from: mediaProviders, onProgress: onProgress)
+    return try await loadClips(
+      from: mediaProviders,
+      maxCount: maxCount,
+      onProgress: onProgress
+    )
   }
 
   /// Extracts video and Live Photo attachments from item providers (such as Share Extension items
@@ -293,6 +298,7 @@ public actor VideoMergeEngine {
   public func loadClips(
     from providers: [NSItemProvider],
     assetIdentifiers: [String?] = [],
+    maxCount: Int? = nil,
     onProgress: (@Sendable (Int, Int) -> Void)? = nil
   ) async throws -> [ClipItem] {
     var mediaEntries: [(provider: NSItemProvider, assetIdentifier: String?)] = []
@@ -313,8 +319,19 @@ public actor VideoMergeEngine {
 
     Self.cleanupStaleTemporaryFiles()
 
+    if let maxCount, maxCount <= 0 {
+      return []
+    }
+
     guard !mediaEntries.isEmpty else {
       return []
+    }
+
+    let targetTotal: Int
+    if let maxCount {
+      targetTotal = min(mediaEntries.count, maxCount)
+    } else {
+      targetTotal = mediaEntries.count
     }
 
     let inputRoot = Self.inputStagingRootURL
@@ -332,11 +349,15 @@ public actor VideoMergeEngine {
     }
 
     var loadedClips: [ClipItem] = []
-    loadedClips.reserveCapacity(mediaEntries.count)
+    loadedClips.reserveCapacity(targetTotal)
 
     for (index, entry) in mediaEntries.enumerated() {
+      if let maxCount, loadedClips.count >= maxCount {
+        break
+      }
+
       try Task.checkCancellation()
-      onProgress?(index + 1, mediaEntries.count)
+      onProgress?(min(loadedClips.count + 1, targetTotal), targetTotal)
 
       if let clip = try await loadSingleClip(
         from: entry.provider,

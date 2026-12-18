@@ -455,6 +455,30 @@ struct ShareExtensionViewModelTests {
     viewModel.presentVideoPicker()
     #expect(viewModel.isShowingVideoPicker == false)
     #expect(viewModel.addClips(from: [NSItemProvider()]) == nil)
+
+    // Initial extensionItems load also enforces maxClipCount so mixed Video + Live Photo
+    // Share Sheet selections cannot exceed the extension's 30-clip ceiling.
+    let overflowEngine = MockVideoMergeEngine(
+      initialClips: [
+        makeClip(name: "o1", duration: 3.0),
+        makeClip(name: "o2", duration: 3.0),
+        makeClip(name: "o3", duration: 3.0),
+        makeClip(name: "o4", duration: 3.0),
+      ]
+    )
+    let cappedViewModel = ShareExtensionViewModel(
+      extensionItems: [],
+      settings: settings,
+      engine: overflowEngine,
+      maxClipCount: 2,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+    await cappedViewModel.loadSharedClips()
+    #expect(cappedViewModel.clipState.clips.count == 2)
+    #expect(cappedViewModel.remainingClipCapacity == 0)
+    #expect(cappedViewModel.canAddMoreClips == false)
   }
 
   @Test("Overlapping and cancelled addClips tasks preserve latest token state cleanly")
@@ -1430,6 +1454,7 @@ private actor MockVideoMergeEngine: VideoMerging {
 
   func loadClips(
     from extensionItems: [NSExtensionItem],
+    maxCount: Int?,
     onProgress: (@Sendable (Int, Int) -> Void)?
   ) async throws -> [ClipItem] {
     if shouldSuspendInitialLoad {
@@ -1447,20 +1472,35 @@ private actor MockVideoMergeEngine: VideoMerging {
       throw initialLoadError
     }
 
-    for index in initialClips.indices {
-      onProgress?(index + 1, initialClips.count)
+    let clamped: [ClipItem]
+    if let maxCount {
+      clamped = Array(initialClips.prefix(max(0, maxCount)))
+    } else {
+      clamped = initialClips
     }
 
-    return initialClips
+    for index in clamped.indices {
+      onProgress?(index + 1, clamped.count)
+    }
+
+    return clamped
   }
 
   func loadClips(
     from providers: [NSItemProvider],
     assetIdentifiers: [String?],
+    maxCount: Int?,
     onProgress: (@Sendable (Int, Int) -> Void)?
   ) async throws -> [ClipItem] {
-    lastAddedProviderCount = providers.count
-    lastAddedAssetIdentifiers = assetIdentifiers
+    let effectiveCount: Int
+    if let maxCount {
+      effectiveCount = min(providers.count, max(0, maxCount))
+    } else {
+      effectiveCount = providers.count
+    }
+
+    lastAddedProviderCount = effectiveCount
+    lastAddedAssetIdentifiers = Array(assetIdentifiers.prefix(effectiveCount))
 
     if !queuedAddSteps.isEmpty {
       let step = queuedAddSteps.removeFirst()
@@ -1471,7 +1511,11 @@ private actor MockVideoMergeEngine: VideoMerging {
           totalSuspendedAdds += 1
           notifySuspendedAddWaiters()
         }
-        return clips
+        if let maxCount {
+          return Array(clips.prefix(max(0, maxCount)))
+        } else {
+          return clips
+        }
       }
     }
 
@@ -1479,7 +1523,11 @@ private actor MockVideoMergeEngine: VideoMerging {
       throw addClipsError
     }
 
-    return addedClips
+    if let maxCount {
+      return Array(addedClips.prefix(max(0, maxCount)))
+    } else {
+      return addedClips
+    }
   }
 
   func mergeAndSave(

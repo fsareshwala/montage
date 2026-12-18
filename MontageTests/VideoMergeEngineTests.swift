@@ -3014,6 +3014,25 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     #expect(loaded[0].location?.coordinate.latitude == parkLocation.coordinate.latitude)
     #expect(abs(loaded[0].duration - 2.2) < 0.25)
     #expect(abs(loaded[1].duration - 3.0) < 0.25)
+
+    // Enforcing maxCount filters unsupported static images before capping supported items,
+    // preserving valid trailing videos while stopping strictly at maxCount across mixed batches.
+    let extraMovieProvider = makeMovieItemProvider(url: videoURL, suggestedName: "IMG_5003.MOV")
+    let mixedExtensionItem = NSExtensionItem()
+    mixedExtensionItem.attachments = [
+      staticImageProvider,
+      livePhotoProvider,
+      movieProvider,
+      extraMovieProvider,
+    ]
+    let cappedMixed = try await engine.loadClips(from: [mixedExtensionItem], maxCount: 2)
+    defer {
+      engine.cleanupTemporaryFiles(for: cappedMixed)
+    }
+
+    #expect(cappedMixed.count == 2)
+    #expect(abs(cappedMixed[0].duration - 2.2) < 0.25)
+    #expect(abs(cappedMixed[1].duration - 3.0) < 0.25)
   }
 
   @Test("computeOutlierAttenuationGains preserves passthrough within 6 dB and caps loud outlier reduction at 6 dB")

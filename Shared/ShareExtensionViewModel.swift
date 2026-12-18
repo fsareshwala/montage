@@ -9,12 +9,14 @@ import UICompatibility
 public protocol VideoMerging: Actor {
   func loadClips(
     from extensionItems: [NSExtensionItem],
+    maxCount: Int?,
     onProgress: (@Sendable (Int, Int) -> Void)?
   ) async throws -> [ClipItem]
 
   func loadClips(
     from providers: [NSItemProvider],
     assetIdentifiers: [String?],
+    maxCount: Int?,
     onProgress: (@Sendable (Int, Int) -> Void)?
   ) async throws -> [ClipItem]
 
@@ -38,6 +40,26 @@ public protocol VideoMerging: Actor {
 }
 
 extension VideoMerging {
+  public func loadClips(
+    from extensionItems: [NSExtensionItem],
+    onProgress: (@Sendable (Int, Int) -> Void)?
+  ) async throws -> [ClipItem] {
+    try await loadClips(from: extensionItems, maxCount: nil, onProgress: onProgress)
+  }
+
+  public func loadClips(
+    from providers: [NSItemProvider],
+    assetIdentifiers: [String?],
+    onProgress: (@Sendable (Int, Int) -> Void)?
+  ) async throws -> [ClipItem] {
+    try await loadClips(
+      from: providers,
+      assetIdentifiers: assetIdentifiers,
+      maxCount: nil,
+      onProgress: onProgress
+    )
+  }
+
   public func makePreviewComposition(
     clips: [ClipItem],
     configuration: MergeConfiguration
@@ -339,25 +361,30 @@ final class ShareExtensionViewModel: ObservableObject {
         }
       }
 
-      let loaded: [ClipItem]
+      let rawLoaded: [ClipItem]
       switch initialInputSource {
       case .extensionItems(let extensionItems):
-        loaded = try await engine.loadClips(from: extensionItems, onProgress: progressHandler)
+        rawLoaded = try await engine.loadClips(
+          from: extensionItems,
+          maxCount: maxClipCount,
+          onProgress: progressHandler
+        )
 
       case .itemProviders(let providers, let assetIdentifiers):
-        let clampedProviders = Array(providers.prefix(maxClipCount))
-        let clampedIdentifiers = Array(assetIdentifiers.prefix(maxClipCount))
-        loaded = try await engine.loadClips(
-          from: clampedProviders,
-          assetIdentifiers: clampedIdentifiers,
+        rawLoaded = try await engine.loadClips(
+          from: providers,
+          assetIdentifiers: assetIdentifiers,
+          maxCount: maxClipCount,
           onProgress: progressHandler
         )
       }
 
       guard !Task.isCancelled, !hasFinalizedSession, activeLoadToken == token else {
-        engine.cleanupTemporaryFiles(for: loaded)
+        engine.cleanupTemporaryFiles(for: rawLoaded)
         return
       }
+
+      let loaded = clampLoadedClips(rawLoaded, limit: maxClipCount)
 
       let orderedClips = settings.defaultClipOrder.sorted(loaded)
       clipState.load(orderedClips)
@@ -509,9 +536,6 @@ final class ShareExtensionViewModel: ObservableObject {
       return nil
     }
 
-    let clampedProviders = Array(providers.prefix(capacity))
-    let clampedIdentifiers = Array(assetIdentifiers.prefix(capacity))
-
     addClipsTask?.cancel()
     activeAddClipsToken += 1
     let token = activeAddClipsToken
@@ -522,9 +546,10 @@ final class ShareExtensionViewModel: ObservableObject {
     let engine = self.engine
     let task = Task { @MainActor [weak self] in
       do {
-        let loaded = try await engine.loadClips(
-          from: clampedProviders,
-          assetIdentifiers: clampedIdentifiers,
+        let rawLoaded = try await engine.loadClips(
+          from: providers,
+          assetIdentifiers: assetIdentifiers,
+          maxCount: capacity,
           onProgress: nil
         )
         guard
@@ -535,9 +560,11 @@ final class ShareExtensionViewModel: ObservableObject {
           !self.isCompleted,
           self.activeAddClipsToken == token
         else {
-          engine.cleanupTemporaryFiles(for: loaded)
+          engine.cleanupTemporaryFiles(for: rawLoaded)
           return
         }
+
+        let loaded = self.clampLoadedClips(rawLoaded, limit: self.remainingClipCapacity)
 
         if !loaded.isEmpty {
           let hadHeavyTrimBefore = self.clipState.trimAudit(for: self.configuration) != nil
@@ -935,6 +962,19 @@ final class ShareExtensionViewModel: ObservableObject {
   private func makeEffectiveConfiguration() -> MergeConfiguration {
     let base = settings.makeConfiguration()
     return base.withAutoTrimEnabled(isAutoTrimEnabledForMerge)
+  }
+
+  private func clampLoadedClips(_ clips: [ClipItem], limit: Int) -> [ClipItem] {
+    let clampedLimit = max(0, limit)
+    guard clips.count > clampedLimit else {
+      return clips
+    }
+
+    for extraClip in clips.dropFirst(clampedLimit) {
+      engine.cleanupTemporaryFile(for: extraClip)
+    }
+
+    return Array(clips.prefix(clampedLimit))
   }
 
   private func applyMergePhase(_ phase: MergePhase, for token: Int) {
