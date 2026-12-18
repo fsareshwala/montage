@@ -3337,6 +3337,56 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     let lastInstructionEnd = previewSpec.videoComposition?.instructions.last?.timeRange.end.seconds ?? 0
     #expect(abs(lastInstructionEnd - previewSpec.composition.duration.seconds) < 0.01)
 
+    // Sub-millisecond (<= 1 ms) differences between sourceRange.duration and targetDuration in
+    // Slo-Mo lead-in/lead-out segments must not split prior segments out of order or leave gaps.
+    let subMsLeadInSegments = [
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: .zero,
+          duration: CMTime(value: 5_005, timescale: 10_000)
+        ),
+        targetDuration: CMTime(value: 300, timescale: 600)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(value: 5_005, timescale: 10_000),
+          duration: CMTime(value: 10_000, timescale: 10_000)
+        ),
+        targetDuration: CMTime(value: 2_400, timescale: 600)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(value: 15_005, timescale: 10_000),
+          duration: CMTime(value: 4_995, timescale: 10_000)
+        ),
+        targetDuration: CMTime(value: 300, timescale: 600)
+      ),
+    ]
+    let subMsSloMoClip = makeClipItem(from: rawHighFPSURL, duration: 2.0)
+      .updatingScaledSegments(subMsLeadInSegments)
+    let subMsSpec = try await engine.makePreviewComposition(
+      clips: [subMsSloMoClip],
+      configuration: MergeConfiguration()
+    )
+    let subMsVideoTrack = try #require(
+      try await subMsSpec.composition.loadTracks(withMediaType: .video).first
+    )
+    let insertedVideoSegments = try await subMsVideoTrack.load(.segments)
+    #expect(insertedVideoSegments.count == 3)
+    #expect(insertedVideoSegments.allSatisfy { !$0.isEmpty })
+    #expect(
+      CMTimeCompare(
+        insertedVideoSegments[0].timeMapping.source.start,
+        insertedVideoSegments[1].timeMapping.source.start
+      ) < 0
+    )
+    #expect(
+      CMTimeCompare(
+        insertedVideoSegments[1].timeMapping.source.start,
+        insertedVideoSegments[2].timeMapping.source.start
+      ) < 0
+    )
+
     // Verify Auto-Trim preview cutting mid-transition (cross-dissolve spanning 4.75s..<5.25s cut at 5.0s)
     // clamps instructions cleanly and renders composited frames without error.
     let straddlingURL = try await TestVideoFixtureFactory.makeVideo(
