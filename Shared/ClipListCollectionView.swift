@@ -286,31 +286,12 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
         return
       }
 
-      let actions: [BannerAction]
-      if warning.kind == .heavyTrim && self.snapshotState.canAddMoreClips {
-        let controlsEnabled = !self.snapshotState.isInteractionDisabled
-          && !self.snapshotState.isAddingClips
-        actions = [
-          BannerAction(
-            title: "Add Video",
-            systemImage: "plus",
-            isProminent: true,
-            showsActivityIndicator: self.snapshotState.isAddingClips,
-            isEnabled: controlsEnabled
-          ) { [weak self] in
-            self?.onAddClips?()
-          },
-        ]
-      } else {
-        actions = []
-      }
-
       let content = BannerContentConfiguration(
         symbolName: "exclamationmark.triangle.fill",
         iconColor: .systemOrange,
         title: warning.title,
         message: warning.message,
-        actions: actions
+        actions: []
       )
       self.configureBannerCell(cell, content: content, tinted: true)
     }

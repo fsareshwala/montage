@@ -647,15 +647,19 @@ extension MediaPipelineTests.CompatibilityLayerTests {
 
     let secondClip = ClipItem(
       fileURL: URL(fileURLWithPath: "/tmp/mute_test_2.mov"),
-      duration: 6.0,
+      duration: 4.5,
       naturalSize: CGSize(width: 1080, height: 1920),
       isMuted: true
     )
     var clipState = ShareClipListState(clips: [baseClip, secondClip])
     var addTapped = 0
+    let heavyTrimConfiguration = MergeConfiguration(
+      autoTrimEnabled: true,
+      autoTrimInterval: .fiveSeconds
+    )
     let representableWithCapacity = ClipListCollectionView(
       clipState: clipState,
-      configuration: MergeConfiguration(),
+      configuration: heavyTrimConfiguration,
       errorMessage: nil,
       isInteractionDisabled: false,
       isAddingClips: false,
@@ -666,7 +670,23 @@ extension MediaPipelineTests.CompatibilityLayerTests {
       onToggleMute: { _ in },
       onAddClips: { addTapped += 1 }
     )
+    controller.view.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
     controller.apply(representableWithCapacity)
+    controller.view.layoutIfNeeded()
+
+    // Heavy Auto-Trim warning banner renders without an inline Add Video pill since + Add is in the header.
+    let collectionView = try #require(
+      controller.view.subviews.compactMap { $0 as? UICollectionView }.first
+    )
+    collectionView.layoutIfNeeded()
+    let warningCell = try #require(
+      collectionView.cellForItem(at: IndexPath(item: 0, section: 0)) as? UICollectionViewListCell
+    )
+    let warningBannerConfig = try #require(
+      warningCell.contentConfiguration as? BannerContentConfiguration
+    )
+    #expect(warningBannerConfig.title == "Heavy Auto-Trim")
+    #expect(warningBannerConfig.actions.isEmpty == true)
 
     let headerCell = UICollectionViewListCell()
     controller.configureClipsSectionHeader(headerCell)
