@@ -1106,4 +1106,31 @@ struct AnalyticsTests {
     #expect(foregroundDeliveredEvents[2].name == "screen_view")
     #expect(foregroundDeliveredEvents[2].screenName == "host_settings")
   }
+
+  @Test("ShareSessionMode.classify honors autoTrimTolerance on boundary single clips")
+  func shareSessionModeClassifyHonorsAutoTrimTolerance() {
+    let config = MergeConfiguration(autoTrimEnabled: true, autoTrimInterval: .thirtySeconds)
+
+    let toleranceMatchClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/ntsc_29_995.mov"),
+      duration: 29.995,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+    let toleranceState = ShareClipListState(clips: [toleranceMatchClip])
+    #expect(
+      ShareSessionMode.classify(clipState: toleranceState, configuration: config)
+        == .singleClipExactMatch
+    )
+
+    let genuinelyShortClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/short_29_98.mov"),
+      duration: 29.98,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+    let shortState = ShareClipListState(clips: [genuinelyShortClip])
+    #expect(
+      ShareSessionMode.classify(clipState: shortState, configuration: config)
+        == .singleClipTooShort
+    )
+  }
 }

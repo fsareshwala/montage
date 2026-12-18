@@ -418,7 +418,9 @@ public nonisolated enum ShareSessionMode: String, Sendable, Equatable, CaseItera
       return .singleClipNoAutoTrim
     }
 
-    if clips[0].duration < configuration.autoTrimInterval.seconds {
+    if clips[0].duration + MergeConfiguration.autoTrimTolerance
+      < configuration.autoTrimInterval.seconds
+    {
       return .singleClipTooShort
     } else {
       return .singleClipExactMatch
