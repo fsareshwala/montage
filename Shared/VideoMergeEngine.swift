@@ -550,9 +550,10 @@ public actor VideoMergeEngine {
     configuration: MergeConfiguration,
     onPhaseChange: (@Sendable (MergePhase) -> Void)? = nil
   ) async throws -> MergeResult {
+    let currentAuthStatus = photoLibrary.authorizationStatus()
     let allowsPendingSingleClipSloMoTrim =
       clips.count == 1
-      && photoLibrary.authorizationStatus() == .notDetermined
+      && (currentAuthStatus == .notDetermined || currentAuthStatus.allowsPhotoAccess)
       && ShareClipListState.canUnresolvedHighFrameRateClipExceedTrimInterval(
         clips[0],
         configuration: configuration
@@ -2609,6 +2610,7 @@ public actor VideoMergeEngine {
       guard
         clip.scaledSegments == nil,
         !clip.hasAttemptedSloMoEnrichment,
+        clip.hasResolvedPhotoAsset,
         let localID = clip.assetLocalIdentifier
       else {
         enriched.append(clip)
