@@ -1801,6 +1801,255 @@ struct ShareExtensionViewModelTests {
       previewEvents.snapshot().filter { $0.name == "share_dismissed" }.count == 1
     )
   }
+
+  @Test("Operator-hosted ShareViewController child hierarchy ignores view-removing full-screen modals and finalizes once on host teardown")
+  func operatorHostedShareRootIgnoresFullScreenModalsAndFinalizesOnTeardown() async {
+    let (settings, cleanup) = makeIsolatedSettings()
+    defer {
+      cleanup()
+    }
+
+    let clip1 = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/operator-host/00_c1.mov"),
+      duration: 6.0,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+    let clip2 = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/operator-host/01_c2.mov"),
+      duration: 8.0,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+
+    let makeTestWindow = { () -> UIWindow in
+      if let windowScene = UIApplication.shared.connectedScenes
+        .compactMap({ $0 as? UIWindowScene })
+        .first
+      {
+        return UIWindow(windowScene: windowScene)
+      } else {
+        return UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+      }
+    }
+
+    let mountUnderOperator = {
+      (window: UIWindow, shareRoot: TestShareExtensionRootViewController) -> UIViewController in
+      let operatorVC = UIViewController()
+      window.rootViewController = operatorVC
+      window.makeKeyAndVisible()
+      operatorVC.loadViewIfNeeded()
+
+      shareRoot.view.translatesAutoresizingMaskIntoConstraints = false
+      operatorVC.addChild(shareRoot)
+      operatorVC.view.addSubview(shareRoot.view)
+      NSLayoutConstraint.activate([
+        shareRoot.view.topAnchor.constraint(equalTo: operatorVC.view.topAnchor),
+        shareRoot.view.bottomAnchor.constraint(equalTo: operatorVC.view.bottomAnchor),
+        shareRoot.view.leadingAnchor.constraint(equalTo: operatorVC.view.leadingAnchor),
+        shareRoot.view.trailingAnchor.constraint(equalTo: operatorVC.view.trailingAnchor),
+      ])
+      shareRoot.didMove(toParent: operatorVC)
+      operatorVC.view.layoutIfNeeded()
+      return operatorVC
+    }
+
+    // 1. Hosting ShareViewController as a child of an intermediate operator root view controller
+    // (matching UIKit's `_UIViewServiceViewControllerOperator` inside `_UIHostedWindow`) must
+    // NOT finalize when a view-removing `.fullScreen` modal detaches the presenter hierarchy,
+    // and MUST finalize once when the outer operator container tears down.
+    let engine1 = MockVideoMergeEngine(initialClips: [clip1, clip2])
+    let events1 = LockedRecorder<AnalyticsEvent>()
+    let analytics1 = ClosureAnalyticsLogger { event in
+      events1.record(event)
+    }
+    var cancelCount1 = 0
+    let vm1 = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: engine1,
+      analytics: analytics1,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {
+        cancelCount1 += 1
+      },
+      onComplete: {}
+    )
+    await vm1.loadSharedClips()
+
+    let window1 = makeTestWindow()
+    let shareRoot1 = TestShareExtensionRootViewController(viewModel: vm1)
+    let operator1 = mountUnderOperator(window1, shareRoot1)
+    defer {
+      window1.isHidden = true
+      window1.rootViewController = nil
+    }
+
+    #expect(window1.rootViewController === operator1)
+    #expect(shareRoot1.parent === operator1)
+
+    // Present a direct `.fullScreen` modal from the child hosting controller: UIKit detaches
+    // `operator1.view` (and `shareRoot1.view`) from `window1`, firing both `didMoveToWindow`
+    // and `viewDidDisappear` on `shareRoot1`.
+    let directFullScreen = UIViewController()
+    directFullScreen.modalPresentationStyle = .fullScreen
+    await withCheckedContinuation { continuation in
+      shareRoot1.hostingController.present(directFullScreen, animated: false) {
+        continuation.resume()
+      }
+    }
+    #expect(shareRoot1.view.window == nil)
+    #expect(cancelCount1 == 0)
+    #expect(engine1.cleanedAllClipIDs.isEmpty == true)
+
+    await withCheckedContinuation { continuation in
+      directFullScreen.dismiss(animated: false) {
+        continuation.resume()
+      }
+    }
+    #expect(shareRoot1.view.window === window1)
+    #expect(cancelCount1 == 0)
+
+    // Present a `.pageSheet` preview sheet and stack a `.fullScreen` video player modal above it.
+    vm1.presentMontagePreview()
+    let previewSheet = UIViewController()
+    previewSheet.modalPresentationStyle = .pageSheet
+    await withCheckedContinuation { continuation in
+      shareRoot1.hostingController.present(previewSheet, animated: false) {
+        continuation.resume()
+      }
+    }
+
+    let stackedFullScreen = UIViewController()
+    stackedFullScreen.modalPresentationStyle = .fullScreen
+    await withCheckedContinuation { continuation in
+      previewSheet.present(stackedFullScreen, animated: false) {
+        continuation.resume()
+      }
+    }
+    #expect(previewSheet.view.window == nil)
+    #expect(stackedFullScreen.view.window === window1)
+    #expect(cancelCount1 == 0)
+    #expect(engine1.cleanedAllClipIDs.isEmpty == true)
+
+    await withCheckedContinuation { continuation in
+      stackedFullScreen.dismiss(animated: false) {
+        continuation.resume()
+      }
+    }
+    #expect(cancelCount1 == 0)
+
+    // Now tear down the outer `_UIHostedWindow` hierarchy while `previewSheet` is still open.
+    window1.rootViewController = nil
+
+    #expect(cancelCount1 == 1)
+    #expect(vm1.isShowingMontagePreview == false)
+    #expect(engine1.cleanedAllClipIDs == [clip1.id, clip2.id])
+    #expect(
+      events1.snapshot().filter {
+        return $0.name == "share_dismissed"
+      }.count == 1
+    )
+
+    // 2. Operator removing the child ShareViewController directly (even while a `.fullScreen`
+    // modal has already detached the root view from the window) also finalizes once.
+    let engine2 = MockVideoMergeEngine(initialClips: [clip1, clip2])
+    let events2 = LockedRecorder<AnalyticsEvent>()
+    let analytics2 = ClosureAnalyticsLogger { event in
+      events2.record(event)
+    }
+    var cancelCount2 = 0
+    let vm2 = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: engine2,
+      analytics: analytics2,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {
+        cancelCount2 += 1
+      },
+      onComplete: {}
+    )
+    await vm2.loadSharedClips()
+
+    let window2 = makeTestWindow()
+    let shareRoot2 = TestShareExtensionRootViewController(viewModel: vm2)
+    _ = mountUnderOperator(window2, shareRoot2)
+    defer {
+      window2.isHidden = true
+      window2.rootViewController = nil
+    }
+
+    let coveringFullScreen = UIViewController()
+    coveringFullScreen.modalPresentationStyle = .fullScreen
+    await withCheckedContinuation { continuation in
+      shareRoot2.hostingController.present(coveringFullScreen, animated: false) {
+        continuation.resume()
+      }
+    }
+    #expect(cancelCount2 == 0)
+
+    shareRoot2.willMove(toParent: nil)
+    shareRoot2.view.removeFromSuperview()
+    shareRoot2.removeFromParent()
+
+    #expect(cancelCount2 == 1)
+    #expect(engine2.cleanedAllClipIDs == [clip1.id, clip2.id])
+    #expect(
+      events2.snapshot().filter {
+        return $0.name == "share_dismissed"
+      }.count == 1
+    )
+
+    // 3. XPC remote operator appearance disappearance over an open `.pageSheet` picker also
+    // finalizes once when ShareViewController is hosted as an operator child.
+    let engine3 = MockVideoMergeEngine(initialClips: [clip1, clip2])
+    let events3 = LockedRecorder<AnalyticsEvent>()
+    let analytics3 = ClosureAnalyticsLogger { event in
+      events3.record(event)
+    }
+    var cancelCount3 = 0
+    let vm3 = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: engine3,
+      analytics: analytics3,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {
+        cancelCount3 += 1
+      },
+      onComplete: {}
+    )
+    await vm3.loadSharedClips()
+
+    let window3 = makeTestWindow()
+    let shareRoot3 = TestShareExtensionRootViewController(viewModel: vm3)
+    let operator3 = mountUnderOperator(window3, shareRoot3)
+    defer {
+      window3.isHidden = true
+      window3.rootViewController = nil
+    }
+
+    vm3.presentVideoPicker()
+    let pickerSheet = UIViewController()
+    pickerSheet.modalPresentationStyle = .pageSheet
+    await withCheckedContinuation { continuation in
+      shareRoot3.hostingController.present(pickerSheet, animated: false) {
+        continuation.resume()
+      }
+    }
+    #expect(cancelCount3 == 0)
+
+    operator3.beginAppearanceTransition(false, animated: false)
+    operator3.endAppearanceTransition()
+
+    #expect(cancelCount3 == 1)
+    #expect(vm3.isShowingVideoPicker == false)
+    #expect(engine3.cleanedAllClipIDs == [clip1.id, clip2.id])
+    #expect(
+      events3.snapshot().filter {
+        return $0.name == "share_dismissed"
+      }.count == 1
+    )
+  }
 }
 
 private nonisolated struct ClosureAnalyticsLogger: AnalyticsLogging {
@@ -1854,6 +2103,14 @@ private final class TestShareExtensionRootViewController: UIViewController {
       hostingController.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
     ])
     hostingController.didMove(toParent: self)
+  }
+
+  override func didMove(toParent parent: UIViewController?) {
+    super.didMove(toParent: parent)
+
+    if parent == nil {
+      viewModel.handleHostDismissal()
+    }
   }
 
   override func viewDidDisappear(_ animated: Bool) {

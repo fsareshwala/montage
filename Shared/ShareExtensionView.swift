@@ -358,15 +358,10 @@ enum ShareExtensionContainerDismissalDetector {
       return false
     }
 
-    // In UIKit, a child modal presentation only triggers `viewDidDisappear` on the presenting root
-    // controller when a view-removing presentation style (such as `.fullScreen`) detaches the root
-    // view from its window while keeping the presented modal mounted in that same live window.
-    // When `view.window` is still non-nil inside `viewDidDisappear`, the host app's remote view
-    // container forwarded outer extension disappearance over XPC (including over an open `.sheet`).
-    if rootViewController.viewIfLoaded?.window != nil {
-      return true
-    }
-
+    // Ignore disappearance or window detachment caused by an active in-extension view-removing
+    // modal (such as `.fullScreen` video playback) still mounted in the same live host window.
+    // All other root disappearances—including XPC remote container dismissal over an open `.sheet`
+    // and `_UIHostedWindow` root teardown—represent outer Share Extension dismissal.
     if hasActivePresentedModalInHostWindow(from: rootViewController) {
       return false
     }
@@ -398,8 +393,9 @@ enum ShareExtensionContainerDismissalDetector {
   private static func hasActivePresentedModalInHostWindow(
     from rootViewController: UIViewController
   ) -> Bool {
+    let topContainer = topmostAncestor(of: rootViewController)
     var candidates: [UIViewController] = []
-    collectPresentedModals(from: rootViewController, into: &candidates)
+    collectPresentedModals(from: topContainer, into: &candidates)
 
     for modal in candidates {
       if modal.isBeingDismissed {
@@ -412,10 +408,57 @@ enum ShareExtensionContainerDismissalDetector {
 
       if let modalWindow = modal.viewIfLoaded?.window,
         !modalWindow.isHidden,
-        modalWindow.rootViewController === rootViewController
+        let windowRoot = modalWindow.rootViewController,
+        windowRoot === topContainer,
+        isDescendantOrSame(rootViewController, of: windowRoot)
       {
         return true
       }
+    }
+
+    return false
+  }
+
+  @MainActor
+  private static func topmostAncestor(of viewController: UIViewController) -> UIViewController {
+    var current = viewController
+    while let parent = current.parent {
+      let isAttachedChild = parent.children.contains { child in
+        return child === current
+      }
+      if !isAttachedChild {
+        break
+      }
+
+      current = parent
+    }
+
+    return current
+  }
+
+  @MainActor
+  private static func isDescendantOrSame(
+    _ viewController: UIViewController,
+    of potentialAncestor: UIViewController
+  ) -> Bool {
+    if viewController === potentialAncestor {
+      return true
+    }
+
+    var current = viewController
+    while let parent = current.parent {
+      let isAttachedChild = parent.children.contains { child in
+        return child === current
+      }
+      if !isAttachedChild {
+        return false
+      }
+
+      if parent === potentialAncestor {
+        return true
+      }
+
+      current = parent
     }
 
     return false
@@ -448,6 +491,9 @@ enum ShareExtensionContainerDismissalDetector {
       }
       if !alreadyRecorded {
         results.append(presented)
+        for presentedChild in presented.children {
+          collectPresentedModals(from: presentedChild, into: &results)
+        }
       }
 
       currentPresented = presented.presentedViewController
