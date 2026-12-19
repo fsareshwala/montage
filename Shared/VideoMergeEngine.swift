@@ -1118,7 +1118,7 @@ public actor VideoMergeEngine {
       )
     }
 
-    let clipGains = Self.measureOutlierAttenuationGains(
+    let clipGains = try Self.measureOutlierAttenuationGains(
       for: trackInfos,
       configuration: configuration
     )
@@ -2307,8 +2307,13 @@ public actor VideoMergeEngine {
 
   private nonisolated static func measureOutlierAttenuationGains(
     for trackInfos: [LoadedTrackInfo],
-    configuration: MergeConfiguration
-  ) -> [Float] {
+    configuration: MergeConfiguration,
+    isCancelled: () -> Bool = { return Task.isCancelled }
+  ) throws -> [Float] {
+    if isCancelled() {
+      throw CancellationError()
+    }
+
     let (spans, fullDuration) = configuration.timelineSpans(
       forMediaDurations: trackInfos.map(\.duration)
     )
@@ -2356,15 +2361,20 @@ public actor VideoMergeEngine {
     var levels: [Double?] = []
     levels.reserveCapacity(trackInfos.count)
     for (index, info) in trackInfos.enumerated() {
+      if isCancelled() {
+        throw CancellationError()
+      }
+
       guard let audioTrack = info.audioTrack, let measurementRange = measurementRanges[index] else {
         levels.append(nil)
         continue
       }
 
-      let level = measureClipLoudnessDBFS(
+      let level = try measureClipLoudnessDBFS(
         asset: info.asset,
         audioTrack: audioTrack,
-        timeRange: measurementRange
+        timeRange: measurementRange,
+        isCancelled: isCancelled
       )
       levels.append(level)
     }
@@ -2443,8 +2453,13 @@ public actor VideoMergeEngine {
   nonisolated static func measureClipLoudnessDBFS(
     asset: AVAsset,
     audioTrack: AVAssetTrack,
-    timeRange: CMTimeRange
-  ) -> Double? {
+    timeRange: CMTimeRange,
+    isCancelled: () -> Bool = { return Task.isCancelled }
+  ) throws -> Double? {
+    if isCancelled() {
+      throw CancellationError()
+    }
+
     guard
       timeRange.isValid,
       timeRange.duration.isNumeric,
@@ -2490,10 +2505,21 @@ public actor VideoMergeEngine {
     let floatSize = MemoryLayout<Float>.size
 
     while reader.status == .reading {
+      if isCancelled() {
+        reader.cancelReading()
+        throw CancellationError()
+      }
+
       var didFinishStream = false
+      var wasCancelled = false
       autoreleasepool {
         guard let sampleBuffer = output.copyNextSampleBuffer() else {
           didFinishStream = true
+          return
+        }
+
+        if isCancelled() {
+          wasCancelled = true
           return
         }
 
@@ -2509,6 +2535,11 @@ public actor VideoMergeEngine {
 
         var floatOffset = 0
         while floatOffset < totalFloats {
+          if isCancelled() {
+            wasCancelled = true
+            return
+          }
+
           let chunkFloats = min(scratchCapacity, totalFloats - floatOffset)
           let byteOffset = floatOffset * floatSize
           let byteCount = chunkFloats * floatSize
@@ -2548,6 +2579,14 @@ public actor VideoMergeEngine {
 
           floatOffset += chunkFloats
         }
+      }
+
+      if wasCancelled || isCancelled() {
+        if reader.status == .reading {
+          reader.cancelReading()
+        }
+
+        throw CancellationError()
       }
 
       if didFinishStream {
@@ -3393,44 +3432,87 @@ public actor VideoMergeEngine {
     index: Int,
     destinationDirectory: URL
   ) async throws -> (copiedURL: URL, originalFilename: String) {
-    try await withCheckedThrowingContinuation { continuation in
-      provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { sourceURL, error in
-        if let error {
-          continuation.resume(throwing: error)
+    try Task.checkCancellation()
+    let progressBox = CancellableProgressBox()
+    let continuationBox = LockedValue<
+      OnceThrowingContinuation<(copiedURL: URL, originalFilename: String)>?
+    >(nil)
+
+    return try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        let once = OnceThrowingContinuation(continuation)
+        continuationBox.value = once
+        if progressBox.hasCancelled || Task.isCancelled {
+          once.resume(throwing: CancellationError())
           return
         }
 
-        guard let sourceURL else {
-          continuation.resume(throwing: VideoMergeError.unreadableVideo)
-          return
-        }
-
-        let originalFilename = sourceURL.lastPathComponent
-        let fileExtension: String
-        if sourceURL.pathExtension.isEmpty {
-          fileExtension = "mov"
-        } else {
-          fileExtension = sourceURL.pathExtension
-        }
-
-        let baseName = sourceURL.deletingPathExtension().lastPathComponent
-        let destinationURL =
-          destinationDirectory
-          .appendingPathComponent(String(format: "%02d_%@.%@", index, baseName, fileExtension))
-
-        do {
-          if FileManager.default.fileExists(atPath: destinationURL.path) {
-            try FileManager.default.removeItem(at: destinationURL)
+        let progress = provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) {
+          sourceURL,
+          error in
+          if progressBox.hasCancelled {
+            once.resume(throwing: CancellationError())
+            return
           }
 
-          try FileManager.default.copyItem(at: sourceURL, to: destinationURL)
-          continuation.resume(
-            returning: (copiedURL: destinationURL, originalFilename: originalFilename)
-          )
-        } catch {
-          continuation.resume(throwing: error)
+          if let error {
+            let nsError = error as NSError
+            if nsError.domain == NSCocoaErrorDomain, nsError.code == NSUserCancelledError {
+              once.resume(throwing: CancellationError())
+            } else {
+              once.resume(throwing: error)
+            }
+
+            return
+          }
+
+          guard let sourceURL else {
+            once.resume(throwing: VideoMergeError.unreadableVideo)
+            return
+          }
+
+          if progressBox.hasCancelled {
+            once.resume(throwing: CancellationError())
+            return
+          }
+
+          let originalFilename = sourceURL.lastPathComponent
+          let fileExtension: String
+          if sourceURL.pathExtension.isEmpty {
+            fileExtension = "mov"
+          } else {
+            fileExtension = sourceURL.pathExtension
+          }
+
+          let baseName = sourceURL.deletingPathExtension().lastPathComponent
+          let destinationURL =
+            destinationDirectory
+            .appendingPathComponent(String(format: "%02d_%@.%@", index, baseName, fileExtension))
+
+          do {
+            if FileManager.default.fileExists(atPath: destinationURL.path) {
+              try FileManager.default.removeItem(at: destinationURL)
+            }
+
+            try FileManager.default.copyItem(at: sourceURL, to: destinationURL)
+            if progressBox.hasCancelled {
+              try? FileManager.default.removeItem(at: destinationURL)
+              once.resume(throwing: CancellationError())
+              return
+            }
+
+            once.resume(
+              returning: (copiedURL: destinationURL, originalFilename: originalFilename)
+            )
+          } catch {
+            once.resume(throwing: error)
+          }
         }
+        progressBox.bind(progress)
       }
+    } onCancel: {
+      progressBox.cancel()
+      continuationBox.value?.resume(throwing: CancellationError())
     }
   }
 
@@ -3917,48 +3999,90 @@ nonisolated final class SystemPhotoLibraryController: PhotoLibraryControlling {
   func loadSloMoSegments(
     forAssetLocalIdentifier localIdentifier: String
   ) async -> [TimeScaledSegment]? {
+    if Task.isCancelled {
+      return nil
+    }
+
     let fetchResult = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil)
     guard let asset = fetchResult.firstObject, asset.mediaSubtypes.contains(.videoHighFrameRate)
     else {
       return nil
     }
 
-    let assetBox: UncheckedSendableBox<AVAsset>? = await withCheckedContinuation { continuation in
-      let once = OnceAssetContinuation(continuation)
-      let options = PHVideoRequestOptions()
-      options.version = .current
-      options.deliveryMode = .highQualityFormat
-      options.isNetworkAccessAllowed = true
-      PHImageManager.default().requestAVAsset(forVideo: asset, options: options) { avAsset, _, _ in
-        if let avAsset {
-          once.resume(returning: UncheckedSendableBox(avAsset))
-        } else {
-          once.resume(returning: nil)
+    let assetHandle = UncheckedSendableBox(asset)
+    let assetBox = await Self.requestVideoAssetWithCancellation(
+      requestStarter: { completion in
+        let options = PHVideoRequestOptions()
+        options.version = .current
+        options.deliveryMode = .highQualityFormat
+        options.isNetworkAccessAllowed = true
+        return PHImageManager.default().requestAVAsset(
+          forVideo: assetHandle.value,
+          options: options
+        ) { avAsset, _, info in
+          let wasCancelled = (info?[PHImageCancelledKey] as? Bool) ?? false
+          let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+          if wasCancelled {
+            completion(nil, true)
+          } else if isDegraded, avAsset == nil {
+            return
+          } else if let avAsset {
+            completion(UncheckedSendableBox(avAsset), true)
+          } else {
+            completion(nil, true)
+          }
         }
+      },
+      cancelHandler: { requestID in
+        PHImageManager.default().cancelImageRequest(requestID)
       }
-    }
+    )
 
-    guard let assetBox else {
+    guard let assetBox, !Task.isCancelled else {
       return nil
     }
 
     return await TimeScaledSegment.extractScaledSegments(from: assetBox.value)
   }
-}
 
-private nonisolated final class OnceAssetContinuation: @unchecked Sendable {
-  private let lock = NSLock()
-  private var continuation: CheckedContinuation<UncheckedSendableBox<AVAsset>?, Never>?
+  static func requestVideoAssetWithCancellation(
+    requestStarter:
+      @escaping @Sendable (
+        @escaping @Sendable (UncheckedSendableBox<AVAsset>?, Bool) -> Void
+      ) -> PHImageRequestID,
+    cancelHandler: @escaping @Sendable (PHImageRequestID) -> Void
+  ) async -> UncheckedSendableBox<AVAsset>? {
+    if Task.isCancelled {
+      return nil
+    }
 
-  init(_ continuation: CheckedContinuation<UncheckedSendableBox<AVAsset>?, Never>) {
-    self.continuation = continuation
-  }
+    let requestBox = CancellableRequestIDBox<PHImageRequestID>(cancelHandler: cancelHandler)
+    let continuationBox = LockedValue<OnceContinuation<UncheckedSendableBox<AVAsset>?>?>(nil)
 
-  func resume(returning value: UncheckedSendableBox<AVAsset>?) {
-    lock.lock()
-    let pending = continuation
-    continuation = nil
-    lock.unlock()
-    pending?.resume(returning: value)
+    return await withTaskCancellationHandler {
+      await withCheckedContinuation { continuation in
+        let once = OnceContinuation(continuation)
+        continuationBox.value = once
+        if requestBox.hasCancelled || Task.isCancelled {
+          once.resume(returning: nil)
+          return
+        }
+
+        let requestID = requestStarter { resolvedAssetBox, isFinal in
+          if requestBox.hasCancelled {
+            once.resume(returning: nil)
+            return
+          }
+
+          if isFinal {
+            once.resume(returning: resolvedAssetBox)
+          }
+        }
+        requestBox.bind(requestID)
+      }
+    } onCancel: {
+      requestBox.cancel()
+      continuationBox.value?.resume(returning: nil)
+    }
   }
 }

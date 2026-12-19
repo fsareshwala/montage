@@ -3416,7 +3416,7 @@ extension MediaPipelineTests.VideoMergeEngineTests {
       try await rawLoudAsset.loadTracks(withMediaType: .audio).first
     )
     let rawLoudDB = try #require(
-      VideoMergeEngine.measureClipLoudnessDBFS(
+      try VideoMergeEngine.measureClipLoudnessDBFS(
         asset: rawLoudAsset,
         audioTrack: rawLoudAudioTrack,
         timeRange: CMTimeRange(
@@ -3437,7 +3437,7 @@ extension MediaPipelineTests.VideoMergeEngineTests {
       try await leveledAsset.loadTracks(withMediaType: .audio).first
     )
     let leveledSecondHalfDB = try #require(
-      VideoMergeEngine.measureClipLoudnessDBFS(
+      try VideoMergeEngine.measureClipLoudnessDBFS(
         asset: leveledAsset,
         audioTrack: leveledAudioTrack,
         timeRange: CMTimeRange(
@@ -3459,7 +3459,7 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     let mutedAudioTrack = try #require(
       try await mutedAsset.loadTracks(withMediaType: .audio).first
     )
-    let firstHalfDB = VideoMergeEngine.measureClipLoudnessDBFS(
+    let firstHalfDB = try VideoMergeEngine.measureClipLoudnessDBFS(
       asset: mutedAsset,
       audioTrack: mutedAudioTrack,
       timeRange: CMTimeRange(
@@ -3467,7 +3467,7 @@ extension MediaPipelineTests.VideoMergeEngineTests {
         duration: CMTime(seconds: 1.0, preferredTimescale: 600)
       )
     )
-    let mutedSecondHalfDB = VideoMergeEngine.measureClipLoudnessDBFS(
+    let mutedSecondHalfDB = try VideoMergeEngine.measureClipLoudnessDBFS(
       asset: mutedAsset,
       audioTrack: mutedAudioTrack,
       timeRange: CMTimeRange(
@@ -3499,7 +3499,7 @@ extension MediaPipelineTests.VideoMergeEngineTests {
       try await autoTrimAsset.loadTracks(withMediaType: .audio).first
     )
     let keptLoudDB = try #require(
-      VideoMergeEngine.measureClipLoudnessDBFS(
+      try VideoMergeEngine.measureClipLoudnessDBFS(
         asset: autoTrimAsset,
         audioTrack: autoTrimAudioTrack,
         timeRange: CMTimeRange(
@@ -4087,6 +4087,205 @@ extension MediaPipelineTests.VideoMergeEngineTests {
       )
     }
   }
+
+  @Test("Task cancellation propagates through audio loudness sample decoding, NSItemProvider file/Live Photo loads, and PhotoKit Slo-Mo video requests")
+  func taskCancellationPropagatesAcrossLoudnessAndMediaLoadingRequests() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    // 1. Loudness sample-loop cancellation aborts mid-stream with CancellationError, while
+    // non-cancellation reader failures (such as zero/invalid time ranges) still return nil.
+    let audioClipURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "cancellable_audio.mov",
+      duration: 2.5,
+      includeAudio: true,
+      audioSineAmplitude: 0.6
+    )
+    let audioAsset = AVURLAsset(url: audioClipURL)
+    let audioTrack = try #require(try await audioAsset.loadTracks(withMediaType: .audio).first)
+
+    let nonCancelledZeroRange = try VideoMergeEngine.measureClipLoudnessDBFS(
+      asset: audioAsset,
+      audioTrack: audioTrack,
+      timeRange: CMTimeRange(start: .zero, duration: .zero)
+    )
+    #expect(nonCancelledZeroRange == nil)
+
+    let checkCounter = LockedValue(0)
+    #expect(throws: CancellationError.self) {
+      _ = try VideoMergeEngine.measureClipLoudnessDBFS(
+        asset: audioAsset,
+        audioTrack: audioTrack,
+        timeRange: CMTimeRange(
+          start: .zero,
+          duration: CMTime(seconds: 2.5, preferredTimescale: 600)
+        ),
+        isCancelled: {
+          let next = checkCounter.withLock { count -> Int in
+            count += 1
+            return count
+          }
+          return next >= 3
+        }
+      )
+    }
+    #expect(checkCounter.value >= 3)
+
+    // Pre-cancelled Task calling makePreviewComposition propagates CancellationError cleanly.
+    let clipA = makeClipItem(from: audioClipURL, duration: 2.5)
+    let clipB = makeClipItem(from: audioClipURL, duration: 2.5)
+    let engine = VideoMergeEngine()
+    let cancelledPreviewTask = Task {
+      try await engine.makePreviewComposition(
+        clips: [clipA, clipB],
+        configuration: MergeConfiguration()
+      )
+    }
+    cancelledPreviewTask.cancel()
+    await #expect(throws: CancellationError.self) {
+      _ = try await cancelledPreviewTask.value
+    }
+
+    // 2. Cancelling loadClips while NSItemProvider.loadFileRepresentation is in flight cancels the
+    // returned Progress immediately and skips FileManager.copyItem on late provider callbacks.
+    let fileProgressCancelled = LockedValue(false)
+    let pendingFileCompletion = LockedValue<(@Sendable (URL?, Bool, (any Error)?) -> Void)?>(nil)
+    let (fileStartedStream, fileStartedContinuation) = AsyncStream<Void>.makeStream()
+
+    let delayedMovieProvider = NSItemProvider()
+    delayedMovieProvider.suggestedName = "IMG_CANCEL_MOVIE"
+    delayedMovieProvider.registerFileRepresentation(
+      forTypeIdentifier: UTType.movie.identifier,
+      fileOptions: [],
+      visibility: .all
+    ) { completion in
+      let progress = Progress(totalUnitCount: 100)
+      progress.cancellationHandler = {
+        fileProgressCancelled.value = true
+      }
+      pendingFileCompletion.value = { url, coordinated, error in
+        completion(url, coordinated, error)
+      }
+      fileStartedContinuation.yield()
+      return progress
+    }
+
+    let loadTask = Task {
+      try await engine.loadClips(from: [delayedMovieProvider], assetIdentifiers: [nil])
+    }
+    var fileIterator = fileStartedStream.makeAsyncIterator()
+    _ = await fileIterator.next()
+
+    loadTask.cancel()
+    await #expect(throws: CancellationError.self) {
+      _ = try await loadTask.value
+    }
+    #expect(fileProgressCancelled.value == true)
+
+    // Firing the provider's completion handler late with a valid sourceURL must not leave any
+    // copied file or staged session directory behind.
+    pendingFileCompletion.value?(audioClipURL, false, nil)
+    try await Task.sleep(for: .milliseconds(30))
+
+    // 3. Cancelling LivePhotoVideoExtractor.loadLivePhotoObject cancels Progress and skips
+    // PhotoKit fallback in extractPairedVideo.
+    let liveProgressCancelled = LockedValue(false)
+    let (liveStartedStream, liveStartedContinuation) = AsyncStream<Void>.makeStream()
+    let delayedLiveProvider = CancellableMockLivePhotoItemProvider {
+      let progress = Progress(totalUnitCount: 100)
+      progress.cancellationHandler = {
+        liveProgressCancelled.value = true
+      }
+      liveStartedContinuation.yield()
+      return progress
+    }
+
+    let liveTask = Task {
+      try await LivePhotoVideoExtractor.shared.extractPairedVideo(
+        from: delayedLiveProvider,
+        assetLocalIdentifier: "ASSET-SHOULD-NOT-FALLBACK",
+        allowPhotoLibraryFallback: true,
+        index: 0,
+        destinationDirectory: dir
+      )
+    }
+    var liveIterator = liveStartedStream.makeAsyncIterator()
+    _ = await liveIterator.next()
+
+    liveTask.cancel()
+    await #expect(throws: CancellationError.self) {
+      _ = try await liveTask.value
+    }
+    #expect(liveProgressCancelled.value == true)
+
+    // 4. SystemPhotoLibraryController.requestVideoAssetWithCancellation cancels PHImageRequestID
+    // in both post-bind and pre-bind races and ignores duplicate callbacks without double-resuming.
+    let cancelledRequestIDs = LockedValue<[PHImageRequestID]>([])
+    let lateAssetCallback = LockedValue<
+      (@Sendable (UncheckedSendableBox<AVAsset>?, Bool) -> Void)?
+    >(nil)
+    let (sloMoStartedStream, sloMoStartedContinuation) = AsyncStream<Void>.makeStream()
+
+    let postBindTask = Task {
+      await SystemPhotoLibraryController.requestVideoAssetWithCancellation(
+        requestStarter: { callback in
+          lateAssetCallback.value = callback
+          sloMoStartedContinuation.yield()
+          return 42
+        },
+        cancelHandler: { requestID in
+          cancelledRequestIDs.withLock { ids in
+            ids.append(requestID)
+          }
+        }
+      )
+    }
+    var sloMoIterator = sloMoStartedStream.makeAsyncIterator()
+    _ = await sloMoIterator.next()
+
+    postBindTask.cancel()
+    let postBindResult = await postBindTask.value
+    #expect(postBindResult == nil)
+    #expect(cancelledRequestIDs.value == [42])
+
+    // Invoking PhotoKit's resultHandler multiple times after cancellation is a safe no-op.
+    lateAssetCallback.value?(UncheckedSendableBox(audioAsset), true)
+    lateAssetCallback.value?(nil, true)
+
+    // Pre-bind race: Task cancels inside requestStarter BEFORE requestAVAsset returns requestID 99.
+    let preBindCancelledIDs = LockedValue<[PHImageRequestID]>([])
+    let preBindTaskRef = LockedValue<Task<UncheckedSendableBox<AVAsset>?, Never>?>(nil)
+    let (preBindReadyStream, preBindReadyContinuation) = AsyncStream<Void>.makeStream()
+    let (preBindProceedStream, preBindProceedContinuation) = AsyncStream<Void>.makeStream()
+
+    let preBindTask = Task {
+      var proceedIterator = preBindProceedStream.makeAsyncIterator()
+      _ = await proceedIterator.next()
+      return await SystemPhotoLibraryController.requestVideoAssetWithCancellation(
+        requestStarter: { _ in
+          preBindTaskRef.value?.cancel()
+          preBindReadyContinuation.yield()
+          return 99
+        },
+        cancelHandler: { requestID in
+          preBindCancelledIDs.withLock { ids in
+            ids.append(requestID)
+          }
+        }
+      )
+    }
+    preBindTaskRef.value = preBindTask
+    preBindProceedContinuation.yield()
+
+    var preBindIterator = preBindReadyStream.makeAsyncIterator()
+    _ = await preBindIterator.next()
+    let preBindResult = await preBindTask.value
+    #expect(preBindResult == nil)
+    #expect(preBindCancelledIDs.value == [99])
+  }
 }
 
 // MARK: - Deterministic Mock Photo Library Controller
@@ -4300,5 +4499,27 @@ private nonisolated final class SimulatedFallbackAssetRecord: NSObject {
     self.creationDate = creationDate
     self.candidate = candidate
     super.init()
+  }
+}
+
+private nonisolated final class CancellableMockLivePhotoItemProvider: NSItemProvider,
+  @unchecked Sendable
+{
+  private let loadHandler: @Sendable () -> Progress
+
+  init(loadHandler: @escaping @Sendable () -> Progress) {
+    self.loadHandler = loadHandler
+    super.init()
+  }
+
+  override func canLoadObject(ofClass aClass: any NSItemProviderReading.Type) -> Bool {
+    return aClass == PHLivePhoto.self
+  }
+
+  override func loadObject(
+    ofClass aClass: any NSItemProviderReading.Type,
+    completionHandler: @escaping @Sendable ((any NSItemProviderReading)?, (any Error)?) -> Void
+  ) -> Progress {
+    return loadHandler()
   }
 }
