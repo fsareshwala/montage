@@ -211,7 +211,17 @@ final class ClipPreviewViewController: UIViewController {
       let loadedAudioTrack = try? await sourceAsset.loadTracks(withMediaType: .audio).first
       sourceAudioTrack = loadedAudioTrack
       if let loadedAudioTrack {
-        audioTrackRange = try? await loadedAudioTrack.load(.timeRange)
+        async let rawAudioRangeTask = loadedAudioTrack.load(.timeRange)
+        async let audioSegmentsTask = loadedAudioTrack.load(.segments)
+        if let rawAudioRange = try? await rawAudioRangeTask {
+          let audioSegments = (try? await audioSegmentsTask) ?? []
+          audioTrackRange = VideoMergeEngine.activeTrackTimeRange(
+            trackTimeRange: rawAudioRange,
+            segments: audioSegments
+          )
+        } else {
+          audioTrackRange = nil
+        }
       } else {
         audioTrackRange = nil
       }
@@ -281,6 +291,8 @@ final class ClipPreviewViewController: UIViewController {
         )
       }
 
+      let segmentEnd = CMTimeAdd(cursor, effectiveTargetDuration)
+
       if let sourceAudioTrack,
         let compAudioTrack,
         let audioTrackRange,
@@ -305,29 +317,39 @@ final class ClipPreviewViewController: UIViewController {
             destinationStart = cursor
           }
 
-          let scaledAudioDuration: CMTime
-          if CMTimeCompare(overlap.duration, effectiveSource.duration) == 0 {
-            scaledAudioDuration = effectiveTargetDuration
-          } else {
-            scaledAudioDuration = CMTime(
-              seconds: max(0.001, overlap.duration.seconds * scaleRatio),
-              preferredTimescale: 600
-            )
-          }
+          let maxAvailableAudioDuration = CMTimeSubtract(segmentEnd, destinationStart)
+          if CMTimeCompare(maxAvailableAudioDuration, .zero) > 0 {
+            let unclampedAudioDuration: CMTime
+            if CMTimeCompare(overlap.duration, effectiveSource.duration) == 0 {
+              unclampedAudioDuration = effectiveTargetDuration
+            } else {
+              unclampedAudioDuration = CMTime(
+                seconds: max(0.001, overlap.duration.seconds * scaleRatio),
+                preferredTimescale: 600
+              )
+            }
 
-          if (try? compAudioTrack.insertTimeRange(overlap, of: sourceAudioTrack, at: destinationStart))
-            != nil,
-            CMTimeCompare(overlap.duration, scaledAudioDuration) != 0
-          {
-            compAudioTrack.scaleTimeRange(
-              CMTimeRange(start: destinationStart, duration: overlap.duration),
-              toDuration: scaledAudioDuration
+            let scaledAudioDuration = CMTimeMinimum(
+              unclampedAudioDuration,
+              maxAvailableAudioDuration
             )
+            if (try? compAudioTrack.insertTimeRange(
+              overlap,
+              of: sourceAudioTrack,
+              at: destinationStart
+            )) != nil,
+              CMTimeCompare(overlap.duration, scaledAudioDuration) != 0
+            {
+              compAudioTrack.scaleTimeRange(
+                CMTimeRange(start: destinationStart, duration: overlap.duration),
+                toDuration: scaledAudioDuration
+              )
+            }
           }
         }
       }
 
-      cursor = CMTimeAdd(cursor, effectiveTargetDuration)
+      cursor = segmentEnd
     }
 
     if CMTimeCompare(composition.duration, .zero) > 0 {
