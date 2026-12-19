@@ -3387,6 +3387,102 @@ extension MediaPipelineTests.VideoMergeEngineTests {
       ) < 0
     )
 
+    // Delayed audio (e.g. AAC priming offset) paired with non-600-Hz PhotoKit Slo-Mo target
+    // durations and a trailing sourceRange slightly overshooting the video track must clamp to
+    // track and segment boundaries without splitting audio segments out of chronological order.
+    let delayedAudioHighFPSURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "slomo_delayed_audio_120fps.mov",
+      duration: 2.0,
+      fps: 120,
+      color: .red,
+      includeAudio: true,
+      audioStartOffsetSamples: 1
+    )
+    let boundarySloMoSegments = [
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: .zero,
+          duration: CMTime(seconds: 0.5, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(value: 501, timescale: 1000)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(seconds: 0.5, preferredTimescale: 600),
+          duration: CMTime(seconds: 1.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 4.0, preferredTimescale: 600)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(seconds: 1.5, preferredTimescale: 600),
+          duration: CMTime(seconds: 0.7, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 0.7, preferredTimescale: 600)
+      ),
+    ]
+    let boundarySloMoClip = makeClipItem(from: delayedAudioHighFPSURL, duration: 2.0)
+      .updatingScaledSegments(boundarySloMoSegments)
+
+    let boundaryPreviewSpec = try await engine.makePreviewComposition(
+      clips: [boundarySloMoClip],
+      configuration: MergeConfiguration()
+    )
+    #expect(abs(boundaryPreviewSpec.composition.duration.seconds - 5.001) < 0.02)
+
+    let boundaryAudioTrack = try #require(
+      try await boundaryPreviewSpec.composition.loadTracks(withMediaType: .audio).first
+    )
+    let insertedAudioSegments = (try await boundaryAudioTrack.load(.segments)).filter { segment in
+      if segment.isEmpty {
+        return false
+      } else {
+        return true
+      }
+    }
+    #expect(insertedAudioSegments.count == 3)
+    #expect(
+      CMTimeCompare(
+        insertedAudioSegments[0].timeMapping.source.start,
+        insertedAudioSegments[1].timeMapping.source.start
+      ) < 0
+    )
+    #expect(
+      CMTimeCompare(
+        insertedAudioSegments[1].timeMapping.source.start,
+        insertedAudioSegments[2].timeMapping.source.start
+      ) < 0
+    )
+
+    let inlinePreviewAsset = await ClipPreviewViewController.makePreviewAsset(
+      for: boundarySloMoClip
+    )
+    let inlinePreviewAudioTrack = try #require(
+      try await inlinePreviewAsset.loadTracks(withMediaType: .audio).first
+    )
+    let inlineAudioSegments = (try await inlinePreviewAudioTrack.load(.segments)).filter {
+      segment in
+      if segment.isEmpty {
+        return false
+      } else {
+        return true
+      }
+    }
+    #expect(inlineAudioSegments.count == 3)
+    #expect(
+      CMTimeCompare(
+        inlineAudioSegments[0].timeMapping.source.start,
+        inlineAudioSegments[1].timeMapping.source.start
+      ) < 0
+    )
+    #expect(
+      CMTimeCompare(
+        inlineAudioSegments[1].timeMapping.source.start,
+        inlineAudioSegments[2].timeMapping.source.start
+      ) < 0
+    )
+
     // Verify Auto-Trim preview cutting mid-transition (cross-dissolve spanning 4.75s..<5.25s cut at 5.0s)
     // clamps instructions cleanly and renders composited frames without error.
     let straddlingURL = try await TestVideoFixtureFactory.makeVideo(

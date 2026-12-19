@@ -1387,6 +1387,7 @@ public actor VideoMergeEngine {
 
     var segmentCursor = insertionStart
     var remainingTarget = maxTargetDuration
+    var didInsertVideoSegment = false
 
     for segment in segments {
       if let currentRemaining = remainingTarget, CMTimeCompare(currentRemaining, .zero) <= 0 {
@@ -1396,15 +1397,44 @@ public actor VideoMergeEngine {
       var effectiveSource = segment.sourceRange
       var effectiveTargetDuration = segment.targetDuration
 
+      if info.videoTimeRange.isValid, info.videoTimeRange.duration.isNumeric {
+        let clamped = CMTimeRangeGetIntersection(
+          segment.sourceRange,
+          otherRange: info.videoTimeRange
+        )
+        guard
+          clamped.isValid,
+          !clamped.isEmpty,
+          clamped.duration.isNumeric,
+          CMTimeCompare(clamped.duration, .zero) > 0
+        else {
+          continue
+        }
+
+        effectiveSource = clamped
+        if CMTimeCompare(clamped.duration, segment.sourceRange.duration) != 0 {
+          let ratio = clamped.duration.seconds / max(0.0001, segment.sourceRange.duration.seconds)
+          effectiveTargetDuration = CMTime(
+            seconds: max(0.001, segment.targetDuration.seconds * ratio),
+            preferredTimescale: Self.compositionTimescale
+          )
+        }
+      }
+
       if let currentRemaining = remainingTarget,
         CMTimeCompare(effectiveTargetDuration, currentRemaining) > 0
       {
         let ratio = currentRemaining.seconds / max(0.0001, effectiveTargetDuration.seconds)
         let clampedSourceSeconds = max(0.001, effectiveSource.duration.seconds * ratio)
-        let clampedSourceDuration = CMTime(
+        let candidateSourceDuration = CMTime(
           seconds: clampedSourceSeconds,
           preferredTimescale: Self.compositionTimescale
         )
+        let clampedSourceDuration = CMTimeMinimum(effectiveSource.duration, candidateSourceDuration)
+        guard CMTimeCompare(clampedSourceDuration, .zero) > 0 else {
+          break
+        }
+
         effectiveSource = CMTimeRange(start: effectiveSource.start, duration: clampedSourceDuration)
         effectiveTargetDuration = currentRemaining
       }
@@ -1414,12 +1444,15 @@ public actor VideoMergeEngine {
         of: info.videoTrack,
         at: segmentCursor
       )
+      didInsertVideoSegment = true
       if CMTimeCompare(effectiveSource.duration, effectiveTargetDuration) != 0 {
         destinationVideoTrack.scaleTimeRange(
           CMTimeRange(start: segmentCursor, duration: effectiveSource.duration),
           toDuration: effectiveTargetDuration
         )
       }
+
+      let segmentEnd = CMTimeAdd(segmentCursor, effectiveTargetDuration)
 
       if let sourceAudio = info.audioTrack, let destinationAudioTrack {
         if let placement = try await clampedAudioPlacement(
@@ -1428,41 +1461,56 @@ public actor VideoMergeEngine {
           targetVideoDuration: effectiveTargetDuration,
           at: segmentCursor
         ) {
-          if (try? destinationAudioTrack.insertTimeRange(
-            placement.sourceRange,
-            of: sourceAudio,
-            at: placement.destinationStart
-          )) != nil {
-            let scaledAudioDuration: CMTime
+          let maxAvailableAudioDuration = CMTimeSubtract(segmentEnd, placement.destinationStart)
+          if CMTimeCompare(maxAvailableAudioDuration, .zero) > 0 {
+            let unclampedAudioDuration: CMTime
             if CMTimeCompare(placement.sourceRange.duration, effectiveSource.duration) == 0 {
-              scaledAudioDuration = effectiveTargetDuration
+              unclampedAudioDuration = effectiveTargetDuration
             } else {
               let sourceFraction =
                 placement.sourceRange.duration.seconds
                 / max(0.0001, effectiveSource.duration.seconds)
-              scaledAudioDuration = CMTime(
+              unclampedAudioDuration = CMTime(
                 seconds: max(0.001, effectiveTargetDuration.seconds * sourceFraction),
                 preferredTimescale: Self.compositionTimescale
               )
             }
 
-            if CMTimeCompare(placement.sourceRange.duration, scaledAudioDuration) != 0 {
-              destinationAudioTrack.scaleTimeRange(
-                CMTimeRange(
-                  start: placement.destinationStart,
-                  duration: placement.sourceRange.duration
-                ),
-                toDuration: scaledAudioDuration
-              )
+            let scaledAudioDuration = CMTimeMinimum(
+              unclampedAudioDuration,
+              maxAvailableAudioDuration
+            )
+            if (try? destinationAudioTrack.insertTimeRange(
+              placement.sourceRange,
+              of: sourceAudio,
+              at: placement.destinationStart
+            )) != nil {
+              if CMTimeCompare(placement.sourceRange.duration, scaledAudioDuration) != 0 {
+                destinationAudioTrack.scaleTimeRange(
+                  CMTimeRange(
+                    start: placement.destinationStart,
+                    duration: placement.sourceRange.duration
+                  ),
+                  toDuration: scaledAudioDuration
+                )
+              }
             }
           }
         }
       }
 
-      segmentCursor = CMTimeAdd(segmentCursor, effectiveTargetDuration)
+      segmentCursor = segmentEnd
       if let currentRemaining = remainingTarget {
         remainingTarget = CMTimeSubtract(currentRemaining, effectiveTargetDuration)
       }
+    }
+
+    if !didInsertVideoSegment {
+      if let maxTargetDuration, CMTimeCompare(maxTargetDuration, .zero) <= 0 {
+        return segmentCursor
+      }
+
+      throw VideoMergeError.unreadableVideo
     }
 
     return segmentCursor
@@ -3352,7 +3400,7 @@ public actor VideoMergeEngine {
 
   // MARK: - Composition Utility Helpers
 
-  private nonisolated static func activeTrackTimeRange(
+  nonisolated static func activeTrackTimeRange(
     trackTimeRange: CMTimeRange,
     segments: [AVAssetTrackSegment]
   ) -> CMTimeRange {

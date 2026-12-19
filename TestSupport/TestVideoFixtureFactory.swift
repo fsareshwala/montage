@@ -49,6 +49,7 @@ enum TestVideoFixtureFactory {
     transform: CGAffineTransform = .identity,
     includeAudio: Bool = false,
     audioDuration: TimeInterval? = nil,
+    audioStartOffsetSamples: Int = 0,
     audioSineAmplitude: Double = 0.0,
     isHDRHLG: Bool = false,
     creationDate: Date? = nil,
@@ -126,6 +127,7 @@ enum TestVideoFixtureFactory {
         totalFrames: totalFrames,
         fps: fps,
         duration: effectiveAudioDuration,
+        audioStartOffsetSamples: max(0, audioStartOffsetSamples),
         audioSineAmplitude: audioSineAmplitude
       )
     } else {
@@ -137,6 +139,7 @@ enum TestVideoFixtureFactory {
         totalFrames: totalFrames,
         fps: fps,
         duration: effectiveAudioDuration,
+        audioStartOffsetSamples: max(0, audioStartOffsetSamples),
         audioSineAmplitude: audioSineAmplitude
       )
     }
@@ -158,6 +161,7 @@ enum TestVideoFixtureFactory {
     totalFrames: Int,
     fps: Int32,
     duration: TimeInterval,
+    audioStartOffsetSamples: Int,
     audioSineAmplitude: Double
   ) async throws {
     let videoReceiver = writer.inputPixelBufferReceiver(
@@ -189,7 +193,7 @@ enum TestVideoFixtureFactory {
 
         let nextAudioSeconds: Double
         if audioOffset < totalSamples {
-          nextAudioSeconds = Double(audioOffset) / audioSampleRate
+          nextAudioSeconds = Double(audioStartOffsetSamples + audioOffset) / audioSampleRate
         } else {
           nextAudioSeconds = .infinity
         }
@@ -202,6 +206,7 @@ enum TestVideoFixtureFactory {
           let (sampleBuffer, sampleCount) = try makeAudioChunk(
             formatDescription: formatDescription,
             offset: audioOffset,
+            startOffsetSamples: audioStartOffsetSamples,
             totalSamples: totalSamples,
             sineAmplitude: audioSineAmplitude
           )
@@ -231,6 +236,7 @@ enum TestVideoFixtureFactory {
     totalFrames: Int,
     fps: Int32,
     duration: TimeInterval,
+    audioStartOffsetSamples: Int,
     audioSineAmplitude: Double
   ) async throws {
     let adaptor = AVAssetWriterInputPixelBufferAdaptor(
@@ -291,6 +297,7 @@ enum TestVideoFixtureFactory {
                   let (sampleBuffer, sampleCount) = try makeAudioChunk(
                     formatDescription: formatDescription,
                     offset: offset,
+                    startOffsetSamples: audioStartOffsetSamples,
                     totalSamples: totalSamples,
                     sineAmplitude: audioSineAmplitude
                   )
@@ -322,11 +329,15 @@ enum TestVideoFixtureFactory {
   private static func makeAudioChunk(
     formatDescription: CMAudioFormatDescription,
     offset: Int,
+    startOffsetSamples: Int,
     totalSamples: Int,
     sineAmplitude: Double
   ) throws -> (sampleBuffer: CMSampleBuffer, sampleCount: Int) {
     let sampleCount = min(audioChunkSize, totalSamples - offset)
-    let pts = CMTime(value: CMTimeValue(offset), timescale: CMTimeScale(audioSampleRate))
+    let pts = CMTime(
+      value: CMTimeValue(startOffsetSamples + offset),
+      timescale: CMTimeScale(audioSampleRate)
+    )
     let sampleBuffer = try makeAudioSampleBuffer(
       formatDescription: formatDescription,
       sampleCount: sampleCount,
