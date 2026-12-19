@@ -2766,16 +2766,72 @@ public actor VideoMergeEngine {
     }
   }
 
+  nonisolated static let fallbackCandidateFetchLimit = 250
+
   private nonisolated func fetchDurationScopedFallbackCandidates(
     for unresolvedClips: [ClipItem]
   ) -> [PhotoAssetCandidate] {
-    guard !unresolvedClips.isEmpty else {
+    return Self.loadDurationScopedFallbackCandidates(
+      for: unresolvedClips,
+      fetchLimit: Self.fallbackCandidateFetchLimit
+    ) { fetchOptions in
+      let fetchResult = PHAsset.fetchAssets(with: fetchOptions)
+      var batch: [PhotoAssetCandidate] = []
+      batch.reserveCapacity(fetchResult.count)
+      fetchResult.enumerateObjects { asset, _, _ in
+        batch.append(self.makePhotoAssetCandidate(from: asset))
+      }
+
+      return batch
+    }
+  }
+
+  nonisolated static func loadDurationScopedFallbackCandidates(
+    for unresolvedClips: [ClipItem],
+    fetchLimit: Int = fallbackCandidateFetchLimit,
+    fetcher: (PHFetchOptions) -> [PhotoAssetCandidate]
+  ) -> [PhotoAssetCandidate] {
+    guard let videoFetchOptions = makeVideoFallbackFetchOptions(
+      for: unresolvedClips,
+      fetchLimit: fetchLimit
+    ) else {
       return []
+    }
+
+    var candidates: [PhotoAssetCandidate] = []
+    var seenIdentifiers: Set<String> = []
+
+    for candidate in fetcher(videoFetchOptions) {
+      if seenIdentifiers.insert(candidate.localIdentifier).inserted {
+        candidates.append(candidate)
+      }
+    }
+
+    if let livePhotoFetchOptions = makeLivePhotoFallbackFetchOptions(
+      for: unresolvedClips,
+      fetchLimit: fetchLimit
+    ) {
+      for candidate in fetcher(livePhotoFetchOptions) {
+        if seenIdentifiers.insert(candidate.localIdentifier).inserted {
+          candidates.append(candidate)
+        }
+      }
+    }
+
+    return candidates
+  }
+
+  private nonisolated static func makeVideoFallbackFetchOptions(
+    for unresolvedClips: [ClipItem],
+    fetchLimit: Int
+  ) -> PHFetchOptions? {
+    guard !unresolvedClips.isEmpty else {
+      return nil
     }
 
     let fetchOptions = PHFetchOptions()
     fetchOptions.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-    fetchOptions.fetchLimit = 250
+    fetchOptions.fetchLimit = max(1, fetchLimit)
 
     let durationPredicates = unresolvedClips.map { clip in
       NSPredicate(
@@ -2791,10 +2847,10 @@ public actor VideoMergeEngine {
     let compoundDurationPredicate = NSCompoundPredicate(
       orPredicateWithSubpredicates: durationPredicates
     )
-    var rootClauses: [NSPredicate] = [
+    var videoClauses: [NSPredicate] = [
       NSCompoundPredicate(
         andPredicateWithSubpredicates: [videoMediaPredicate, compoundDurationPredicate]
-      )
+      ),
     ]
 
     let highFrameRateClips = unresolvedClips.filter { clip in
@@ -2814,39 +2870,45 @@ public actor VideoMergeEngine {
           clip.duration * Self.maxSloMoStretchFactor + 0.6
         )
       }
-      let hfrDurationClause = NSCompoundPredicate(orPredicateWithSubpredicates: hfrDurationPredicates)
-      rootClauses.append(
-        NSCompoundPredicate(andPredicateWithSubpredicates: [hfrMediaPredicate, hfrDurationClause])
+      let hfrDurationClause = NSCompoundPredicate(
+        orPredicateWithSubpredicates: hfrDurationPredicates
+      )
+      videoClauses.append(
+        NSCompoundPredicate(
+          andPredicateWithSubpredicates: [hfrMediaPredicate, hfrDurationClause]
+        )
       )
     }
 
+    if videoClauses.count == 1 {
+      fetchOptions.predicate = videoClauses[0]
+    } else {
+      fetchOptions.predicate = NSCompoundPredicate(orPredicateWithSubpredicates: videoClauses)
+    }
+
+    return fetchOptions
+  }
+
+  private nonisolated static func makeLivePhotoFallbackFetchOptions(
+    for unresolvedClips: [ClipItem],
+    fetchLimit: Int
+  ) -> PHFetchOptions? {
     let hasShortLivePhotoSizedClip = unresolvedClips.contains { clip in
       return clip.duration > 0 && clip.duration <= 6.0
     }
-
-    if hasShortLivePhotoSizedClip {
-      let livePhotoClause = NSPredicate(
-        format: "mediaType == %d AND ((mediaSubtype & %d) != 0)",
-        PHAssetMediaType.image.rawValue,
-        PHAssetMediaSubtype.photoLive.rawValue
-      )
-      rootClauses.append(livePhotoClause)
+    guard hasShortLivePhotoSizedClip else {
+      return nil
     }
 
-    if rootClauses.count == 1 {
-      fetchOptions.predicate = rootClauses[0]
-    } else {
-      fetchOptions.predicate = NSCompoundPredicate(orPredicateWithSubpredicates: rootClauses)
-    }
-
-    let fetchResult = PHAsset.fetchAssets(with: fetchOptions)
-    var candidates: [PhotoAssetCandidate] = []
-    candidates.reserveCapacity(fetchResult.count)
-    fetchResult.enumerateObjects { asset, _, _ in
-      candidates.append(self.makePhotoAssetCandidate(from: asset))
-    }
-
-    return candidates
+    let fetchOptions = PHFetchOptions()
+    fetchOptions.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+    fetchOptions.fetchLimit = max(1, fetchLimit)
+    fetchOptions.predicate = NSPredicate(
+      format: "mediaType == %d AND ((mediaSubtype & %d) != 0)",
+      PHAssetMediaType.image.rawValue,
+      PHAssetMediaSubtype.photoLive.rawValue
+    )
+    return fetchOptions
   }
 
   nonisolated static func matchClipsToCandidates(

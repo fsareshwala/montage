@@ -2561,6 +2561,176 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     #expect(forwardOrderResolved[2].assetLocalIdentifier == nil)
   }
 
+  @Test("Duration-scoped fallback separates video and Live Photo fetches so >250 newer Live Photos never starve older short-video metadata matching")
+  func durationScopedFallbackSeparatesVideoAndLivePhotoFetchesWithoutStarvation() {
+    let baseRecentDate = Date(timeIntervalSince1970: 1_750_000_000)
+    let olderAdjustedVideoDate = Date(timeIntervalSince1970: 1_700_000_000)
+    let recentLivePhotoDate = baseRecentDate.addingTimeInterval(-120)
+    let beachLocation = CLLocation(latitude: 36.9641, longitude: -122.0177)
+
+    // Populate a simulated PhotoKit catalog containing 300 newer Live Photos (> 250 fetchLimit),
+    // one older 3.2s video whose date was adjusted in Apple Photos, and one recent Live Photo.
+    var catalog: [SimulatedFallbackAssetRecord] = []
+    catalog.reserveCapacity(302)
+
+    for index in 0..<300 {
+      let creationDate = baseRecentDate.addingTimeInterval(TimeInterval(-index))
+      let identifier = "LIVE-NOISE-\(index)"
+      let filename = String(format: "IMG_%04d.HEIC", 8000 + index)
+      let pairedFilename = String(format: "IMG_%04d.MOV", 8000 + index)
+      let candidate = VideoMergeEngine.PhotoAssetCandidate(
+        localIdentifier: identifier,
+        duration: 0,
+        pixelWidth: 4032,
+        pixelHeight: 3024,
+        creationDate: creationDate,
+        location: nil,
+        isLivePhoto: true
+      ) {
+        [filename, pairedFilename]
+      }
+      catalog.append(
+        SimulatedFallbackAssetRecord(
+          mediaType: PHAssetMediaType.image.rawValue,
+          mediaSubtype: PHAssetMediaSubtype.photoLive.rawValue,
+          duration: 0,
+          creationDate: creationDate,
+          candidate: candidate
+        )
+      )
+    }
+
+    let targetShortVideoCandidate = VideoMergeEngine.PhotoAssetCandidate(
+      localIdentifier: "ASSET-OLD-SHORT-VIDEO",
+      duration: 3.2,
+      pixelWidth: 1080,
+      pixelHeight: 1920,
+      creationDate: olderAdjustedVideoDate,
+      location: beachLocation
+    ) {
+      ["IMG_3020.MOV"]
+    }
+    catalog.append(
+      SimulatedFallbackAssetRecord(
+        mediaType: PHAssetMediaType.video.rawValue,
+        mediaSubtype: 0,
+        duration: 3.2,
+        creationDate: olderAdjustedVideoDate,
+        candidate: targetShortVideoCandidate
+      )
+    )
+
+    let targetLivePhotoCandidate = VideoMergeEngine.PhotoAssetCandidate(
+      localIdentifier: "ASSET-MATCHED-LIVE-PHOTO",
+      duration: 0,
+      pixelWidth: 4032,
+      pixelHeight: 3024,
+      creationDate: recentLivePhotoDate,
+      location: beachLocation,
+      isLivePhoto: true
+    ) {
+      ["IMG_7777.HEIC", "IMG_7777.MOV"]
+    }
+    catalog.append(
+      SimulatedFallbackAssetRecord(
+        mediaType: PHAssetMediaType.image.rawValue,
+        mediaSubtype: PHAssetMediaSubtype.photoLive.rawValue,
+        duration: 0,
+        creationDate: recentLivePhotoDate,
+        candidate: targetLivePhotoCandidate
+      )
+    )
+
+    let executeSimulatedFetch = { (options: PHFetchOptions) -> [VideoMergeEngine.PhotoAssetCandidate] in
+      let matching: [SimulatedFallbackAssetRecord]
+      if let predicate = options.predicate {
+        matching = catalog.filter { record in
+          return predicate.evaluate(with: record)
+        }
+      } else {
+        matching = catalog
+      }
+
+      let sorted: [SimulatedFallbackAssetRecord]
+      if let descriptors = options.sortDescriptors, !descriptors.isEmpty {
+        sorted =
+          ((matching as NSArray).sortedArray(using: descriptors)
+          as? [SimulatedFallbackAssetRecord]) ?? matching
+      } else {
+        sorted = matching
+      }
+
+      let limited: ArraySlice<SimulatedFallbackAssetRecord>
+      if options.fetchLimit > 0 {
+        limited = sorted.prefix(options.fetchLimit)
+      } else {
+        limited = sorted[...]
+      }
+
+      return limited.map(\.candidate)
+    }
+
+    // 1. Short 3.2s video whose container lacks a timestamp (or had its Photos date adjusted)
+    // paired with a 2.4s extracted Live Photo clip: both resolve accurately despite 300 newer
+    // Live Photos exceeding the 250-item fetchLimit.
+    let shortVideoClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/00_IMG_3020.MOV"),
+      duration: 3.2,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      creationDate: nil,
+      filename: "IMG_3020.MOV"
+    )
+    let livePhotoClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/01_IMG_7777.MOV"),
+      duration: 2.4,
+      naturalSize: CGSize(width: 1440, height: 1080),
+      creationDate: nil,
+      filename: "IMG_7777.MOV"
+    )
+
+    var fetchQueryCount = 0
+    let resolvedShortAndLive = VideoMergeEngine.matchClipsToCandidates(
+      clips: [shortVideoClip, livePhotoClip],
+      directCandidatesByID: [:],
+      timestampedCandidates: [],
+      fallbackCandidatesLoader: { unresolved in
+        return VideoMergeEngine.loadDurationScopedFallbackCandidates(
+          for: unresolved,
+          fetchLimit: 250
+        ) { options in
+          fetchQueryCount += 1
+          return executeSimulatedFetch(options)
+        }
+      }
+    )
+
+    #expect(fetchQueryCount == 2)
+    #expect(resolvedShortAndLive[0].assetLocalIdentifier == "ASSET-OLD-SHORT-VIDEO")
+    #expect(resolvedShortAndLive[0].hasResolvedPhotoAsset == true)
+    #expect(resolvedShortAndLive[0].creationDate == olderAdjustedVideoDate)
+    #expect(resolvedShortAndLive[0].location?.coordinate.latitude == 36.9641)
+    #expect(resolvedShortAndLive[1].assetLocalIdentifier == "ASSET-MATCHED-LIVE-PHOTO")
+    #expect(resolvedShortAndLive[1].hasResolvedPhotoAsset == true)
+
+    // 2. When all unresolved clips exceed 6.0s, only the duration-scoped .video query runs.
+    let longVideoClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/00_IMG_9000.MOV"),
+      duration: 12.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      creationDate: nil,
+      filename: "IMG_9000.MOV"
+    )
+    var longClipQueryCount = 0
+    _ = VideoMergeEngine.loadDurationScopedFallbackCandidates(
+      for: [longVideoClip],
+      fetchLimit: 250
+    ) { options in
+      longClipQueryCount += 1
+      return executeSimulatedFetch(options)
+    }
+    #expect(longClipQueryCount == 1)
+  }
+
   @Test(
     "Sequential re-encode merge covers full composition duration across high-LCM video and audio timescales"
   )
@@ -4106,5 +4276,29 @@ private nonisolated final class MockVideoAssetExporter: VideoAssetExporting, @un
     case .failure(let error):
       throw error
     }
+  }
+}
+
+@objcMembers
+private nonisolated final class SimulatedFallbackAssetRecord: NSObject {
+  let mediaType: Int
+  let mediaSubtype: UInt
+  let duration: Double
+  let creationDate: Date
+  let candidate: VideoMergeEngine.PhotoAssetCandidate
+
+  init(
+    mediaType: Int,
+    mediaSubtype: UInt,
+    duration: Double,
+    creationDate: Date,
+    candidate: VideoMergeEngine.PhotoAssetCandidate
+  ) {
+    self.mediaType = mediaType
+    self.mediaSubtype = mediaSubtype
+    self.duration = duration
+    self.creationDate = creationDate
+    self.candidate = candidate
+    super.init()
   }
 }
