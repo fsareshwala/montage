@@ -1525,6 +1525,107 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     #expect(abs(loadedDuration.seconds - 1.5) < 0.1)
   }
 
+  @Test("LivePhotoVideoExtractor sanitizes missing, empty, slash, dot, backslash, and NUL PHAssetResource filenames into flat staged files with empty originalFilename")
+  func livePhotoVideoExtractorSanitizesDegenerateAndPathPrefixedResourceFilenames() async throws {
+    let stagingDir = try TestVideoFixtureFactory.makeTempDirectory(
+      named: "LivePhotoFilenameSanitization"
+    )
+    defer {
+      try? FileManager.default.removeItem(at: stagingDir)
+    }
+
+    let degenerateInputs: [String?] = [
+      "",
+      nil,
+      "/",
+      ".",
+      "..",
+      "   \t\n  ",
+      "///",
+      "./",
+      "../",
+      "subdir/..",
+      "subdir/.",
+      "foo\\bar.mov",
+      "IMG_\01234.MOV",
+    ]
+    let payloadBytes = Data([0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70])
+
+    for (index, rawInput) in degenerateInputs.enumerated() {
+      #expect(PhotoAssetResourceCompatibility.sanitizedFilename(rawInput) == nil)
+
+      let extractor = LivePhotoVideoExtractor(
+        providerResourceResolver: { _ in
+          return LivePhotoVideoExtractor.PairedVideoResourceHandle(
+            rawFilename: rawInput,
+            requestData: { dataHandler, completion in
+              dataHandler(payloadBytes)
+              completion(nil)
+              return PHAssetResourceDataRequestID(index + 1)
+            }
+          )
+        },
+        cancelDataRequestHandler: { _ in }
+      )
+
+      let extracted = try await extractor.extractPairedVideo(
+        from: NSItemProvider(),
+        assetLocalIdentifier: nil,
+        allowPhotoLibraryFallback: false,
+        index: index,
+        destinationDirectory: stagingDir
+      )
+      let expectedFilename = String(format: "%02d_LivePhoto.mov", index)
+      #expect(extracted.originalFilename == "")
+      #expect(extracted.copiedURL.lastPathComponent == expectedFilename)
+      #expect(
+        extracted.copiedURL.deletingLastPathComponent().standardizedFileURL
+          == stagingDir.standardizedFileURL
+      )
+      #expect(FileManager.default.fileExists(atPath: extracted.copiedURL.path) == true)
+      #expect(try Data(contentsOf: extracted.copiedURL) == payloadBytes)
+    }
+
+    // Path-prefixed PHAssetResource filenames strip leading directory components while preserving
+    // the real basename in `originalFilename`.
+    let pathPrefixedIndex = degenerateInputs.count
+    let pathPrefixedExtractor = LivePhotoVideoExtractor(
+      providerResourceResolver: { _ in
+        return LivePhotoVideoExtractor.PairedVideoResourceHandle(
+          rawFilename: "/var/mobile/Media/DCIM/100APPLE/IMG_7788.MOV",
+          requestData: { dataHandler, completion in
+            dataHandler(payloadBytes)
+            completion(nil)
+            return 99
+          }
+        )
+      },
+      cancelDataRequestHandler: { _ in }
+    )
+    let pathPrefixedExtracted = try await pathPrefixedExtractor.extractPairedVideo(
+      from: NSItemProvider(),
+      assetLocalIdentifier: nil,
+      allowPhotoLibraryFallback: false,
+      index: pathPrefixedIndex,
+      destinationDirectory: stagingDir
+    )
+    #expect(pathPrefixedExtracted.originalFilename == "IMG_7788.MOV")
+    #expect(
+      pathPrefixedExtracted.copiedURL.lastPathComponent
+        == String(format: "%02d_IMG_7788.MOV", pathPrefixedIndex)
+    )
+    #expect(
+      pathPrefixedExtracted.copiedURL.deletingLastPathComponent().standardizedFileURL
+        == stagingDir.standardizedFileURL
+    )
+
+    let leftoverStagingFiles = try FileManager.default.contentsOfDirectory(atPath: stagingDir.path)
+      .filter { entry in
+        return entry.hasPrefix(".livephoto-tmp-")
+      }
+    #expect(leftoverStagingFiles.isEmpty == true)
+  }
+
   @Test("MontagePreviewView preserves active player on unchanged foreground refresh, tears down before rebuilding on setting or Slo-Mo changes, and cancels superseded rapid builds")
   @MainActor
   func montagePreviewLiveRebuildOnForegroundInputChanges() async throws {

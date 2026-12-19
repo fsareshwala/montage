@@ -3331,6 +3331,150 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     #expect(abs(cappedMixed[1].duration - 3.0) < 0.25)
   }
 
+  @Test("loadClips and mergeAndSave resolve PhotoKit PHAsset metadata and cleanup eligibility when Live Photo resource filename is empty or nil without suggestedName")
+  func unnamedLivePhotoResolvesPhotoAssetMetadataAndDeletionEligibility() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    // Verify normalizedMediaStem rejects empty, slash, dot, NUL, and bare-extension values without
+    // resolving "." or ".." against the process working directory.
+    for invalidName in ["", "   ", "/", ".", "..", "...", ".mov", "..MOV", "IMG_\01234.MOV"] {
+      #expect(VideoMergeEngine.normalizedMediaStem(for: invalidName) == "")
+    }
+
+    let rawCaptureDate = Date(timeIntervalSince1970: 1_750_200_000)
+    let adjustedLibraryDate = rawCaptureDate.addingTimeInterval(4.0)
+    let companionDate = rawCaptureDate.addingTimeInterval(30.0)
+    let playgroundLocation = CLLocation(latitude: 37.3346, longitude: -122.0090)
+
+    let pairedLiveVideoURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "fixture_live_source.mov",
+      size: CGSize(width: 160, height: 120),
+      duration: 2.0,
+      color: .green,
+      includeAudio: true,
+      creationDate: rawCaptureDate
+    )
+    let pairedLiveVideoData = try Data(contentsOf: pairedLiveVideoURL)
+
+    let companionVideoURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "IMG_6102.MOV",
+      size: CGSize(width: 160, height: 120),
+      duration: 2.4,
+      color: .blue,
+      includeAudio: true,
+      creationDate: companionDate
+    )
+
+    let liveCandidate = VideoMergeEngine.PhotoAssetCandidate(
+      localIdentifier: "LIVE-PHOTO-ASSET-1234",
+      duration: 0.0,
+      pixelWidth: 4032,
+      pixelHeight: 3024,
+      creationDate: adjustedLibraryDate,
+      location: playgroundLocation,
+      isLivePhoto: true
+    ) {
+      ["IMG_1234.HEIC", "IMG_1234.MOV"]
+    }
+    let companionCandidate = VideoMergeEngine.PhotoAssetCandidate(
+      localIdentifier: "VIDEO-ASSET-6102",
+      duration: 2.4,
+      pixelWidth: 160,
+      pixelHeight: 120,
+      creationDate: companionDate,
+      location: nil
+    ) {
+      ["IMG_6102.MOV"]
+    }
+
+    // Exercise both iOS < 27 (`""`) and iOS 27+ (`nil`) missing PHAssetResource filenames with
+    // `provider.suggestedName == nil`.
+    let missingResourceFilenames: [String?] = ["", nil]
+    for rawResourceFilename in missingResourceFilenames {
+      let livePhotoProvider = NSItemProvider()
+      livePhotoProvider.suggestedName = nil
+      livePhotoProvider.registerDataRepresentation(
+        forTypeIdentifier: UTType.livePhoto.identifier,
+        visibility: .all
+      ) { completion in
+        completion(Data(), nil)
+        return nil
+      }
+
+      let companionProvider = makeMovieItemProvider(
+        url: companionVideoURL,
+        suggestedName: "IMG_6102.MOV"
+      )
+
+      let realExtractor = LivePhotoVideoExtractor(
+        providerResourceResolver: { _ in
+          return LivePhotoVideoExtractor.PairedVideoResourceHandle(
+            rawFilename: rawResourceFilename,
+            requestData: { dataHandler, completion in
+              dataHandler(pairedLiveVideoData)
+              completion(nil)
+              return 41
+            }
+          )
+        },
+        cancelDataRequestHandler: { _ in }
+      )
+
+      let photoMock = MockPhotoLibraryController(
+        initialStatus: .authorized,
+        promptResult: .authorized,
+        resolver: { clips in
+          return VideoMergeEngine.matchClipsToCandidates(
+            clips: clips,
+            directCandidatesByID: [:],
+            timestampedCandidates: [liveCandidate, companionCandidate],
+            fallbackCandidatesLoader: { _ in
+              return [liveCandidate, companionCandidate]
+            }
+          )
+        }
+      )
+
+      let engine = VideoMergeEngine(
+        photoLibrary: photoMock,
+        livePhotoExtractor: realExtractor
+      )
+      let loaded = try await engine.loadClips(from: [livePhotoProvider, companionProvider])
+      defer {
+        engine.cleanupTemporaryFiles(for: loaded)
+      }
+
+      #expect(loaded.count == 2)
+      #expect(loaded[0].fileURL.lastPathComponent == "00_LivePhoto.mov")
+      #expect(loaded[0].filename == nil)
+      #expect(loaded[0].hasResolvedPhotoAsset == true)
+      #expect(loaded[0].assetLocalIdentifier == "LIVE-PHOTO-ASSET-1234")
+      #expect(loaded[0].creationDate == adjustedLibraryDate)
+      #expect(loaded[0].location?.coordinate.latitude == playgroundLocation.coordinate.latitude)
+      #expect(loaded[0].location?.coordinate.longitude == playgroundLocation.coordinate.longitude)
+      #expect(loaded[1].assetLocalIdentifier == "VIDEO-ASSET-6102")
+
+      let mergeResult = try await engine.mergeAndSave(
+        clips: loaded,
+        configuration: MergeConfiguration()
+      )
+      #expect(mergeResult.preservedCreationDate == true)
+      #expect(mergeResult.preservedLocation == true)
+      #expect(photoMock.lastSavedCreationDate == adjustedLibraryDate)
+      #expect(
+        photoMock.lastSavedLocation?.coordinate.latitude == playgroundLocation.coordinate.latitude
+      )
+      #expect(
+        mergeResult.sourceAssetIdentifiers == ["LIVE-PHOTO-ASSET-1234", "VIDEO-ASSET-6102"]
+      )
+    }
+  }
+
   @Test("computeOutlierAttenuationGains preserves passthrough within 6 dB and caps loud outlier reduction at 6 dB")
   func computeOutlierAttenuationGainsMath() {
     // Spread <= 6 dB -> untouched unity gains so lossless Passthrough stays eligible.

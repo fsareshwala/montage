@@ -3093,22 +3093,36 @@ public actor VideoMergeEngine {
   ]
 
   nonisolated static func normalizedMediaStem(for rawFilename: String) -> String {
-    guard !rawFilename.isEmpty else {
+    guard let lastComponent = PhotoAssetResourceCompatibility.sanitizedFilename(rawFilename) else {
       return ""
     }
 
-    let lastComponent = URL(fileURLWithPath: rawFilename).lastPathComponent
-    guard !lastComponent.isEmpty, lastComponent != "/" else {
+    let leadingDotStripped = String(
+      lastComponent.drop { character in
+        return character == "."
+      }
+    )
+    if leadingDotStripped.isEmpty {
       return ""
     }
 
-    let componentURL = URL(fileURLWithPath: lastComponent)
-    let ext = componentURL.pathExtension.lowercased()
+    if !leadingDotStripped.contains("."),
+      lastComponent.hasPrefix("."),
+      isRecognizedMediaExtension(leadingDotStripped.lowercased())
+    {
+      return ""
+    }
+
+    let nsComponent = lastComponent as NSString
+    let ext = nsComponent.pathExtension.lowercased()
     if !ext.isEmpty, isRecognizedMediaExtension(ext) {
-      let stripped = componentURL.deletingPathExtension().lastPathComponent
-      if !stripped.isEmpty {
+      let stripped = nsComponent.deletingPathExtension
+      let strippedWithoutDots = stripped.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+      if !strippedWithoutDots.isEmpty {
         return stripped.lowercased()
       }
+
+      return ""
     }
 
     return lastComponent.lowercased()
@@ -3412,11 +3426,17 @@ public actor VideoMergeEngine {
     let location = await locationTask
     let thumbnail = await thumbnailTask
 
-    let resolvedFilename: String
-    if let suggestedName = provider.suggestedName, !suggestedName.isEmpty {
-      resolvedFilename = suggestedName
+    let resolvedFilename: String?
+    if let sanitizedSuggestedName = PhotoAssetResourceCompatibility.sanitizedFilename(
+      provider.suggestedName
+    ) {
+      resolvedFilename = sanitizedSuggestedName
+    } else if let sanitizedOriginalFilename = PhotoAssetResourceCompatibility.sanitizedFilename(
+      originalFilename
+    ) {
+      resolvedFilename = sanitizedOriginalFilename
     } else {
-      resolvedFilename = originalFilename
+      resolvedFilename = nil
     }
 
     return ClipItem(
@@ -3485,18 +3505,21 @@ public actor VideoMergeEngine {
             return
           }
 
-          let originalFilename = sourceURL.lastPathComponent
-          let fileExtension: String
-          if sourceURL.pathExtension.isEmpty {
-            fileExtension = "mov"
-          } else {
-            fileExtension = sourceURL.pathExtension
-          }
-
-          let baseName = sourceURL.deletingPathExtension().lastPathComponent
-          let destinationURL =
-            destinationDirectory
-            .appendingPathComponent(String(format: "%02d_%@.%@", index, baseName, fileExtension))
+          let sanitizedFilename = PhotoAssetResourceCompatibility.sanitizedFilename(
+            sourceURL.lastPathComponent
+          )
+          let originalFilename = sanitizedFilename ?? ""
+          let stagedComponents = PhotoAssetResourceCompatibility.stagedFileComponents(
+            for: sanitizedFilename,
+            fallbackBaseName: "Video"
+          )
+          let destinationFilename = String(
+            format: "%02d_%@.%@",
+            index,
+            stagedComponents.baseName,
+            stagedComponents.fileExtension
+          )
+          let destinationURL = destinationDirectory.appendingPathComponent(destinationFilename)
 
           do {
             if FileManager.default.fileExists(atPath: destinationURL.path) {
