@@ -1322,4 +1322,80 @@ struct AnalyticsTests {
     unscheduledLogger.log(.otherAppTapped(appName: "Forecash"))
     #expect(submitRecorder.snapshot().count == 1)
   }
+
+  @Test("Host merge sheet onDismiss finalizes sessions closed with a child sheet open before restoring host_settings")
+  @MainActor
+  func hostMergeSheetDismissalFinalizesOpenChildSheetSession() async {
+    let suiteName = "com.sareshwala.faraaz.montage.tests.host-dismiss.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defaults.removePersistentDomain(forName: suiteName)
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let settings = AppSettings(defaults: defaults)
+    let clip1 = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/host-s1/c1.mov"),
+      duration: 6.0,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+    let clip2 = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/host-s1/c2.mov"),
+      duration: 8.0,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+
+    let recorder = RecordingAnalyticsLogger()
+    var cancelCount = 0
+    let viewModel = ShareExtensionViewModel(
+      providers: [NSItemProvider()],
+      sessionOrigin: .hostApp,
+      settings: settings,
+      engine: AnalyticsTestMergeEngine(pickedClipsToLoad: [clip1, clip2]),
+      analytics: recorder,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {
+        cancelCount += 1
+      },
+      onComplete: {}
+    )
+
+    await viewModel.loadSharedClips()
+    viewModel.presentMontagePreview()
+    #expect(viewModel.isShowingMontagePreview == true)
+
+    // ShareExtensionView.onDisappear defers finalization while a child sheet is open.
+    viewModel.handleExtensionDisappear()
+    #expect(recorder.eventsSnapshot().contains(where: { $0.name == "share_dismissed" }) == false)
+
+    // Host sheet onDismiss must finalize the merge session first, then restore host_settings.
+    var refreshCount = 0
+    ContentView.completeHostMergeSheetDismissal(for: viewModel) {
+      refreshCount += 1
+      recorder.log(.screenView(screenName: "host_settings", screenClass: "ContentView"))
+    }
+
+    #expect(viewModel.isShowingMontagePreview == false)
+    #expect(cancelCount == 1)
+    #expect(refreshCount == 1)
+
+    let eventNames = recorder.eventsSnapshot().map(\.name)
+    #expect(
+      eventNames == [
+        "screen_view",
+        "share_sheet_opened",
+        "share_preview_opened",
+        "share_dismissed",
+        "screen_view",
+      ]
+    )
+
+    // Repeat invocation after normal finalization is idempotent and emits no duplicate share_dismissed.
+    ContentView.completeHostMergeSheetDismissal(for: viewModel) {
+      refreshCount += 1
+    }
+    #expect(cancelCount == 1)
+    #expect(refreshCount == 2)
+    #expect(recorder.eventsSnapshot().filter { $0.name == "share_dismissed" }.count == 1)
+  }
 }
