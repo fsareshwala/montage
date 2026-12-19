@@ -379,13 +379,14 @@ public actor VideoMergeEngine {
     // Match back to PHAssets when Photo Library access is granted so we can preserve
     // exact dates/locations, Slo-Mo speed ramps, and post-merge cleanup eligibility.
     if photoLibrary.authorizationStatus().allowsPhotoAccess {
+      try Task.checkCancellation()
       loadedClips = photoLibrary.resolvePhotoAssets(
         for: loadedClips,
         defaultResolver: { [self] clips in
           self.resolvePhotoAssets(for: clips)
         }
       )
-      loadedClips = await enrichSloMoSegmentsIfNeeded(for: loadedClips)
+      loadedClips = try await enrichSloMoSegmentsIfNeeded(for: loadedClips)
     }
 
     try Task.checkCancellation()
@@ -617,7 +618,8 @@ public actor VideoMergeEngine {
     Self.refreshSessionHeartbeats(for: clips)
     let wasAuthorizedBeforePrompt = photoLibrary.authorizationStatus().allowsPhotoAccess
     let authorized = await ensurePhotoLibraryWriteAccess()
-    guard authorized else {
+    if !authorized {
+      try Task.checkCancellation()
       throw VideoMergeError.photoLibraryAccessDenied
     }
 
@@ -646,7 +648,8 @@ public actor VideoMergeEngine {
       resolvedClips = clips
     }
 
-    resolvedClips = await enrichSloMoSegmentsIfNeeded(for: resolvedClips)
+    resolvedClips = try await enrichSloMoSegmentsIfNeeded(for: resolvedClips)
+    try Task.checkCancellation()
     return resolvedClips
   }
 
@@ -675,6 +678,7 @@ public actor VideoMergeEngine {
     Self.refreshSessionHeartbeats(for: clips)
 
     let resolvedClips = try await prepareClipsForMerge(clips: clips)
+    try Task.checkCancellation()
     guard configuration.canProcess(clipDurations: resolvedClips.map(\.duration)) else {
       throw VideoMergeError.insufficientClips
     }
@@ -2743,11 +2747,14 @@ public actor VideoMergeEngine {
     )
   }
 
-  private func enrichSloMoSegmentsIfNeeded(for clips: [ClipItem]) async -> [ClipItem] {
+  private func enrichSloMoSegmentsIfNeeded(for clips: [ClipItem]) async throws -> [ClipItem] {
+    try Task.checkCancellation()
     var enriched: [ClipItem] = []
     enriched.reserveCapacity(clips.count)
 
     for clip in clips {
+      try Task.checkCancellation()
+
       guard
         clip.scaledSegments == nil,
         !clip.hasAttemptedSloMoEnrichment,
@@ -2758,8 +2765,10 @@ public actor VideoMergeEngine {
         continue
       }
 
-      guard let segments = await photoLibrary.loadSloMoSegments(forAssetLocalIdentifier: localID)
-      else {
+      let loadedSegments = await photoLibrary.loadSloMoSegments(forAssetLocalIdentifier: localID)
+      try Task.checkCancellation()
+
+      guard let segments = loadedSegments else {
         enriched.append(clip.markingSloMoEnrichmentAttempted())
         continue
       }
@@ -4042,7 +4051,12 @@ nonisolated final class SystemPhotoLibraryController: PhotoLibraryControlling {
       return nil
     }
 
-    return await TimeScaledSegment.extractScaledSegments(from: assetBox.value)
+    let extractedSegments = await TimeScaledSegment.extractScaledSegments(from: assetBox.value)
+    if Task.isCancelled {
+      return nil
+    }
+
+    return extractedSegments
   }
 
   static func requestVideoAssetWithCancellation(

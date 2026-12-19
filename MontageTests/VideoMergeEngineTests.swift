@@ -4286,6 +4286,141 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     #expect(preBindResult == nil)
     #expect(preBindCancelledIDs.value == [99])
   }
+
+  @Test("Cancelling prepareClipsForMerge or single-clip Slo-Mo mergeAndSave during loadSloMoSegments throws CancellationError without poisoning hasAttemptedSloMoEnrichment")
+  func cancellingSloMoSegmentEnrichmentPropagatesCancellationWithoutPoisoningClips() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let rawHFRURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "cancel_slomo_raw.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 6.0,
+      fps: 120,
+      color: .red,
+      includeAudio: true
+    )
+
+    let rawHFRClip = ClipItem(
+      fileURL: rawHFRURL,
+      duration: 6.0,
+      naturalSize: CGSize(width: 160, height: 90),
+      nominalFrameRate: 120
+    )
+    #expect(rawHFRClip.hasAttemptedSloMoEnrichment == false)
+
+    let stretchedSegments = [
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: .zero,
+          duration: CMTime(seconds: 6.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 18.0, preferredTimescale: 600)
+      ),
+    ]
+
+    let shouldSuspendSloMoLoad = LockedValue(true)
+    let (prepareEnteredStream, prepareEnteredContinuation) = AsyncStream<Void>.makeStream()
+    let (prepareReleaseStream, prepareReleaseContinuation) = AsyncStream<Void>.makeStream()
+    let (mergeEnteredStream, mergeEnteredContinuation) = AsyncStream<Void>.makeStream()
+    let (mergeReleaseStream, mergeReleaseContinuation) = AsyncStream<Void>.makeStream()
+    let activePhase = LockedValue(0)
+
+    let photoLibrary = MockPhotoLibraryController(
+      initialStatus: .authorized,
+      promptResult: .authorized,
+      resolver: { clips in
+        return clips.map { clip in
+          return clip.updatingPhotoAsset(
+            localIdentifier: "ASSET-CANCEL-SLOMO-1",
+            creationDate: nil,
+            location: nil
+          )
+        }
+      },
+      sloMoLoader: { _ in
+        if shouldSuspendSloMoLoad.value {
+          let phase = activePhase.value
+          if phase == 1 {
+            prepareEnteredContinuation.yield()
+            var iterator = prepareReleaseStream.makeAsyncIterator()
+            _ = await iterator.next()
+          } else if phase == 2 {
+            mergeEnteredContinuation.yield()
+            var iterator = mergeReleaseStream.makeAsyncIterator()
+            _ = await iterator.next()
+          }
+
+          if Task.isCancelled {
+            return nil
+          }
+        }
+
+        return stretchedSegments
+      }
+    )
+
+    let engine = VideoMergeEngine(photoLibrary: photoLibrary)
+
+    // 1. Cancelling `prepareClipsForMerge` while `loadSloMoSegments` is suspended must throw
+    // `CancellationError` instead of returning a poisoned 1x clip with `hasAttemptedSloMoEnrichment`.
+    activePhase.value = 1
+    let prepareTask = Task {
+      try await engine.prepareClipsForMerge(clips: [rawHFRClip])
+    }
+    var prepareEnteredIterator = prepareEnteredStream.makeAsyncIterator()
+    _ = await prepareEnteredIterator.next()
+
+    prepareTask.cancel()
+    prepareReleaseContinuation.yield()
+    await #expect(throws: CancellationError.self) {
+      _ = try await prepareTask.value
+    }
+    #expect(rawHFRClip.hasAttemptedSloMoEnrichment == false)
+
+    // 2. Cancelling single-clip Slo-Mo `mergeAndSave` while `loadSloMoSegments` is suspended must
+    // throw `CancellationError`—NOT `VideoMergeError.insufficientClips`!
+    let autoTrim15Config = MergeConfiguration(
+      autoTrimEnabled: true,
+      autoTrimInterval: .fifteenSeconds
+    )
+    activePhase.value = 2
+    let mergeTask = Task {
+      try await engine.mergeAndSave(
+        clips: [rawHFRClip],
+        configuration: autoTrim15Config
+      )
+    }
+    var mergeEnteredIterator = mergeEnteredStream.makeAsyncIterator()
+    _ = await mergeEnteredIterator.next()
+
+    mergeTask.cancel()
+    mergeReleaseContinuation.yield()
+    await #expect(throws: CancellationError.self) {
+      _ = try await mergeTask.value
+    }
+    #expect(photoLibrary.lastSavedFileURL == nil)
+
+    // 3. Once no longer cancelled, retrying `prepareClipsForMerge` and `mergeAndSave` resolves
+    // the 18s Slo-Mo segments and trims to 15s cleanly because `hasAttemptedSloMoEnrichment` was
+    // never poisoned.
+    shouldSuspendSloMoLoad.value = false
+    let retriedClips = try await engine.prepareClipsForMerge(clips: [rawHFRClip])
+    #expect(retriedClips.count == 1)
+    #expect(retriedClips[0].hasTimeScaling == true)
+    #expect(retriedClips[0].hasAttemptedSloMoEnrichment == true)
+    #expect(abs(retriedClips[0].duration - 18.0) < 0.05)
+
+    let mergeResult = try await engine.mergeAndSave(
+      clips: [rawHFRClip],
+      configuration: autoTrim15Config
+    )
+    #expect(abs(mergeResult.outputDuration - 15.0) < 0.15)
+    #expect(photoLibrary.lastSavedFileURL != nil)
+  }
 }
 
 // MARK: - Deterministic Mock Photo Library Controller
@@ -4299,6 +4434,7 @@ private nonisolated final class MockPhotoLibraryController: PhotoLibraryControll
   private let resolver: @Sendable ([ClipItem]) -> [ClipItem]
   private let deleteHandler: (@Sendable ([String]) -> SourceCleanupExecutionResult)?
   private let sloMoSegmentsByIdentifier: [String: [TimeScaledSegment]]
+  private let sloMoLoader: (@Sendable (String) async -> [TimeScaledSegment]?)?
   private var recordedResolveCalls = 0
   private var savedFileURL: URL?
   private var savedDate: Date?
@@ -4309,13 +4445,15 @@ private nonisolated final class MockPhotoLibraryController: PhotoLibraryControll
     promptResult: PHAuthorizationStatus,
     resolver: @escaping @Sendable ([ClipItem]) -> [ClipItem],
     deleteHandler: (@Sendable ([String]) -> SourceCleanupExecutionResult)? = nil,
-    sloMoSegmentsByIdentifier: [String: [TimeScaledSegment]] = [:]
+    sloMoSegmentsByIdentifier: [String: [TimeScaledSegment]] = [:],
+    sloMoLoader: (@Sendable (String) async -> [TimeScaledSegment]?)? = nil
   ) {
     self.currentStatus = initialStatus
     self.promptResult = promptResult
     self.resolver = resolver
     self.deleteHandler = deleteHandler
     self.sloMoSegmentsByIdentifier = sloMoSegmentsByIdentifier
+    self.sloMoLoader = sloMoLoader
   }
 
   var resolveCallCount: Int {
@@ -4381,6 +4519,10 @@ private nonisolated final class MockPhotoLibraryController: PhotoLibraryControll
   func loadSloMoSegments(
     forAssetLocalIdentifier localIdentifier: String
   ) async -> [TimeScaledSegment]? {
+    if let sloMoLoader {
+      return await sloMoLoader(localIdentifier)
+    }
+
     return sloMoSegmentsByIdentifier[localIdentifier]
   }
 }
