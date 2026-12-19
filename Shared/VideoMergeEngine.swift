@@ -236,6 +236,11 @@ public actor VideoMergeEngine {
   /// Default age threshold (1 hour) after which abandoned temporary files are swept.
   public nonisolated static let staleTemporaryFileAge: TimeInterval = 3600
 
+  /// Lock-free heartbeat marker written inside each active `MontageInput/<UUID>/` session
+  /// directory so sibling processes (`Montage.app` vs. `ShareExtension.appex`) never sweep an open
+  /// session while still avoiding shared-container file locks (`0xdead10cc`).
+  nonisolated static let sessionHeartbeatFilename = ".montage-session-heartbeat"
+
   /// Standard 600 Hz timescale evenly divisible by 24, 25, 30, 50, and 60 fps.
   private static let compositionTimescale: CMTimeScale = MergeConfiguration.compositionTimescale
 
@@ -385,7 +390,17 @@ public actor VideoMergeEngine {
 
     try Task.checkCancellation()
     shouldRetainSessionDirectory = !loadedClips.isEmpty
+    if shouldRetainSessionDirectory {
+      Self.writeSessionHeartbeat(in: sessionDir)
+    }
+
     return loadedClips
+  }
+
+  /// Refreshes the lock-free cross-process heartbeat timestamp for every staged input session
+  /// directory referenced by `clips`.
+  public nonisolated func refreshTemporaryFilesHeartbeat(for clips: [ClipItem]) {
+    Self.refreshSessionHeartbeats(for: clips)
   }
 
   /// Removes the temporary input video file for a single removed clip without touching
@@ -420,7 +435,8 @@ public actor VideoMergeEngine {
 
   /// Removes orphaned staging directories and temporary exports older than `olderThan` seconds
   /// (for example, files left behind if iOS terminates the Share Extension mid-export), while
-  /// skipping any active in-process session directories and explicit `excluding` paths.
+  /// skipping any active in-process session directories, sibling-process sessions with a fresh
+  /// lock-free heartbeat, and explicit `excluding` paths.
   public nonisolated static func cleanupStaleTemporaryFiles(
     olderThan age: TimeInterval = staleTemporaryFileAge,
     now: Date = Date(),
@@ -461,6 +477,15 @@ public actor VideoMergeEngine {
           continue
         }
 
+        if let heartbeatDate = readSessionHeartbeatDate(in: entry, now: now) {
+          if heartbeatDate >= cutoff {
+            continue
+          }
+
+          try? FileManager.default.removeItem(at: entry)
+          continue
+        }
+
         guard let values = try? entry.resourceValues(forKeys: keys) else {
           continue
         }
@@ -471,6 +496,80 @@ public actor VideoMergeEngine {
         }
       }
     }
+  }
+
+  nonisolated static func refreshSessionHeartbeats(
+    for clips: [ClipItem],
+    at date: Date = Date()
+  ) {
+    var sessionDirectories: Set<URL> = []
+    for clip in clips {
+      let parentDir = clip.fileURL.deletingLastPathComponent()
+      if parentDir.pathComponents.contains(inputDirectoryName) {
+        sessionDirectories.insert(canonicalDirectoryURL(parentDir))
+      }
+    }
+
+    for sessionDir in sessionDirectories {
+      writeSessionHeartbeat(in: sessionDir, at: date)
+    }
+  }
+
+  nonisolated static func writeSessionHeartbeat(
+    in sessionDirectory: URL,
+    at date: Date = Date()
+  ) {
+    var isDirectory: ObjCBool = false
+    guard
+      FileManager.default.fileExists(atPath: sessionDirectory.path, isDirectory: &isDirectory),
+      isDirectory.boolValue
+    else {
+      return
+    }
+
+    let heartbeatURL = sessionDirectory.appendingPathComponent(
+      sessionHeartbeatFilename,
+      isDirectory: false
+    )
+    let payload = Data(String(format: "%.6f", date.timeIntervalSince1970).utf8)
+    try? payload.write(to: heartbeatURL, options: .atomic)
+  }
+
+  nonisolated static func readSessionHeartbeatDate(
+    in sessionDirectory: URL,
+    now: Date = Date()
+  ) -> Date? {
+    let heartbeatURL = sessionDirectory.appendingPathComponent(
+      sessionHeartbeatFilename,
+      isDirectory: false
+    )
+    guard FileManager.default.fileExists(atPath: heartbeatURL.path) else {
+      return nil
+    }
+
+    let maxFutureSkewSeconds: TimeInterval = 300
+    if let data = try? Data(contentsOf: heartbeatURL),
+      let rawString = String(data: data, encoding: .utf8)?
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+      let epochSeconds = TimeInterval(rawString),
+      epochSeconds.isFinite,
+      epochSeconds > 0
+    {
+      let parsedDate = Date(timeIntervalSince1970: epochSeconds)
+      if parsedDate <= now.addingTimeInterval(maxFutureSkewSeconds) {
+        return parsedDate
+      }
+    }
+
+    let keys: Set<URLResourceKey> = [.contentModificationDateKey, .creationDateKey]
+    if let values = try? heartbeatURL.resourceValues(forKeys: keys),
+      let fallbackDate = values.contentModificationDate ?? values.creationDate,
+      fallbackDate <= now.addingTimeInterval(maxFutureSkewSeconds)
+    {
+      return fallbackDate
+    }
+
+    return Date.distantPast
   }
 
   private nonisolated static func ensureStagingDirectoryExists(at directoryURL: URL) throws {
@@ -490,6 +589,7 @@ public actor VideoMergeEngine {
     activeSessionDirectories.withLock { directories in
       _ = directories.insert(canonical)
     }
+    writeSessionHeartbeat(in: canonical)
   }
 
   private nonisolated static func unregisterActiveSessionDirectory(_ url: URL) {
@@ -497,6 +597,11 @@ public actor VideoMergeEngine {
     activeSessionDirectories.withLock { directories in
       _ = directories.remove(canonical)
     }
+    let heartbeatURL = canonical.appendingPathComponent(
+      sessionHeartbeatFilename,
+      isDirectory: false
+    )
+    try? FileManager.default.removeItem(at: heartbeatURL)
   }
 
   // MARK: - Merging and Saving
@@ -509,6 +614,7 @@ public actor VideoMergeEngine {
   /// Prompts for Photo Library write access when `.notDetermined`, resolves matching `PHAsset`
   /// metadata, and enriches unbaked Slo-Mo speed ramps before export begins.
   public func prepareClipsForMerge(clips: [ClipItem]) async throws -> [ClipItem] {
+    Self.refreshSessionHeartbeats(for: clips)
     let wasAuthorizedBeforePrompt = photoLibrary.authorizationStatus().allowsPhotoAccess
     let authorized = await ensurePhotoLibraryWriteAccess()
     guard authorized else {
@@ -566,6 +672,7 @@ public actor VideoMergeEngine {
     }
 
     onPhaseChange?(.preparing)
+    Self.refreshSessionHeartbeats(for: clips)
 
     let resolvedClips = try await prepareClipsForMerge(clips: clips)
     guard configuration.canProcess(clipDurations: resolvedClips.map(\.duration)) else {
@@ -664,6 +771,7 @@ public actor VideoMergeEngine {
       throw VideoMergeError.insufficientClips
     }
 
+    Self.refreshSessionHeartbeats(for: clips)
     let prepared = try await buildComposition(
       clips: clips,
       configuration: configuration,
