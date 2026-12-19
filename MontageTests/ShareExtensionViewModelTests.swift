@@ -3,7 +3,9 @@ import CoreMedia
 import Foundation
 import Photos
 import PhotosUI
+import SwiftUI
 import Testing
+import UIKit
 
 @testable import Montage
 
@@ -1635,6 +1637,170 @@ struct ShareExtensionViewModelTests {
     try await Task.sleep(for: .milliseconds(80))
     #expect(engine.heartbeatClipBatches.count == countAfterDismiss)
   }
+
+  @Test("Outer Share Extension container dismissal over open PHPicker or MontagePreviewView sheets cleans staged files and cancels request without false triggers on child or full-screen presentations")
+  func outerShareExtensionContainerDismissalOverOpenChildSheetsFinalizesCleanly() async {
+    let (settings, cleanup) = makeIsolatedSettings()
+    defer {
+      cleanup()
+    }
+
+    let clip1 = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/ext-root-1/00_c1.mov"),
+      duration: 6.0,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+    let clip2 = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/ext-root-1/01_c2.mov"),
+      duration: 8.0,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+
+    let makeTestWindow = { () -> UIWindow in
+      if let windowScene = UIApplication.shared.connectedScenes
+        .compactMap({ $0 as? UIWindowScene })
+        .first
+      {
+        return UIWindow(windowScene: windowScene)
+      } else {
+        return UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+      }
+    }
+
+    // 1. Presenting/dismissing child .pageSheet modals and .fullScreen overlays never falsely
+    // finalizes the session, whereas XPC remote container disappearance over an open picker sheet
+    // (parent == nil, isBeingDismissed == false) immediately cleans staged files and logs once.
+    let pickerEngine = MockVideoMergeEngine(initialClips: [clip1, clip2])
+    let pickerEvents = LockedRecorder<AnalyticsEvent>()
+    let pickerAnalytics = ClosureAnalyticsLogger { event in
+      pickerEvents.record(event)
+    }
+    var pickerCancelCount = 0
+    let pickerVM = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: pickerEngine,
+      analytics: pickerAnalytics,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {
+        pickerCancelCount += 1
+      },
+      onComplete: {}
+    )
+    await pickerVM.loadSharedClips()
+
+    let window1 = makeTestWindow()
+    let rootVC1 = TestShareExtensionRootViewController(viewModel: pickerVM)
+    window1.rootViewController = rootVC1
+    window1.makeKeyAndVisible()
+    rootVC1.loadViewIfNeeded()
+    rootVC1.view.layoutIfNeeded()
+    defer {
+      window1.isHidden = true
+      window1.rootViewController = nil
+    }
+
+    // Present a child .pageSheet (matching SwiftUI .sheet for PHPicker / MontagePreviewView).
+    pickerVM.presentVideoPicker()
+    #expect(pickerVM.isShowingVideoPicker == true)
+    let childSheet = UIViewController()
+    childSheet.modalPresentationStyle = .pageSheet
+    await withCheckedContinuation { continuation in
+      rootVC1.hostingController.present(childSheet, animated: false) {
+        continuation.resume()
+      }
+    }
+    #expect(pickerCancelCount == 0)
+    #expect(pickerEngine.cleanedAllClipIDs.isEmpty == true)
+
+    // Stack a .fullScreen overlay above the child sheet (matching AVPlayerViewController full-
+    // screen video playback): rootVC1.viewDidDisappear fires, but the session must stay alive.
+    let fullScreenChild = UIViewController()
+    fullScreenChild.modalPresentationStyle = .fullScreen
+    await withCheckedContinuation { continuation in
+      childSheet.present(fullScreenChild, animated: false) {
+        continuation.resume()
+      }
+    }
+    #expect(pickerCancelCount == 0)
+    #expect(pickerEngine.cleanedAllClipIDs.isEmpty == true)
+
+    await withCheckedContinuation { continuation in
+      fullScreenChild.dismiss(animated: false) {
+        continuation.resume()
+      }
+    }
+    #expect(pickerCancelCount == 0)
+    #expect(pickerEngine.cleanedAllClipIDs.isEmpty == true)
+
+    // Simulate the host app (Photos.app) dismissing the outer Share Extension container over XPC
+    // while the child picker sheet is still open (`parent == nil`, `isBeingDismissed == false`).
+    pickerVM.handleExtensionDisappear()
+    #expect(pickerCancelCount == 0)
+
+    rootVC1.beginAppearanceTransition(false, animated: false)
+    rootVC1.endAppearanceTransition()
+
+    #expect(pickerCancelCount == 1)
+    #expect(pickerVM.isShowingVideoPicker == false)
+    #expect(pickerEngine.cleanedAllClipIDs == [clip1.id, clip2.id])
+    #expect(
+      pickerEvents.snapshot().filter { $0.name == "share_dismissed" }.count == 1
+    )
+
+    // 2. Tearing down `_UIHostedWindow` (`window.rootViewController = nil`) while
+    // `MontagePreviewView` (.pageSheet) is open also finalizes and cleans staged files once.
+    let previewEngine = MockVideoMergeEngine(initialClips: [clip1, clip2])
+    let previewEvents = LockedRecorder<AnalyticsEvent>()
+    let previewAnalytics = ClosureAnalyticsLogger { event in
+      previewEvents.record(event)
+    }
+    var previewCancelCount = 0
+    let previewVM = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: previewEngine,
+      analytics: previewAnalytics,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {
+        previewCancelCount += 1
+      },
+      onComplete: {}
+    )
+    await previewVM.loadSharedClips()
+
+    let window2 = makeTestWindow()
+    let rootVC2 = TestShareExtensionRootViewController(viewModel: previewVM)
+    window2.rootViewController = rootVC2
+    window2.makeKeyAndVisible()
+    rootVC2.loadViewIfNeeded()
+    rootVC2.view.layoutIfNeeded()
+    defer {
+      window2.isHidden = true
+      window2.rootViewController = nil
+    }
+
+    previewVM.presentMontagePreview()
+    #expect(previewVM.isShowingMontagePreview == true)
+    let previewSheet = UIViewController()
+    previewSheet.modalPresentationStyle = .pageSheet
+    await withCheckedContinuation { continuation in
+      rootVC2.hostingController.present(previewSheet, animated: false) {
+        continuation.resume()
+      }
+    }
+    #expect(previewCancelCount == 0)
+
+    // Tear down the hosted window hierarchy while the preview sheet is presented.
+    window2.rootViewController = nil
+
+    #expect(previewCancelCount == 1)
+    #expect(previewVM.isShowingMontagePreview == false)
+    #expect(previewEngine.cleanedAllClipIDs == [clip1.id, clip2.id])
+    #expect(
+      previewEvents.snapshot().filter { $0.name == "share_dismissed" }.count == 1
+    )
+  }
 }
 
 private nonisolated struct ClosureAnalyticsLogger: AnalyticsLogging {
@@ -1645,6 +1811,58 @@ private nonisolated struct ClosureAnalyticsLogger: AnalyticsLogging {
   }
 
   func setUserProperty(_ property: AnalyticsUserProperty) {}
+}
+
+@MainActor
+private final class TestShareExtensionRootViewController: UIViewController {
+  let viewModel: ShareExtensionViewModel
+  let hostingController = UIViewController()
+
+  init(viewModel: ShareExtensionViewModel) {
+    self.viewModel = viewModel
+    super.init(nibName: nil, bundle: nil)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  override func loadView() {
+    let containerView = ShareExtensionRootContainerView()
+    containerView.onDetachedFromWindow = { [weak self] in
+      guard let self else {
+        return
+      }
+
+      if ShareExtensionContainerDismissalDetector.shouldFinalizeOnRootDisappear(for: self) {
+        self.viewModel.handleHostDismissal()
+      }
+    }
+    view = containerView
+  }
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    hostingController.view.translatesAutoresizingMaskIntoConstraints = false
+    addChild(hostingController)
+    view.addSubview(hostingController.view)
+    NSLayoutConstraint.activate([
+      hostingController.view.topAnchor.constraint(equalTo: view.topAnchor),
+      hostingController.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      hostingController.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      hostingController.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+    ])
+    hostingController.didMove(toParent: self)
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+
+    if ShareExtensionContainerDismissalDetector.shouldFinalizeOnRootDisappear(for: self) {
+      viewModel.handleHostDismissal()
+    }
+  }
 }
 
 // MARK: - Scoped Reconfigure Diffing Tests

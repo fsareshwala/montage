@@ -7,6 +7,14 @@ import UIKit
 final class ShareViewController: UIViewController {
   private var viewModel: ShareExtensionViewModel?
 
+  override func loadView() {
+    let containerView = ShareExtensionRootContainerView()
+    containerView.onDetachedFromWindow = { [weak self] in
+      self?.finalizeIfContainerDismissed()
+    }
+    view = containerView
+  }
+
   override func viewDidLoad() {
     super.viewDidLoad()
 
@@ -48,27 +56,13 @@ final class ShareViewController: UIViewController {
 
   override func viewDidDisappear(_ animated: Bool) {
     super.viewDidDisappear(animated)
-
-    if isContainerBeingDismissedOrRemoved {
-      viewModel?.handleHostDismissal()
-    }
+    finalizeIfContainerDismissed()
   }
 
-  private var isContainerBeingDismissedOrRemoved: Bool {
-    if isBeingDismissed || isMovingFromParent {
-      return true
+  private func finalizeIfContainerDismissed() {
+    if ShareExtensionContainerDismissalDetector.shouldFinalizeOnRootDisappear(for: self) {
+      viewModel?.handleHostDismissal()
     }
-
-    var ancestor = parent
-    while let current = ancestor {
-      if current.isBeingDismissed || current.isMovingFromParent {
-        return true
-      }
-
-      ancestor = current.parent
-    }
-
-    return false
   }
 
   private func dismissExtension(cancelled: Bool) {

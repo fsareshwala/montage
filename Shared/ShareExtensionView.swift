@@ -317,3 +317,144 @@ struct ShareExtensionView: View {
     .frame(maxWidth: .infinity, minHeight: 50)
   }
 }
+
+/// Root `UIView` for `ShareViewController` that notifies when an already-mounted extension root
+/// hierarchy is detached from its `_UIHostedWindow` (for example, when `window.rootViewController`
+/// is cleared during host container teardown without an appearance transition).
+final class ShareExtensionRootContainerView: UIView {
+  var onDetachedFromWindow: (() -> Void)?
+  private var hasAttachedToWindow = false
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+
+    if window != nil {
+      hasAttachedToWindow = true
+      return
+    }
+
+    if hasAttachedToWindow {
+      onDetachedFromWindow?()
+    }
+  }
+}
+
+/// Evaluates whether `ShareViewController.viewDidDisappear` or root-view window detachment
+/// represents outer Share Extension host container dismissal/teardown versus an in-extension
+/// full-screen modal covering the root view.
+enum ShareExtensionContainerDismissalDetector {
+  @MainActor
+  static func shouldFinalizeOnRootDisappear(
+    for rootViewController: UIViewController
+  ) -> Bool {
+    if isBeingDismissedOrRemovedFromParent(rootViewController) {
+      return true
+    }
+
+    if let nav = rootViewController.navigationController,
+      nav.viewControllers.contains(rootViewController),
+      !isBeingDismissedOrRemovedFromParent(nav)
+    {
+      return false
+    }
+
+    // In UIKit, a child modal presentation only triggers `viewDidDisappear` on the presenting root
+    // controller when a view-removing presentation style (such as `.fullScreen`) detaches the root
+    // view from its window while keeping the presented modal mounted in that same live window.
+    // When `view.window` is still non-nil inside `viewDidDisappear`, the host app's remote view
+    // container forwarded outer extension disappearance over XPC (including over an open `.sheet`).
+    if rootViewController.viewIfLoaded?.window != nil {
+      return true
+    }
+
+    if hasActivePresentedModalInHostWindow(from: rootViewController) {
+      return false
+    }
+
+    return true
+  }
+
+  @MainActor
+  private static func isBeingDismissedOrRemovedFromParent(
+    _ viewController: UIViewController
+  ) -> Bool {
+    if viewController.isBeingDismissed || viewController.isMovingFromParent {
+      return true
+    }
+
+    var ancestor = viewController.parent
+    while let current = ancestor {
+      if current.isBeingDismissed || current.isMovingFromParent {
+        return true
+      }
+
+      ancestor = current.parent
+    }
+
+    return false
+  }
+
+  @MainActor
+  private static func hasActivePresentedModalInHostWindow(
+    from rootViewController: UIViewController
+  ) -> Bool {
+    var candidates: [UIViewController] = []
+    collectPresentedModals(from: rootViewController, into: &candidates)
+
+    for modal in candidates {
+      if modal.isBeingDismissed {
+        continue
+      }
+
+      if !removesPresentingViewFromWindow(modal) {
+        continue
+      }
+
+      if let modalWindow = modal.viewIfLoaded?.window,
+        !modalWindow.isHidden,
+        modalWindow.rootViewController === rootViewController
+      {
+        return true
+      }
+    }
+
+    return false
+  }
+
+  @MainActor
+  private static func removesPresentingViewFromWindow(_ modal: UIViewController) -> Bool {
+    if let presentationController = modal.presentationController {
+      return presentationController.shouldRemovePresentersView
+    }
+
+    if modal.modalPresentationStyle == .fullScreen
+      || modal.modalPresentationStyle == .currentContext
+    {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  @MainActor
+  private static func collectPresentedModals(
+    from controller: UIViewController,
+    into results: inout [UIViewController]
+  ) {
+    var currentPresented = controller.presentedViewController
+    while let presented = currentPresented {
+      let alreadyRecorded = results.contains { existing in
+        return existing === presented
+      }
+      if !alreadyRecorded {
+        results.append(presented)
+      }
+
+      currentPresented = presented.presentedViewController
+    }
+
+    for child in controller.children {
+      collectPresentedModals(from: child, into: &results)
+    }
+  }
+}
