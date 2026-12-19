@@ -210,6 +210,7 @@ struct ContentView: View {
   @State private var isShowingHostVideoPicker = false
   @State private var pendingPickedResults: [PHPickerResult] = []
   @State private var activeHostMergeSession: HostMergeSession?
+  @State private var presentedHostMergeViewModel: ShareExtensionViewModel?
 
   @Environment(\.scenePhase) private var scenePhase
   @Environment(\.openURL) private var openURL
@@ -281,7 +282,11 @@ struct ContentView: View {
       .sheet(
         item: $activeHostMergeSession,
         onDismiss: {
-          refreshState(logScreenView: true)
+          let dismissedViewModel = presentedHostMergeViewModel
+          presentedHostMergeViewModel = nil
+          Self.completeHostMergeSheetDismissal(for: dismissedViewModel) {
+            refreshState(logScreenView: true)
+          }
         }
       ) { session in
         ShareExtensionView(viewModel: session.viewModel)
@@ -748,6 +753,7 @@ struct ContentView: View {
         dismissHostMergeSession(id: sessionID)
       }
     )
+    presentedHostMergeViewModel = viewModel
     activeHostMergeSession = HostMergeSession(id: sessionID, viewModel: viewModel)
   }
 
@@ -755,6 +761,15 @@ struct ContentView: View {
     if activeHostMergeSession?.id == id {
       activeHostMergeSession = nil
     }
+  }
+
+  @MainActor
+  static func completeHostMergeSheetDismissal(
+    for viewModel: ShareExtensionViewModel?,
+    refreshHostState: () -> Void
+  ) {
+    viewModel?.handleHostDismissal()
+    refreshHostState()
   }
 }
 
