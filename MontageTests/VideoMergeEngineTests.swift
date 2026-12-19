@@ -3546,6 +3546,89 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     )
     #expect(abs(mixedDuration - 1.5) < 0.2)
     #expect(FileManager.default.fileExists(atPath: mixedHDRSDRURL.path) == true)
+
+    // 3. Save-time PhotoKit resolution for a single unbaked HFR clip while .notDetermined
+    // re-validates Auto-Trim eligibility after Slo-Mo enrichment (rejecting exact interval
+    // multiples and trimming stretched clips that exceed the interval).
+    let rawFiveSecHFRURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "save_time_hfr.mov",
+      duration: 2.0,
+      fps: 120,
+      color: .green
+    )
+    let rawHFRSingleClip = ClipItem(
+      fileURL: rawFiveSecHFRURL,
+      duration: 2.0,
+      naturalSize: CGSize(width: 160, height: 90),
+      nominalFrameRate: 120
+    )
+    let fiveSecondTrimConfig = MergeConfiguration(
+      autoTrimEnabled: true,
+      autoTrimInterval: .fiveSeconds
+    )
+
+    let exactMultiplePhotoLib = MockPhotoLibraryController(
+      initialStatus: .notDetermined,
+      promptResult: .authorized,
+      resolver: { clips in
+        clips.map {
+          $0.updatingPhotoAsset(localIdentifier: "HFR-EXACT-5S", creationDate: nil, location: nil)
+        }
+      },
+      sloMoSegmentsByIdentifier: [
+        "HFR-EXACT-5S": [
+          TimeScaledSegment(
+            sourceRange: CMTimeRange(
+              start: .zero,
+              duration: CMTime(seconds: 2.0, preferredTimescale: 600)
+            ),
+            targetDuration: CMTime(seconds: 5.0, preferredTimescale: 600)
+          ),
+        ],
+      ]
+    )
+    let exactMultipleEngine = VideoMergeEngine(
+      assetExporter: MockVideoAssetExporter(results: [.success]),
+      photoLibrary: exactMultiplePhotoLib
+    )
+    await #expect(throws: VideoMergeError.self) {
+      try await exactMultipleEngine.mergeAndSave(
+        clips: [rawHFRSingleClip],
+        configuration: fiveSecondTrimConfig
+      )
+    }
+
+    let stretchedPhotoLib = MockPhotoLibraryController(
+      initialStatus: .notDetermined,
+      promptResult: .authorized,
+      resolver: { clips in
+        clips.map {
+          $0.updatingPhotoAsset(localIdentifier: "HFR-7S", creationDate: nil, location: nil)
+        }
+      },
+      sloMoSegmentsByIdentifier: [
+        "HFR-7S": [
+          TimeScaledSegment(
+            sourceRange: CMTimeRange(
+              start: .zero,
+              duration: CMTime(seconds: 2.0, preferredTimescale: 600)
+            ),
+            targetDuration: CMTime(seconds: 7.0, preferredTimescale: 600)
+          ),
+        ],
+      ]
+    )
+    let stretchedEngine = VideoMergeEngine(
+      assetExporter: MockVideoAssetExporter(results: [.success]),
+      photoLibrary: stretchedPhotoLib
+    )
+    let trimmedSloMoResult = try await stretchedEngine.mergeAndSave(
+      clips: [rawHFRSingleClip],
+      configuration: fiveSecondTrimConfig
+    )
+    #expect(abs(trimmedSloMoResult.outputDuration - 5.0) < 0.05)
+    #expect(abs(trimmedSloMoResult.trimmedDuration - 2.0) < 0.05)
   }
 }
 
@@ -3559,6 +3642,7 @@ private nonisolated final class MockPhotoLibraryController: PhotoLibraryControll
   private let promptResult: PHAuthorizationStatus
   private let resolver: @Sendable ([ClipItem]) -> [ClipItem]
   private let deleteHandler: (@Sendable ([String]) -> SourceCleanupExecutionResult)?
+  private let sloMoSegmentsByIdentifier: [String: [TimeScaledSegment]]
   private var recordedResolveCalls = 0
   private var savedFileURL: URL?
   private var savedDate: Date?
@@ -3568,12 +3652,14 @@ private nonisolated final class MockPhotoLibraryController: PhotoLibraryControll
     initialStatus: PHAuthorizationStatus,
     promptResult: PHAuthorizationStatus,
     resolver: @escaping @Sendable ([ClipItem]) -> [ClipItem],
-    deleteHandler: (@Sendable ([String]) -> SourceCleanupExecutionResult)? = nil
+    deleteHandler: (@Sendable ([String]) -> SourceCleanupExecutionResult)? = nil,
+    sloMoSegmentsByIdentifier: [String: [TimeScaledSegment]] = [:]
   ) {
     self.currentStatus = initialStatus
     self.promptResult = promptResult
     self.resolver = resolver
     self.deleteHandler = deleteHandler
+    self.sloMoSegmentsByIdentifier = sloMoSegmentsByIdentifier
   }
 
   var resolveCallCount: Int {
@@ -3634,6 +3720,12 @@ private nonisolated final class MockPhotoLibraryController: PhotoLibraryControll
     }
 
     return .skippedNoDeletableAssets
+  }
+
+  func loadSloMoSegments(
+    forAssetLocalIdentifier localIdentifier: String
+  ) async -> [TimeScaledSegment]? {
+    return sloMoSegmentsByIdentifier[localIdentifier]
   }
 }
 

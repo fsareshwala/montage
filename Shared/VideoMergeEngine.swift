@@ -501,19 +501,14 @@ public actor VideoMergeEngine {
 
   // MARK: - Merging and Saving
 
-  /// Composes, transitions, optionally auto-trims, exports, and saves the ordered clips to Photos.
-  public func mergeAndSave(
-    clips: [ClipItem],
-    configuration: MergeConfiguration,
-    onPhaseChange: (@Sendable (MergePhase) -> Void)? = nil
-  ) async throws -> MergeResult {
-    guard configuration.canProcess(clipDurations: clips.map(\.duration)) else {
-      throw VideoMergeError.insufficientClips
-    }
+  /// Returns the current Photo Library read/write authorization status without prompting.
+  public nonisolated func photoLibraryAuthorizationStatus() -> PHAuthorizationStatus {
+    photoLibrary.authorizationStatus()
+  }
 
-    onPhaseChange?(.preparing)
-
-    // Ensure we have authorization to write to the Photo Library before spending time exporting.
+  /// Prompts for Photo Library write access when `.notDetermined`, resolves matching `PHAsset`
+  /// metadata, and enriches unbaked Slo-Mo speed ramps before export begins.
+  public func prepareClipsForMerge(clips: [ClipItem]) async throws -> [ClipItem] {
     let wasAuthorizedBeforePrompt = photoLibrary.authorizationStatus().allowsPhotoAccess
     let authorized = await ensurePhotoLibraryWriteAccess()
     guard authorized else {
@@ -546,6 +541,35 @@ public actor VideoMergeEngine {
     }
 
     resolvedClips = await enrichSloMoSegmentsIfNeeded(for: resolvedClips)
+    return resolvedClips
+  }
+
+  /// Composes, transitions, optionally auto-trims, exports, and saves the ordered clips to Photos.
+  public func mergeAndSave(
+    clips: [ClipItem],
+    configuration: MergeConfiguration,
+    onPhaseChange: (@Sendable (MergePhase) -> Void)? = nil
+  ) async throws -> MergeResult {
+    let allowsPendingSingleClipSloMoTrim =
+      clips.count == 1
+      && photoLibrary.authorizationStatus() == .notDetermined
+      && ShareClipListState.canUnresolvedHighFrameRateClipExceedTrimInterval(
+        clips[0],
+        configuration: configuration
+      )
+    guard
+      configuration.canProcess(clipDurations: clips.map(\.duration))
+        || allowsPendingSingleClipSloMoTrim
+    else {
+      throw VideoMergeError.insufficientClips
+    }
+
+    onPhaseChange?(.preparing)
+
+    let resolvedClips = try await prepareClipsForMerge(clips: clips)
+    guard configuration.canProcess(clipDurations: resolvedClips.map(\.duration)) else {
+      throw VideoMergeError.insufficientClips
+    }
 
     // 1. Prepare temporary export destination inside the shared App Group container.
     let exportDir = Self.exportStagingRootURL
@@ -2582,14 +2606,18 @@ public actor VideoMergeEngine {
     enriched.reserveCapacity(clips.count)
 
     for clip in clips {
-      guard clip.scaledSegments == nil, let localID = clip.assetLocalIdentifier else {
+      guard
+        clip.scaledSegments == nil,
+        !clip.hasAttemptedSloMoEnrichment,
+        let localID = clip.assetLocalIdentifier
+      else {
         enriched.append(clip)
         continue
       }
 
       guard let segments = await photoLibrary.loadSloMoSegments(forAssetLocalIdentifier: localID)
       else {
-        enriched.append(clip)
+        enriched.append(clip.markingSloMoEnrichmentAttempted())
         continue
       }
 
@@ -2597,7 +2625,7 @@ public actor VideoMergeEngine {
       if abs(clip.duration - totalSourceSeconds) <= 0.4 {
         enriched.append(clip.updatingScaledSegments(segments))
       } else {
-        enriched.append(clip)
+        enriched.append(clip.markingSloMoEnrichmentAttempted())
       }
     }
 
@@ -3577,7 +3605,7 @@ public actor VideoMergeEngine {
 }
 
 extension PHAuthorizationStatus {
-  fileprivate nonisolated var allowsPhotoAccess: Bool {
+  nonisolated var allowsPhotoAccess: Bool {
     return self == .authorized || self == .limited
   }
 }
