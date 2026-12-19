@@ -4420,6 +4420,118 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     #expect(abs(mixedDuration - 1.5) < 0.2)
     #expect(FileManager.default.fileExists(atPath: mixedHDRSDRURL.path) == true)
 
+    // 2b. Auto-Trim scoping: when Auto-Trim 100%-excludes a trailing 60fps HDR HLG clip after an
+    // SDR 30fps clip, both preview and merged export must stay SDR at 30fps; when Auto-Trim
+    // partially includes the trailing 60fps HDR HLG clip, HDR HLG and 60fps must be preserved.
+    let sdr30LongURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "autotrim_sdr30_5p2s.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 5.2,
+      fps: 30,
+      color: .blue,
+      includeAudio: true,
+      isHDRHLG: false
+    )
+    let sdr30ShortURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "autotrim_sdr30_4p0s.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 4.0,
+      fps: 30,
+      color: .blue,
+      includeAudio: true,
+      isHDRHLG: false
+    )
+    let hdr60TrailingURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "autotrim_hdr60_2p5s.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 2.5,
+      fps: 60,
+      color: .green,
+      includeAudio: true,
+      isHDRHLG: true
+    )
+
+    let sdr30LongClip = ClipItem(
+      fileURL: sdr30LongURL,
+      duration: 5.2,
+      naturalSize: CGSize(width: 160, height: 90),
+      nominalFrameRate: 30
+    )
+    let sdr30ShortClip = ClipItem(
+      fileURL: sdr30ShortURL,
+      duration: 4.0,
+      naturalSize: CGSize(width: 160, height: 90),
+      nominalFrameRate: 30
+    )
+    let hdr60TrailingClip = ClipItem(
+      fileURL: hdr60TrailingURL,
+      duration: 2.5,
+      naturalSize: CGSize(width: 160, height: 90),
+      nominalFrameRate: 60
+    )
+    let fiveSecAutoTrim = MergeConfiguration(
+      autoTrimEnabled: true,
+      autoTrimInterval: .fiveSeconds
+    )
+
+    // Case A: Trailing 60fps HDR HLG clip is 100% excluded (5.2s..<7.7s cut to 0.0s..<5.0s).
+    let excludedPreview = try await engine.makePreviewComposition(
+      clips: [sdr30LongClip, hdr60TrailingClip],
+      configuration: fiveSecAutoTrim
+    )
+    let excludedPreviewVC = try #require(excludedPreview.videoComposition)
+    #expect(excludedPreviewVC.frameDuration == CMTime(value: 1, timescale: 30))
+    #expect(excludedPreviewVC.colorPrimaries == nil)
+    #expect(excludedPreviewVC.colorTransferFunction == nil)
+    #expect(excludedPreviewVC.colorYCbCrMatrix == nil)
+
+    let excludedExportURL = dir.appendingPathComponent("autotrim_excluded_hdr60.mov")
+    let excludedExportDuration = try await engine.mergeToFile(
+      clips: [sdr30LongClip, hdr60TrailingClip],
+      configuration: fiveSecAutoTrim,
+      outputURL: excludedExportURL
+    )
+    #expect(abs(excludedExportDuration - 5.0) < 0.15)
+    let excludedExportAsset = AVURLAsset(url: excludedExportURL)
+    let excludedExportTrack = try #require(
+      try await excludedExportAsset.loadTracks(withMediaType: .video).first
+    )
+    let excludedExportFormats = try await excludedExportTrack.load(.formatDescriptions)
+    let excludedExportFPS = try await excludedExportTrack.load(.nominalFrameRate)
+    #expect(VideoColorProfile.detect(from: excludedExportFormats).isHDR == false)
+    #expect(abs(Double(excludedExportFPS) - 30.0) < 2.5)
+
+    // Case B: Trailing 60fps HDR HLG clip is partially included (4.0s + 1.0s kept in 0.0s..<5.0s).
+    let partialPreview = try await engine.makePreviewComposition(
+      clips: [sdr30ShortClip, hdr60TrailingClip],
+      configuration: fiveSecAutoTrim
+    )
+    let partialPreviewVC = try #require(partialPreview.videoComposition)
+    #expect(partialPreviewVC.frameDuration == CMTime(value: 1, timescale: 60))
+    #expect(partialPreviewVC.colorPrimaries == AVVideoColorPrimaries_ITU_R_2020)
+    #expect(partialPreviewVC.colorTransferFunction == AVVideoTransferFunction_ITU_R_2100_HLG)
+    #expect(partialPreviewVC.colorYCbCrMatrix == AVVideoYCbCrMatrix_ITU_R_2020)
+
+    let partialExportURL = dir.appendingPathComponent("autotrim_partial_hdr60.mov")
+    let partialExportDuration = try await engine.mergeToFile(
+      clips: [sdr30ShortClip, hdr60TrailingClip],
+      configuration: fiveSecAutoTrim,
+      outputURL: partialExportURL
+    )
+    #expect(abs(partialExportDuration - 5.0) < 0.15)
+    let partialExportAsset = AVURLAsset(url: partialExportURL)
+    let partialExportTrack = try #require(
+      try await partialExportAsset.loadTracks(withMediaType: .video).first
+    )
+    let partialExportFormats = try await partialExportTrack.load(.formatDescriptions)
+    let partialExportFPS = try await partialExportTrack.load(.nominalFrameRate)
+    #expect(VideoColorProfile.detect(from: partialExportFormats) == .hdrHLG)
+    #expect(VideoColorProfile.detect(from: partialExportFormats).isHDR == true)
+    #expect(abs(Double(partialExportFPS) - 60.0) < 5.0)
+
     // 3. Save-time PhotoKit resolution for a single unbaked HFR clip while .notDetermined
     // re-validates Auto-Trim eligibility after Slo-Mo enrichment (rejecting exact interval
     // multiples and trimming stretched clips that exceed the interval).

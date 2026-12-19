@@ -64,8 +64,9 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
 
 - Reads `preferredTransform`, `naturalSize`, and format descriptions per `AVAsset`; locks
   `renderSize` to Clip 1's oriented dimensions, aspect-fits later clips without crop/rotation,
-  scales frame rate up to `60` fps for HFR sources, and anchors `AVVideoComposition` instructions to
-  inserted track ends (extending the final instruction through `composition.duration`).
+  scales frame rate up to `60` fps across clips included in the active Auto-Trim window (`§6`), and
+  anchors `AVVideoComposition` instructions to inserted track ends (extending the final instruction
+  through `composition.duration`).
 - **Slo-Mo speed ramps:** Resolves unbaked PhotoKit `.videoHighFrameRate` `AVComposition` segments
   (`TimeScaledSegment`)—including shared HFR files without a `PHPicker` ID whose raw capture is
   shorter than slowed `PHAsset.duration`—clamps segment ranges and target durations to the active
@@ -75,10 +76,11 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   into `ShareClipListState` before export so newly triggered `§6` Auto-Trim warnings or single-clip
   boundary notices surface instead of exporting unpreviewed cuts.
 - **HDR/SDR color:** `VideoColorProfile` classifies `HLG` / `PQ` HDR vs. `SDR` via
-  `CMFormatDescription` transfer extensions, blocking mixed HDR+SDR passthrough; re-encodes with HDR
-  export Rec. 2020 HLG via `AVAssetExportPresetHEVCHighestQuality`
-  (`perFrameHDRDisplayMetadataPolicy = .propagate`, iOS 17+) and tone-map to Rec. 709 (`.sdrBT709`)
-  on 8-bit H.264 fallbacks (`AGENTS.md §3`).
+  `CMFormatDescription` transfer extensions across clips included in the active Auto-Trim window
+  (`§6`, so 100%-excluded trailing HDR/HFR clips never force HDR or 60fps onto SDR/30fps montages),
+  blocking mixed HDR+SDR passthrough; re-encodes with HDR export Rec. 2020 HLG via
+  `AVAssetExportPresetHEVCHighestQuality` (`perFrameHDRDisplayMetadataPolicy = .propagate`, iOS 17+)
+  and tone-map to Rec. 709 (`.sdrBT709`) on 8-bit H.264 fallbacks (`AGENTS.md §3`).
 - **Loud-outlier audio leveling (always on):** Streams mono 16 kHz Float32 PCM (16 KB chunks) to
   measure gated 400 ms RMS loudness across kept Auto-Trim ranges of unmuted clips. Batches within
   `<= 6.0` dB stay at `1.0` unity gain (preserving passthrough); spreads `> 6.0` dB attenuate clips
