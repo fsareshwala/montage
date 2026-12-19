@@ -14,7 +14,6 @@ final class MontagePreviewViewModel: ObservableObject {
   @Published private(set) var errorMessage: String?
 
   private let itemBuilder: () async throws -> AVPlayerItem
-  private var loadTask: Task<Void, Never>?
   private nonisolated let playerBox = LockedValue<AVPlayer?>(nil)
   private nonisolated let endObserverBox = LockedValue<(any NSObjectProtocol)?>(nil)
 
@@ -23,7 +22,6 @@ final class MontagePreviewViewModel: ObservableObject {
   }
 
   deinit {
-    loadTask?.cancel()
     if let observer = endObserverBox.value {
       NotificationCenter.default.removeObserver(observer)
     }
@@ -75,9 +73,6 @@ final class MontagePreviewViewModel: ObservableObject {
   }
 
   func stopAndReleasePlayer() {
-    loadTask?.cancel()
-    loadTask = nil
-
     if let observer = endObserverBox.value {
       NotificationCenter.default.removeObserver(observer)
       endObserverBox.value = nil
@@ -104,7 +99,19 @@ struct MontagePreviewView: View {
     itemBuilder: @escaping () async throws -> AVPlayerItem,
     onDismiss: @escaping () -> Void
   ) {
-    _previewModel = StateObject(wrappedValue: MontagePreviewViewModel(itemBuilder: itemBuilder))
+    self.init(
+      previewModel: MontagePreviewViewModel(itemBuilder: itemBuilder),
+      durationLabel: durationLabel,
+      onDismiss: onDismiss
+    )
+  }
+
+  init(
+    previewModel: MontagePreviewViewModel,
+    durationLabel: String,
+    onDismiss: @escaping () -> Void
+  ) {
+    _previewModel = StateObject(wrappedValue: previewModel)
     self.durationLabel = durationLabel
     self.onDismiss = onDismiss
   }
@@ -124,9 +131,14 @@ struct MontagePreviewView: View {
           .frame(maxWidth: .infinity, maxHeight: .infinity)
           .background(Color.black)
         } else if let player = previewModel.player {
-          MontagePlayerViewControllerRepresentable(player: player)
-            .ignoresSafeArea(edges: [.bottom, .horizontal])
-            .background(Color.black)
+          MontagePlayerViewControllerRepresentable(
+            player: player,
+            onContainerDismiss: {
+              previewModel.stopAndReleasePlayer()
+            }
+          )
+          .ignoresSafeArea(edges: [.bottom, .horizontal])
+          .background(Color.black)
         } else {
           CompatibleContentUnavailableView(
             title: "Preview Unavailable",
@@ -150,9 +162,6 @@ struct MontagePreviewView: View {
     .task {
       await previewModel.loadPreviewIfNeeded()
     }
-    .onDisappear {
-      previewModel.stopAndReleasePlayer()
-    }
   }
 
   private func dismissPreview() {
@@ -163,10 +172,18 @@ struct MontagePreviewView: View {
 
 private struct MontagePlayerViewControllerRepresentable: UIViewControllerRepresentable {
   let player: AVPlayer
+  let onContainerDismiss: () -> Void
 
-  func makeUIViewController(context: Context) -> AVPlayerViewController {
-    let controller = AVPlayerViewController()
+  func makeCoordinator() -> Coordinator {
+    Coordinator()
+  }
+
+  func makeUIViewController(context: Context) -> PreviewPlayerViewController {
+    let controller = PreviewPlayerViewController()
     controller.player = player
+    controller.delegate = context.coordinator
+    controller.coordinator = context.coordinator
+    controller.onContainerDismiss = onContainerDismiss
     controller.allowsPictureInPicturePlayback = false
     controller.entersFullScreenWhenPlaybackBegins = false
     controller.exitsFullScreenWhenPlaybackEnds = false
@@ -174,9 +191,81 @@ private struct MontagePlayerViewControllerRepresentable: UIViewControllerReprese
     return controller
   }
 
-  func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {
+  func updateUIViewController(_ uiViewController: PreviewPlayerViewController, context: Context) {
+    uiViewController.onContainerDismiss = onContainerDismiss
     if uiViewController.player !== player {
       uiViewController.player = player
     }
+  }
+
+  final class Coordinator: NSObject, AVPlayerViewControllerDelegate {
+    private(set) var isFullScreenPresentationActive = false
+
+    func playerViewController(
+      _ playerViewController: AVPlayerViewController,
+      willBeginFullScreenPresentationWithAnimationCoordinator coordinator:
+        any UIViewControllerTransitionCoordinator
+    ) {
+      isFullScreenPresentationActive = true
+      coordinator.animate(alongsideTransition: nil) { [weak self] context in
+        if context.isCancelled {
+          self?.isFullScreenPresentationActive = false
+        }
+      }
+    }
+
+    func playerViewController(
+      _ playerViewController: AVPlayerViewController,
+      willEndFullScreenPresentationWithAnimationCoordinator coordinator:
+        any UIViewControllerTransitionCoordinator
+    ) {
+      coordinator.animate(alongsideTransition: nil) { [weak self] context in
+        if !context.isCancelled {
+          self?.isFullScreenPresentationActive = false
+        }
+      }
+    }
+  }
+}
+
+private final class PreviewPlayerViewController: AVPlayerViewController {
+  weak var coordinator: MontagePlayerViewControllerRepresentable.Coordinator?
+  var onContainerDismiss: (() -> Void)?
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+
+    let isFullScreenActive = coordinator?.isFullScreenPresentationActive ?? false
+    if !isFullScreenActive, isContainerBeingDismissedOrRemoved {
+      onContainerDismiss?()
+    }
+  }
+
+  private var isContainerBeingDismissedOrRemoved: Bool {
+    if isBeingDismissed || isMovingFromParent {
+      return true
+    }
+
+    var topContainer: UIViewController = self
+    var ancestor = parent
+    while let current = ancestor {
+      if current.isBeingDismissed || current.isMovingFromParent {
+        return true
+      }
+
+      topContainer = current
+      ancestor = current.parent
+    }
+
+    var presenting = topContainer.presentingViewController
+    while let current = presenting {
+      if current.isBeingDismissed {
+        return true
+      }
+
+      presenting = current.presentingViewController
+    }
+
+    return false
   }
 }
