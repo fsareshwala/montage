@@ -491,8 +491,8 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     )
 
     let generator = AVAssetImageGenerator(asset: AVURLAsset(url: outputURL))
-    generator.requestedTimeToleranceBefore = .zero
-    generator.requestedTimeToleranceAfter = .zero
+    generator.requestedTimeToleranceBefore = CMTime.zero
+    generator.requestedTimeToleranceAfter = CMTime.zero
 
     let steadyFrame = try await generator.image(
       at: CMTime(seconds: 0.5, preferredTimescale: 600)
@@ -508,6 +508,14 @@ extension MediaPipelineTests.VideoMergeEngineTests {
   }
 
   private static func centerGreenChannel(of image: CGImage) -> UInt8? {
+    guard let rgb = centerRGB(of: image) else {
+      return nil
+    }
+
+    return rgb.g
+  }
+
+  private static func centerRGB(of image: CGImage) -> (r: UInt8, g: UInt8, b: UInt8)? {
     var pixel = [UInt8](repeating: 0, count: 4)
     let colorSpace = CGColorSpaceCreateDeviceRGB()
     guard
@@ -533,7 +541,7 @@ extension MediaPipelineTests.VideoMergeEngineTests {
         height: CGFloat(image.height)
       )
     )
-    return pixel[1]
+    return (pixel[0], pixel[1], pixel[2])
   }
 
   @Test("Three-clip merge with cross dissolve handles alternating A/B lanes accurately")
@@ -3424,6 +3432,7 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     ]
     let boundarySloMoClip = makeClipItem(from: delayedAudioHighFPSURL, duration: 2.0)
       .updatingScaledSegments(boundarySloMoSegments)
+    #expect(abs(boundarySloMoClip.duration - 5.001) < 0.02)
 
     let boundaryPreviewSpec = try await engine.makePreviewComposition(
       clips: [boundarySloMoClip],
@@ -3629,6 +3638,206 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     )
     #expect(abs(trimmedSloMoResult.outputDuration - 5.0) < 0.05)
     #expect(abs(trimmedSloMoResult.trimmedDuration - 2.0) < 0.05)
+  }
+
+  @Test("Overshooting Slo-Mo segments clamp uniformly across transitions and single-clip Auto-Trim gating without black frame dropouts or untrimmed exports")
+  func overshootingSloMoSegmentsClampAcrossTransitionsAndSingleClipAutoTrim() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    // (a) Transition over an overshooting 2.0s HFR Slo-Mo clip whose raw segments run to 2.4s
+    // (unclamped target = 5.4s, clamped target = 5.0s): outgoing track must cover the entire
+    // 4.5s..<5.0s Cross Dissolve window with active red frames blended over incoming blue frames.
+    let redSloMoURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "overshoot_red_120fps.mov",
+      size: CGSize(width: 320, height: 240),
+      duration: 2.0,
+      fps: 120,
+      color: .red,
+      includeAudio: false
+    )
+    let blueCompanionURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "companion_blue_30fps.mov",
+      size: CGSize(width: 320, height: 240),
+      duration: 2.0,
+      fps: 30,
+      color: .blue,
+      includeAudio: false
+    )
+
+    let overshootingTransitionSegments = [
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: .zero,
+          duration: CMTime(seconds: 0.5, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 0.5, preferredTimescale: 600)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(seconds: 0.5, preferredTimescale: 600),
+          duration: CMTime(seconds: 1.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 4.0, preferredTimescale: 600)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(seconds: 1.5, preferredTimescale: 600),
+          duration: CMTime(seconds: 0.9, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 0.9, preferredTimescale: 600)
+      ),
+    ]
+
+    let clampedRedClip = makeClipItem(
+      from: redSloMoURL,
+      duration: 2.0,
+      size: CGSize(width: 320, height: 240)
+    ).updatingScaledSegments(overshootingTransitionSegments)
+    #expect(abs(clampedRedClip.duration - 5.0) < 0.02)
+
+    // Also pass an explicitly unclamped ClipItem (sourceVideoTimeRange: .invalid) to verify
+    // VideoMergeEngine.loadTrackInfos clamps segments against the track's active videoTimeRange.
+    let unclampedRedClip = ClipItem(
+      fileURL: redSloMoURL,
+      duration: 5.4,
+      sourceVideoTimeRange: .invalid,
+      naturalSize: CGSize(width: 320, height: 240),
+      nominalFrameRate: 120,
+      scaledSegments: overshootingTransitionSegments
+    )
+    let blueClip = makeClipItem(
+      from: blueCompanionURL,
+      duration: 2.0,
+      size: CGSize(width: 320, height: 240)
+    )
+
+    let engine = VideoMergeEngine()
+    let dissolveConfig = MergeConfiguration(transitionStyle: .crossDissolve)
+    let transitionSpec = try await engine.makePreviewComposition(
+      clips: [unclampedRedClip, blueClip],
+      configuration: dissolveConfig
+    )
+    #expect(abs(transitionSpec.outputDuration - 6.5) < 0.03)
+
+    let videoTracks = try await transitionSpec.composition.loadTracks(withMediaType: .video)
+    #expect(videoTracks.count == 2)
+    let outgoingRange = try await videoTracks[0].load(.timeRange)
+    #expect(abs(outgoingRange.end.seconds - 5.0) < 0.03)
+
+    // Decode a frame late in the Cross Dissolve window (4.80s): both red outgoing and blue
+    // incoming layers must contribute non-black pixels rather than snapping to black early.
+    let generator = AVAssetImageGenerator(asset: transitionSpec.composition)
+    generator.videoComposition = transitionSpec.videoComposition
+    generator.requestedTimeToleranceBefore = CMTime.zero
+    generator.requestedTimeToleranceAfter = CMTime.zero
+    let midTransitionFrame = try await generator.image(
+      at: CMTime(seconds: 4.80, preferredTimescale: 600)
+    ).image
+    let centerPixel = try #require(Self.centerRGB(of: midTransitionFrame))
+    #expect(centerPixel.r > 25)
+    #expect(centerPixel.b > 80)
+
+    // (b) Single-clip Auto-Trim gating: a 1.95s HFR video whose overshooting segments sum to
+    // 5.15s unclamped (> 5.0s interval) but clamp to 4.95s (< 5.0s interval) must disable single-
+    // clip Trim and Save and refuse untrimmed single-clip export.
+    let shortSloMoURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "overshoot_short_195_120fps.mov",
+      size: CGSize(width: 320, height: 240),
+      duration: 1.95,
+      fps: 120,
+      color: .green,
+      includeAudio: false
+    )
+    let overshootingBoundarySegments = [
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: .zero,
+          duration: CMTime(seconds: 0.5, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 0.5, preferredTimescale: 600)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(seconds: 0.5, preferredTimescale: 600),
+          duration: CMTime(seconds: 1.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 4.0, preferredTimescale: 600)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(seconds: 1.5, preferredTimescale: 600),
+          duration: CMTime(seconds: 0.65, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 0.65, preferredTimescale: 600)
+      ),
+    ]
+    let fiveSecondTrimConfig = MergeConfiguration(
+      autoTrimEnabled: true,
+      autoTrimInterval: .fiveSeconds
+    )
+
+    let resolvedShortClip = makeClipItem(
+      from: shortSloMoURL,
+      duration: 1.95,
+      size: CGSize(width: 320, height: 240)
+    ).updatingScaledSegments(overshootingBoundarySegments)
+    #expect(abs(resolvedShortClip.duration - 4.95) < 0.02)
+
+    let singleClipState = ShareClipListState(clips: [resolvedShortClip])
+    #expect(singleClipState.canSave(with: fiveSecondTrimConfig) == false)
+
+    let rawShortHFRClip = ClipItem(
+      fileURL: shortSloMoURL,
+      duration: 1.95,
+      naturalSize: CGSize(width: 320, height: 240),
+      nominalFrameRate: 120
+    )
+    let overshootPhotoLib = MockPhotoLibraryController(
+      initialStatus: .notDetermined,
+      promptResult: .authorized,
+      resolver: { clips in
+        clips.map {
+          $0.updatingPhotoAsset(localIdentifier: "HFR-OVERSHOOT-495", creationDate: nil, location: nil)
+        }
+      },
+      sloMoSegmentsByIdentifier: [
+        "HFR-OVERSHOOT-495": overshootingBoundarySegments,
+      ]
+    )
+    let guardedEngine = VideoMergeEngine(
+      assetExporter: MockVideoAssetExporter(results: [.success]),
+      photoLibrary: overshootPhotoLib
+    )
+    await #expect(throws: VideoMergeError.self) {
+      try await guardedEngine.mergeAndSave(
+        clips: [rawShortHFRClip],
+        configuration: fiveSecondTrimConfig
+      )
+    }
+
+    // Even if a caller forces an unclamped ClipItem duration past the pre-check, exportMergedClips
+    // rejects any single-clip export whose actual clamped composition is not trimmed.
+    let forcedUnclampedShortClip = ClipItem(
+      fileURL: shortSloMoURL,
+      hasResolvedPhotoAsset: true,
+      duration: 5.15,
+      sourceVideoTimeRange: .invalid,
+      naturalSize: CGSize(width: 320, height: 240),
+      nominalFrameRate: 120,
+      scaledSegments: overshootingBoundarySegments
+    )
+    await #expect(throws: VideoMergeError.self) {
+      try await guardedEngine.mergeAndSave(
+        clips: [forcedUnclampedShortClip],
+        configuration: fiveSecondTrimConfig
+      )
+    }
   }
 }
 

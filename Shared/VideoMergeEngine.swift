@@ -698,6 +698,9 @@ public actor VideoMergeEngine {
     onPhaseChange: (@Sendable (MergePhase) -> Void)? = nil
   ) async throws -> ExportSummary {
     let prepared = try await buildComposition(clips: clips, configuration: configuration)
+    if clips.count == 1, prepared.exportTimeRange == nil {
+      throw VideoMergeError.insufficientClips
+    }
 
     try Task.checkCancellation()
 
@@ -835,11 +838,7 @@ public actor VideoMergeEngine {
 
     var duration: CMTime {
       if hasTimeScaling, let scaledSegments {
-        var total = CMTime.zero
-        for segment in scaledSegments {
-          total = CMTimeAdd(total, segment.targetDuration)
-        }
-
+        let total = TimeScaledSegment.totalTargetDuration(of: scaledSegments)
         if total.isValid, total.isNumeric, CMTimeCompare(total, .zero) > 0 {
           return total
         }
@@ -1191,13 +1190,32 @@ public actor VideoMergeEngine {
         throw VideoMergeError.unreadableVideo
       }
 
+      let clampedScaledSegments: [TimeScaledSegment]?
+      if let rawSegments = clip.scaledSegments {
+        let clamped = TimeScaledSegment.clampedSegments(
+          rawSegments,
+          to: videoTimeRange,
+          timescale: Self.compositionTimescale
+        )
+        let hasScaledSegment = clamped.contains { segment in
+          return segment.isTimeScaled
+        }
+        if hasScaledSegment {
+          clampedScaledSegments = clamped
+        } else {
+          clampedScaledSegments = nil
+        }
+      } else {
+        clampedScaledSegments = nil
+      }
+
       trackInfos.append(
         LoadedTrackInfo(
           asset: asset,
           videoTrack: videoTrack,
           audioTrack: effectiveAudioTrack,
           videoTimeRange: videoTimeRange,
-          scaledSegments: clip.scaledSegments,
+          scaledSegments: clampedScaledSegments,
           naturalSize: naturalSize,
           preferredTransform: preferredTransform,
           nominalFrameRate: frameRate,
@@ -1421,30 +1439,6 @@ public actor VideoMergeEngine {
 
       var effectiveSource = segment.sourceRange
       var effectiveTargetDuration = segment.targetDuration
-
-      if info.videoTimeRange.isValid, info.videoTimeRange.duration.isNumeric {
-        let clamped = CMTimeRangeGetIntersection(
-          segment.sourceRange,
-          otherRange: info.videoTimeRange
-        )
-        guard
-          clamped.isValid,
-          !clamped.isEmpty,
-          clamped.duration.isNumeric,
-          CMTimeCompare(clamped.duration, .zero) > 0
-        else {
-          continue
-        }
-
-        effectiveSource = clamped
-        if CMTimeCompare(clamped.duration, segment.sourceRange.duration) != 0 {
-          let ratio = clamped.duration.seconds / max(0.0001, segment.sourceRange.duration.seconds)
-          effectiveTargetDuration = CMTime(
-            seconds: max(0.001, segment.targetDuration.seconds * ratio),
-            preferredTimescale: Self.compositionTimescale
-          )
-        }
-      }
 
       if let currentRemaining = remainingTarget,
         CMTimeCompare(effectiveTargetDuration, currentRemaining) > 0
@@ -2623,8 +2617,15 @@ public actor VideoMergeEngine {
         continue
       }
 
+      let rawSourceSeconds: TimeInterval
+      if clip.sourceVideoTimeRange.isValid, clip.sourceVideoTimeRange.duration.isNumeric {
+        rawSourceSeconds = clip.sourceVideoTimeRange.duration.seconds
+      } else {
+        rawSourceSeconds = clip.duration
+      }
+
       let totalSourceSeconds = segments.reduce(0.0) { $0 + $1.sourceRange.duration.seconds }
-      if abs(clip.duration - totalSourceSeconds) <= 0.4 {
+      if abs(rawSourceSeconds - totalSourceSeconds) <= 0.4 {
         enriched.append(clip.updatingScaledSegments(segments))
       } else {
         enriched.append(clip.markingSloMoEnrichmentAttempted())
@@ -3205,6 +3206,7 @@ public actor VideoMergeEngine {
       assetLocalIdentifier: assetLocalIdentifier,
       duration: effectiveRange.duration.seconds,
       mediaDuration: effectiveRange.duration,
+      sourceVideoTimeRange: effectiveRange,
       thumbnail: thumbnail,
       naturalSize: naturalSize,
       preferredTransform: preferredTransform,
@@ -3468,7 +3470,7 @@ public actor VideoMergeEngine {
     return trackTimeRange
   }
 
-  private nonisolated static func effectiveVideoTimeRange(
+  nonisolated static func effectiveVideoTimeRange(
     trackTimeRange: CMTimeRange,
     segments: [AVAssetTrackSegment] = [],
     assetDuration: CMTime

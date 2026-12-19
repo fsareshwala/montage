@@ -751,6 +751,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
   public let hasResolvedPhotoAsset: Bool
   public let duration: TimeInterval
   public let mediaDuration: CMTime
+  public let sourceVideoTimeRange: CMTimeRange
   public let thumbnail: UIImage?
   public let naturalSize: CGSize
   public let preferredTransform: CGAffineTransform
@@ -769,6 +770,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     hasResolvedPhotoAsset: Bool = false,
     duration: TimeInterval,
     mediaDuration: CMTime? = nil,
+    sourceVideoTimeRange: CMTimeRange? = nil,
     thumbnail: UIImage? = nil,
     naturalSize: CGSize,
     preferredTransform: CGAffineTransform = .identity,
@@ -786,6 +788,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       hasResolvedPhotoAsset: hasResolvedPhotoAsset,
       duration: duration,
       mediaDuration: mediaDuration,
+      sourceVideoTimeRange: sourceVideoTimeRange,
       thumbnail: thumbnail,
       naturalSize: naturalSize,
       preferredTransform: preferredTransform,
@@ -806,6 +809,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     hasResolvedPhotoAsset: Bool = false,
     duration: TimeInterval,
     mediaDuration: CMTime? = nil,
+    sourceVideoTimeRange: CMTimeRange? = nil,
     thumbnail: UIImage? = nil,
     naturalSize: CGSize,
     preferredTransform: CGAffineTransform = .identity,
@@ -821,14 +825,58 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     self.fileURL = fileURL
     self.assetLocalIdentifier = assetLocalIdentifier
     self.hasResolvedPhotoAsset = hasResolvedPhotoAsset
-    self.duration = duration
+    let initialMediaDuration: CMTime
     if let mediaDuration, mediaDuration.isValid, mediaDuration.isNumeric {
-      self.mediaDuration = mediaDuration
+      initialMediaDuration = mediaDuration
     } else {
-      self.mediaDuration = CMTime(
+      initialMediaDuration = CMTime(
         seconds: max(0, duration),
         preferredTimescale: MergeConfiguration.compositionTimescale
       )
+    }
+
+    let resolvedSourceRange: CMTimeRange
+    if let sourceVideoTimeRange,
+      sourceVideoTimeRange.isValid,
+      sourceVideoTimeRange.duration.isNumeric,
+      CMTimeCompare(sourceVideoTimeRange.duration, .zero) > 0
+    {
+      resolvedSourceRange = sourceVideoTimeRange
+    } else if scaledSegments == nil, CMTimeCompare(initialMediaDuration, .zero) > 0 {
+      resolvedSourceRange = CMTimeRange(start: .zero, duration: initialMediaDuration)
+    } else {
+      resolvedSourceRange = .invalid
+    }
+
+    self.sourceVideoTimeRange = resolvedSourceRange
+
+    if let rawSegments = scaledSegments, resolvedSourceRange.isValid {
+      let clamped = TimeScaledSegment.clampedSegments(
+        rawSegments,
+        to: resolvedSourceRange,
+        timescale: MergeConfiguration.compositionTimescale
+      )
+      let hasScaledSegment = clamped.contains { segment in
+        return segment.isTimeScaled
+      }
+      let clampedTotal = TimeScaledSegment.totalTargetDuration(of: clamped)
+      if hasScaledSegment,
+        clampedTotal.isValid,
+        clampedTotal.isNumeric,
+        clampedTotal.seconds > 0
+      {
+        self.scaledSegments = clamped
+        self.mediaDuration = clampedTotal
+        self.duration = clampedTotal.seconds
+      } else {
+        self.scaledSegments = nil
+        self.mediaDuration = resolvedSourceRange.duration
+        self.duration = resolvedSourceRange.duration.seconds
+      }
+    } else {
+      self.scaledSegments = scaledSegments
+      self.mediaDuration = initialMediaDuration
+      self.duration = duration
     }
 
     self.thumbnail = thumbnail
@@ -839,7 +887,6 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     self.filename = filename
     self.nominalFrameRate = nominalFrameRate
     self.isMuted = isMuted
-    self.scaledSegments = scaledSegments
     self.hasAttemptedSloMoEnrichment = hasAttemptedSloMoEnrichment
   }
 
@@ -919,6 +966,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       hasResolvedPhotoAsset: true,
       duration: duration,
       mediaDuration: mediaDuration,
+      sourceVideoTimeRange: sourceVideoTimeRange,
       thumbnail: thumbnail,
       naturalSize: naturalSize,
       preferredTransform: preferredTransform,
@@ -941,6 +989,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       hasResolvedPhotoAsset: hasResolvedPhotoAsset,
       duration: duration,
       mediaDuration: mediaDuration,
+      sourceVideoTimeRange: sourceVideoTimeRange,
       thumbnail: thumbnail,
       naturalSize: naturalSize,
       preferredTransform: preferredTransform,
@@ -954,18 +1003,22 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     )
   }
 
-  /// Returns a copy of this clip configured with PhotoKit Slo-Mo time-scaled segments and updated
-  /// playback duration.
+  /// Returns a copy of this clip configured with PhotoKit Slo-Mo time-scaled segments clamped to
+  /// the clip's active `sourceVideoTimeRange` and updated playback duration.
   public func updatingScaledSegments(_ segments: [TimeScaledSegment]) -> ClipItem {
-    guard !segments.isEmpty else {
+    let clamped = TimeScaledSegment.clampedSegments(
+      segments,
+      to: sourceVideoTimeRange,
+      timescale: MergeConfiguration.compositionTimescale
+    )
+    let hasScaledSegment = clamped.contains { segment in
+      return segment.isTimeScaled
+    }
+    guard hasScaledSegment else {
       return markingSloMoEnrichmentAttempted()
     }
 
-    var totalTarget = CMTime.zero
-    for segment in segments {
-      totalTarget = CMTimeAdd(totalTarget, segment.targetDuration)
-    }
-
+    let totalTarget = TimeScaledSegment.totalTargetDuration(of: clamped)
     guard totalTarget.isValid, totalTarget.isNumeric, totalTarget.seconds > 0 else {
       return markingSloMoEnrichmentAttempted()
     }
@@ -977,6 +1030,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       hasResolvedPhotoAsset: hasResolvedPhotoAsset,
       duration: totalTarget.seconds,
       mediaDuration: totalTarget,
+      sourceVideoTimeRange: sourceVideoTimeRange,
       thumbnail: thumbnail,
       naturalSize: naturalSize,
       preferredTransform: preferredTransform,
@@ -985,7 +1039,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       filename: filename,
       nominalFrameRate: nominalFrameRate,
       isMuted: isMuted,
-      scaledSegments: segments,
+      scaledSegments: clamped,
       hasAttemptedSloMoEnrichment: true
     )
   }
@@ -1002,6 +1056,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       hasResolvedPhotoAsset: hasResolvedPhotoAsset,
       duration: duration,
       mediaDuration: mediaDuration,
+      sourceVideoTimeRange: sourceVideoTimeRange,
       thumbnail: thumbnail,
       naturalSize: naturalSize,
       preferredTransform: preferredTransform,

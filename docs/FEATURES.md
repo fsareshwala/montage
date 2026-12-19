@@ -63,11 +63,12 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   inserted track ends (extending the final instruction through `composition.duration`).
 - **Slo-Mo speed ramps:** Resolves unbaked PhotoKit `.videoHighFrameRate` `AVComposition` segments
   (`TimeScaledSegment`)—including shared HFR files without a `PHPicker` ID whose raw capture is
-  shorter than slowed `PHAsset.duration`—and applies per-segment `scaleTimeRange` to video and audio
-  to preserve 1x -> slow-mo -> 1x ramps in sync. First-time Save or mid-session Settings
-  photo-access grants reconcile unlocked Slo-Mo durations into `ShareClipListState` before export so
-  newly triggered `§6` Auto-Trim warnings or single-clip boundary notices surface instead of
-  exporting unpreviewed cuts.
+  shorter than slowed `PHAsset.duration`—clamps segment ranges and target durations to the active
+  video track range across `ClipItem`, previews, transitions, and Auto-Trim gating, and applies
+  per-segment `scaleTimeRange` to video and audio to preserve 1x -> slow-mo -> 1x ramps in sync.
+  First-time Save or mid-session Settings photo-access grants reconcile unlocked Slo-Mo durations
+  into `ShareClipListState` before export so newly triggered `§6` Auto-Trim warnings or single-clip
+  boundary notices surface instead of exporting unpreviewed cuts.
 - **HDR/SDR color:** `VideoColorProfile` classifies `HLG` / `PQ` HDR vs. `SDR` via
   `CMFormatDescription` transfer extensions, blocking mixed HDR+SDR passthrough; re-encodes with HDR
   export Rec. 2020 HLG via `AVAssetExportPresetHEVCHighestQuality`
@@ -94,7 +95,8 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   lossless, and anchors loudness to the lower median so a single quiet clip never muffles normal
   speech.
 - **Files:** `Shared/` (`VideoMergeEngine.swift`, `MediaCompatibility.swift`, `ClipItem.swift`,
-  `ClipListRowViews.swift`, `ShareExtensionView.swift`, `ClipListCollectionView.swift`),
+  `ClipPreviewViewController.swift`, `ClipListRowViews.swift`, `ShareExtensionView.swift`,
+  `ClipListCollectionView.swift`),
   `ios-shared` (`UICompatibility`), `MontageTests/` (`CompatibilityLayerTests.swift`,
   `MergeConfigurationAndClipTests.swift`, `VideoMergeEngineTests.swift`).
 
