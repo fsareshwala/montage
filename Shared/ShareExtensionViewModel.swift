@@ -339,6 +339,10 @@ final class ShareExtensionViewModel: ObservableObject {
     )
   }
 
+  var previewInputs: PreviewInputs {
+    PreviewInputs(clips: clipState.clips, configuration: configuration)
+  }
+
   var displayedErrorMessage: String? {
     errorMessage ?? clipState.noticeMessage(for: configuration)
   }

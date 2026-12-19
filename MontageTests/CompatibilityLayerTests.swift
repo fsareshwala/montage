@@ -1345,6 +1345,378 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     #expect(preBindCancelledIDs.value == [88])
     #expect(FileManager.default.fileExists(atPath: fallbackPartialURL.path) == false)
   }
+
+  @Test("MontagePreviewView preserves active player on unchanged foreground refresh, tears down before rebuilding on setting or Slo-Mo changes, and cancels superseded rapid builds")
+  @MainActor
+  func montagePreviewLiveRebuildOnForegroundInputChanges() async throws {
+    let dir = try TestVideoFixtureFactory.makeTempDirectory(
+      named: "MontagePreviewRebuildTests"
+    )
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let suiteName = "com.sareshwala.faraaz.montage.tests.preview.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    defaults.removePersistentDomain(forName: suiteName)
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let settings = AppSettings(defaults: defaults)
+    settings.transitionStyle = .none
+    settings.autoTrimEnabled = false
+    settings.autoTrimInterval = .fiveSeconds
+
+    let clip1URL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "preview_rebuild_1.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 3.0,
+      fps: 120,
+      color: .red,
+      includeAudio: true
+    )
+    let clip2URL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "preview_rebuild_2.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 3.0,
+      color: .blue,
+      includeAudio: true
+    )
+
+    let clip1 = ClipItem(
+      fileURL: clip1URL,
+      duration: 3.0,
+      naturalSize: CGSize(width: 160, height: 90),
+      nominalFrameRate: 120
+    )
+    let clip2 = ClipItem(
+      fileURL: clip2URL,
+      duration: 3.0,
+      naturalSize: CGSize(width: 160, height: 90)
+    )
+
+    let sloMoUnlocked = LockedValue(false)
+    let sloMoSegments = [
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: .zero,
+          duration: CMTime(seconds: 3.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 6.0, preferredTimescale: 600)
+      ),
+    ]
+
+    let realEngine = VideoMergeEngine()
+    let previewEngine = PreviewRebuildTestEngine(
+      initialClips: [clip1, clip2],
+      realEngine: realEngine,
+      prepareHandler: { clips in
+        return clips.map { clip in
+          let withMetadata = clip.updatingPhotoAsset(
+            localIdentifier: "ASSET-\(clip.id.uuidString)",
+            creationDate: Date(timeIntervalSince1970: 1_700_000_000),
+            location: nil
+          )
+          if sloMoUnlocked.value, clip.id == clip1.id {
+            return withMetadata.updatingScaledSegments(sloMoSegments)
+          } else {
+            return withMetadata
+          }
+        }
+      }
+    )
+
+    let viewModel = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: previewEngine,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+    await viewModel.loadSharedClips()
+    viewModel.presentMontagePreview()
+    #expect(viewModel.isShowingMontagePreview == true)
+
+    let buildCount = LockedValue(0)
+    let suspendNextBuild = LockedValue(false)
+    let (buildSuspendedStream, buildSuspendedContinuation) = AsyncStream<Void>.makeStream()
+    let (buildReleaseStream, buildReleaseContinuation) = AsyncStream<Void>.makeStream()
+
+    let previewModel = MontagePreviewViewModel(
+      initialInputs: viewModel.previewInputs
+    ) {
+      let currentBuild = buildCount.withLock { count -> Int in
+        count += 1
+        return count
+      }
+      if suspendNextBuild.value {
+        suspendNextBuild.value = false
+        buildSuspendedContinuation.yield()
+        var iterator = buildReleaseStream.makeAsyncIterator()
+        _ = await iterator.next()
+        try Task.checkCancellation()
+      }
+
+      _ = currentBuild
+      return try await viewModel.makePreviewPlayerItem()
+    }
+
+    let window: UIWindow
+    if let windowScene = UIApplication.shared.connectedScenes
+      .compactMap({ $0 as? UIWindowScene })
+      .first
+    {
+      window = UIWindow(windowScene: windowScene)
+    } else {
+      window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    }
+
+    let rootController = UIViewController()
+    window.rootViewController = rootController
+    window.makeKeyAndVisible()
+    rootController.loadViewIfNeeded()
+    defer {
+      window.isHidden = true
+      window.rootViewController = nil
+    }
+
+    let makeHostedView = { () -> MontagePreviewView in
+      return MontagePreviewView(
+        previewModel: previewModel,
+        inputs: viewModel.previewInputs,
+        durationLabel: DurationFormatter.format(viewModel.estimatedOutputDuration),
+        onDismiss: {
+          viewModel.dismissMontagePreview()
+        }
+      )
+    }
+
+    let previewHosting = UIHostingController(rootView: makeHostedView())
+    await withCheckedContinuation { continuation in
+      rootController.present(previewHosting, animated: false) {
+        continuation.resume()
+      }
+    }
+    previewHosting.view.layoutIfNeeded()
+
+    await previewModel.loadPreviewIfNeeded(for: viewModel.previewInputs)
+    let initialPlayer = try #require(previewModel.player)
+    let initialItem = try #require(initialPlayer.currentItem)
+    let initialAssetDuration = try await initialItem.asset.load(.duration)
+    #expect(abs(initialAssetDuration.seconds - 6.0) < 0.05)
+    #expect(buildCount.value == 1)
+
+    // 1. Returning to foreground with unchanged playback settings (and even changing non-preview
+    // preferences like `deleteSourceClipsAfterMerge` or `defaultClipOrder`) must NOT rebuild or
+    // interrupt the active AVPlayer.
+    settings.deleteSourceClipsAfterMerge = true
+    settings.defaultClipOrder = .chronological
+    viewModel.refreshSettingsFromForeground()
+    previewHosting.rootView = makeHostedView()
+    previewHosting.view.layoutIfNeeded()
+
+    #expect(previewModel.updateInputs(viewModel.previewInputs) == nil)
+    #expect(buildCount.value == 1)
+    #expect(previewModel.isLoading == false)
+    #expect(previewModel.player === initialPlayer)
+    #expect(initialPlayer.currentItem === initialItem)
+
+    // 2. Changing playback-affecting host settings (`TransitionStyle.crossDissolve` + `Auto-Trim`
+    // 5s) tears down and releases the stale player BEFORE building the replacement composition,
+    // even while a full-screen overlay is presented over the preview controller.
+    let fullScreenOverlay = UIViewController()
+    fullScreenOverlay.modalPresentationStyle = .fullScreen
+    await withCheckedContinuation { continuation in
+      previewHosting.present(fullScreenOverlay, animated: false) {
+        continuation.resume()
+      }
+    }
+
+    suspendNextBuild.value = true
+    settings.transitionStyle = .crossDissolve
+    settings.autoTrimEnabled = true
+    settings.autoTrimInterval = .fiveSeconds
+    viewModel.refreshSettingsFromForeground()
+    #expect(abs(viewModel.estimatedOutputDuration - 5.0) < 0.05)
+
+    previewHosting.rootView = makeHostedView()
+    previewHosting.view.layoutIfNeeded()
+    let settingsRebuildTask = previewModel.updateInputs(viewModel.previewInputs)
+
+    var suspendedIterator1 = buildSuspendedStream.makeAsyncIterator()
+    _ = await suspendedIterator1.next()
+
+    // While the replacement build is suspended, the old player is ALREADY paused, detached from
+    // its AVPlayerItem, and cleared from `previewModel.player` while `isLoading` is `true`.
+    #expect(previewModel.isLoading == true)
+    #expect(previewModel.player == nil)
+    #expect(initialPlayer.currentItem == nil)
+
+    buildReleaseContinuation.yield()
+    await settingsRebuildTask?.value
+    for _ in 0..<40 {
+      if !previewModel.isLoading {
+        break
+      }
+
+      await Task.yield()
+    }
+
+    let trimmedPlayer = try #require(previewModel.player)
+    #expect(trimmedPlayer !== initialPlayer)
+    #expect(previewModel.isLoading == false)
+    let trimmedItem = try #require(trimmedPlayer.currentItem)
+    #expect(abs(trimmedItem.forwardPlaybackEndTime.seconds - 5.0) < 0.05)
+
+    await withCheckedContinuation { continuation in
+      fullScreenOverlay.dismiss(animated: false) {
+        continuation.resume()
+      }
+    }
+
+    // 3. Rapid back-to-back updates (e.g. turning off Auto-Trim on foreground return followed
+    // moments later by PhotoKit resolving Clip 1's 6s Slo-Mo segments and muting Clip 2) cancel
+    // the intermediate build and install only the final 8.5s (6s + 3s - 0.5s cross-dissolve) item.
+    suspendNextBuild.value = true
+    settings.autoTrimEnabled = false
+    sloMoUnlocked.value = true
+    previewEngine.setPhotoAuthorizationStatus(.limited)
+    let fgResolutionTask = viewModel.refreshSettingsFromForeground()
+    previewHosting.rootView = makeHostedView()
+    let intermediateBuildTask = previewModel.updateInputs(viewModel.previewInputs)
+
+    var suspendedIterator2 = buildSuspendedStream.makeAsyncIterator()
+    _ = await suspendedIterator2.next()
+    #expect(trimmedPlayer.currentItem == nil)
+    #expect(previewModel.player == nil)
+    #expect(previewModel.isLoading == true)
+
+    // Before the intermediate 5.5s build is released, foreground Slo-Mo resolution completes (and
+    // Clip 2 mute state updates), superseding the intermediate build revision.
+    await fgResolutionTask?.value
+    #expect(abs(viewModel.clipState.clips[0].duration - 6.0) < 0.05)
+    #expect(abs(viewModel.estimatedOutputDuration - 8.5) < 0.05)
+
+    previewHosting.rootView = makeHostedView()
+    let finalBuildTask = previewModel.updateInputs(viewModel.previewInputs)
+
+    // Unblock the cancelled intermediate build closure; it must NOT overwrite the final build.
+    buildReleaseContinuation.yield()
+    await intermediateBuildTask?.value
+    await finalBuildTask?.value
+    for _ in 0..<40 {
+      if !previewModel.isLoading {
+        break
+      }
+
+      await Task.yield()
+    }
+
+    let finalPlayer = try #require(previewModel.player)
+    #expect(previewModel.isLoading == false)
+    #expect(previewModel.errorMessage == nil)
+    let finalItem = try #require(finalPlayer.currentItem)
+    let finalDuration = try await finalItem.asset.load(.duration)
+    #expect(abs(finalDuration.seconds - 8.5) < 0.08)
+
+    // Muting a clip also updates `PreviewInputs` and rebuilds omitting that clip's audio.
+    let mutedInputs = PreviewInputs(
+      clips: [viewModel.clipState.clips[0].withMuted(true), viewModel.clipState.clips[1]],
+      configuration: viewModel.configuration
+    )
+    #expect(mutedInputs != viewModel.previewInputs)
+
+    await withCheckedContinuation { continuation in
+      previewHosting.dismiss(animated: false) {
+        continuation.resume()
+      }
+    }
+    #expect(previewModel.player == nil)
+  }
+}
+
+private actor PreviewRebuildTestEngine: VideoMerging {
+  private let initialClips: [ClipItem]
+  private let realEngine: VideoMergeEngine
+  private let prepareHandler: @Sendable ([ClipItem]) async throws -> [ClipItem]
+  private let authStatusBox = LockedValue<PHAuthorizationStatus>(.denied)
+
+  init(
+    initialClips: [ClipItem],
+    realEngine: VideoMergeEngine,
+    prepareHandler: @escaping @Sendable ([ClipItem]) async throws -> [ClipItem]
+  ) {
+    self.initialClips = initialClips
+    self.realEngine = realEngine
+    self.prepareHandler = prepareHandler
+  }
+
+  nonisolated func setPhotoAuthorizationStatus(_ status: PHAuthorizationStatus) {
+    authStatusBox.value = status
+  }
+
+  nonisolated func photoLibraryAuthorizationStatus() -> PHAuthorizationStatus {
+    return authStatusBox.value
+  }
+
+  func loadClips(
+    from extensionItems: [NSExtensionItem],
+    maxCount: Int?,
+    onProgress: (@Sendable (Int, Int) -> Void)?
+  ) async throws -> [ClipItem] {
+    return initialClips
+  }
+
+  func loadClips(
+    from providers: [NSItemProvider],
+    assetIdentifiers: [String?],
+    maxCount: Int?,
+    onProgress: (@Sendable (Int, Int) -> Void)?
+  ) async throws -> [ClipItem] {
+    return []
+  }
+
+  func prepareClipsForMerge(clips: [ClipItem]) async throws -> [ClipItem] {
+    return try await prepareHandler(clips)
+  }
+
+  func makePreviewComposition(
+    clips: [ClipItem],
+    configuration: MergeConfiguration
+  ) async throws -> PreviewCompositionSpec {
+    return try await realEngine.makePreviewComposition(
+      clips: clips,
+      configuration: configuration
+    )
+  }
+
+  func mergeAndSave(
+    clips: [ClipItem],
+    configuration: MergeConfiguration,
+    onPhaseChange: (@Sendable (MergePhase) -> Void)?
+  ) async throws -> MergeResult {
+    throw VideoMergeError.cancelled
+  }
+
+  func deleteSourceAssets(localIdentifiers: [String]) async throws -> Bool {
+    return false
+  }
+
+  func performSourceAssetCleanup(
+    localIdentifiers: [String]
+  ) async throws -> SourceCleanupExecutionResult {
+    return .skippedNoDeletableAssets
+  }
+
+  nonisolated func refreshTemporaryFilesHeartbeat(for clips: [ClipItem]) {}
+
+  nonisolated func cleanupTemporaryFile(for clip: ClipItem) {}
+
+  nonisolated func cleanupTemporaryFiles(for clips: [ClipItem]) {}
 }
 
 @MainActor
