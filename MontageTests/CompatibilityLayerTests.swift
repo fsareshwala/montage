@@ -916,4 +916,189 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     }
     #expect(previewModel.player == nil)
   }
+
+  @Test("Overlapped press-and-hold context-menu dismissal completion keeps the newly presented ClipPreviewViewController player alive")
+  @MainActor
+  func overlappedContextMenuPreviewDismissalKeepsNewPreviewAlive() async throws {
+    let dir = try TestVideoFixtureFactory.makeTempDirectory(
+      named: "OverlappedContextMenuPreviewTests"
+    )
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let firstURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "preview_one.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 1.0,
+      color: .red
+    )
+    let secondURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "preview_two.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 1.0,
+      color: .blue
+    )
+
+    let firstClip = ClipItem(
+      fileURL: firstURL,
+      duration: 1.0,
+      naturalSize: CGSize(width: 160, height: 90)
+    )
+    let secondClip = ClipItem(
+      fileURL: secondURL,
+      duration: 1.0,
+      naturalSize: CGSize(width: 160, height: 90)
+    )
+
+    let controller = ClipListCollectionViewController()
+    controller.loadViewIfNeeded()
+    controller.view.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
+    let representable = ClipListCollectionView(
+      clipState: ShareClipListState(clips: [firstClip, secondClip]),
+      configuration: MergeConfiguration(),
+      errorMessage: nil,
+      isInteractionDisabled: false,
+      isAddingClips: false,
+      isScrollDisabled: false,
+      canAddMoreClips: true,
+      onReorder: { _ in },
+      onRemove: { _ in },
+      onToggleMute: { _ in },
+      onAddClips: {}
+    )
+    controller.apply(representable)
+    controller.view.layoutIfNeeded()
+
+    let collectionView = try #require(
+      controller.view.subviews.compactMap { $0 as? UICollectionView }.first
+    )
+    collectionView.layoutIfNeeded()
+
+    let firstCell = try #require(
+      collectionView.cellForItem(at: IndexPath(item: 0, section: 0))
+    )
+    let secondCell = try #require(
+      collectionView.cellForItem(at: IndexPath(item: 1, section: 0))
+    )
+    let firstPoint = collectionView.convert(
+      CGPoint(x: 24, y: firstCell.contentView.bounds.midY),
+      from: firstCell.contentView
+    )
+    let secondPoint = collectionView.convert(
+      CGPoint(x: 24, y: secondCell.contentView.bounds.midY),
+      from: secondCell.contentView
+    )
+
+    // 1. Present Clip 1's context-menu preview, begin dismissing it with an in-flight animator,
+    // then open Clip 2's preview BEFORE Clip 1's dismissal animator completes.
+    let firstConfig = try #require(
+      controller.collectionView(
+        collectionView,
+        contextMenuConfigurationForItemAt: IndexPath(item: 0, section: 0),
+        point: firstPoint
+      )
+    )
+    let firstPreview = controller.instantiatePreviewController(
+      for: firstConfig,
+      clip: firstClip
+    )
+    firstPreview.loadViewIfNeeded()
+    firstPreview.viewWillAppear(false)
+    #expect(firstPreview.hasActivePlayer == true)
+    #expect(controller.currentPreviewController === firstPreview)
+
+    let firstDismissAnimator = MockContextMenuInteractionAnimator()
+    controller.collectionView(
+      collectionView,
+      willEndContextMenuInteraction: firstConfig,
+      animator: firstDismissAnimator
+    )
+    #expect(firstPreview.hasActivePlayer == false)
+
+    let secondConfig = try #require(
+      controller.collectionView(
+        collectionView,
+        contextMenuConfigurationForItemAt: IndexPath(item: 1, section: 0),
+        point: secondPoint
+      )
+    )
+    let secondPreview = controller.instantiatePreviewController(
+      for: secondConfig,
+      clip: secondClip
+    )
+    secondPreview.loadViewIfNeeded()
+    secondPreview.viewWillAppear(false)
+    #expect(secondPreview.hasActivePlayer == true)
+    #expect(controller.currentPreviewController === secondPreview)
+
+    // Firing the delayed dismissal completion from Clip 1 must NOT stop or clear Clip 2's player.
+    firstDismissAnimator.runCompletions()
+    #expect(secondPreview.hasActivePlayer == true)
+    #expect(controller.currentPreviewController === secondPreview)
+
+    // 2. Re-pressing Clip 2 while Clip 2's previous menu is still animating out also keeps the
+    // new Clip 2 preview controller's player alive.
+    let secondDismissAnimator = MockContextMenuInteractionAnimator()
+    let reopenedSecondConfig = try #require(
+      controller.collectionView(
+        collectionView,
+        contextMenuConfigurationForItemAt: IndexPath(item: 1, section: 0),
+        point: secondPoint
+      )
+    )
+    let reopenedSecondPreview = controller.instantiatePreviewController(
+      for: reopenedSecondConfig,
+      clip: secondClip
+    )
+    #expect(secondPreview.hasActivePlayer == false)
+    reopenedSecondPreview.loadViewIfNeeded()
+    reopenedSecondPreview.viewWillAppear(false)
+    #expect(reopenedSecondPreview.hasActivePlayer == true)
+
+    controller.collectionView(
+      collectionView,
+      willEndContextMenuInteraction: secondConfig,
+      animator: secondDismissAnimator
+    )
+    secondDismissAnimator.runCompletions()
+    #expect(reopenedSecondPreview.hasActivePlayer == true)
+    #expect(controller.currentPreviewController === reopenedSecondPreview)
+
+    // Final normal dismissal clears currentPreviewController cleanly.
+    let finalDismissAnimator = MockContextMenuInteractionAnimator()
+    controller.collectionView(
+      collectionView,
+      willEndContextMenuInteraction: reopenedSecondConfig,
+      animator: finalDismissAnimator
+    )
+    finalDismissAnimator.runCompletions()
+    #expect(reopenedSecondPreview.hasActivePlayer == false)
+    #expect(controller.currentPreviewController == nil)
+  }
+}
+
+@MainActor
+private final class MockContextMenuInteractionAnimator: NSObject, UIContextMenuInteractionAnimating
+{
+  var previewViewController: UIViewController?
+  private var completions: [() -> Void] = []
+
+  func addAnimations(_ animations: @escaping () -> Void) {
+    animations()
+  }
+
+  func addCompletion(_ completion: @escaping () -> Void) {
+    completions.append(completion)
+  }
+
+  func runCompletions() {
+    let queued = completions
+    completions.removeAll()
+    for completion in queued {
+      completion()
+    }
+  }
 }
