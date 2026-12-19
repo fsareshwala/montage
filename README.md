@@ -98,12 +98,17 @@ both the app and the Share Sheet.
 
 ## Privacy
 
-Your videos never leave your device. All composition, transitions, orientation normalization,
-trimming, and metadata preservation happen locally using Apple's `AVFoundation` and `PhotoKit`
-frameworks. Montage contains zero ads or advertising identifiers and never collects personal media,
-filenames, capture timestamps, or GPS coordinates. Anonymous product usage statistics via Google
-Analytics for Firebase help guide future improvements, and every line of code is publicly available
-in this repository for users to audit these privacy claims.
+Your media never leaves your device. All video and Live Photo processing—including composition,
+orientation normalization, Slo-Mo speed ramps, HDR/SDR color handling, audio leveling and muting,
+transitions, previews, trimming, and metadata preservation—happens locally using Apple's
+`AVFoundation` and `PhotoKit` frameworks, with temporary working files excluded from iCloud backups
+and cleaned up automatically. Montage contains zero ads or advertising identifiers and never
+collects personal videos, Live Photos, audio, thumbnails, filenames, capture timestamps, or GPS
+coordinates. Unlinked product usage and diagnostic telemetry via Google Analytics for Firebase
+(`FirebaseAnalyticsCore`, without IDFA or cross-app tracking) helps guide future improvements, and
+Montage's source code is publicly available in this repository so you can audit every PhotoKit
+query, media pipeline step, and analytics event directly. See the full [Privacy Policy](PRIVACY.md)
+for complete details.
 
 ## Contributing
 

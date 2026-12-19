@@ -127,11 +127,15 @@ struct HostAppPresentationTests {
   func privacyPolicyContentIsComplete() {
     let text = PrivacyPolicyView.policyText
     #expect(!text.isEmpty)
-    #expect(text.contains("Local Processing"))
+    #expect(text.contains("Local Processing and On-Device Storage"))
     #expect(text.contains("Photo Library Access"))
+    #expect(text.contains("PHPickerViewController"))
     #expect(text.contains("Anonymous Usage Analytics"))
     #expect(text.contains("Google Analytics for Firebase"))
+    #expect(text.contains("app-instance identifier"))
+    #expect(text.contains("https://policies.google.com/privacy"))
     #expect(text.contains(HostAppContent.githubURL.absoluteString))
+    #expect(text.contains(HostAppContent.issuesURL.absoluteString))
   }
 
   @Test("PrivacyPolicyView stays verbatim in sync with PRIVACY.md")

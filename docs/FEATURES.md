@@ -176,8 +176,13 @@ repo-root-relative.
   `.denied`) otherwise.
 - Host `Form` includes inline `About` (`Privacy Policy`, `Share Montage`,
   `Bugs or Feature Requests`, `Source Code` — explicit `Color.primary` titles with accent icons) and
-  `Other Apps from the Developer` (`Forecash`, `Clean Dial`). `HostAppPresentationTests` enforces
-  verbatim sync between `PrivacyPolicyView.policyText` and `PRIVACY.md`.
+  `Other Apps from the Developer` (`Forecash`, `Clean Dial`). `PRIVACY.md` and `PrivacyPolicyView`
+  define on-device processing and temporary App Group storage/cleanup, `PHPicker` vs. save-time
+  PhotoKit asset matching (including Slo-Mo/Live Photo iCloud Photos downloads and Favorite/album
+  cleanup protection), MIT open-source verification, exact `FirebaseAnalyticsCore` telemetry,
+  app-instance ID, and IP-derived region semantics, Google's Privacy Policy link, and GitHub Issues
+  contact. `HostAppPresentationTests` enforces verbatim sync between `PrivacyPolicyView.policyText`
+  and `PRIVACY.md`.
 - **Rationale:** Meets App Store Guideline 5.1.1(iv) without pressuring Limited Access users;
   explicit `Color.primary` prevents SwiftUI hierarchical `.primary` from inheriting `Button` /
   `ShareLink` tint inside `Form` so rows match `NavigationLink`.
@@ -224,9 +229,11 @@ repo-root-relative.
   `highest_quality` / `1080p`, passthrough eligibility/fallback, latency, trimmed duration,
   date/location preservation booleans without timestamps/coordinates), source cleanup outcomes, and
   sanitized error categories.
-- Declares unlinked interaction, coarse location, and app-instance device ID analytics plus
-  `UserDefaults`, `FileTimestamp`, and `SystemBootTime` Required Reason APIs in
-  `Shared/PrivacyInfo.xcprivacy` (mirrored in `PRIVACY.md`, `PrivacyPolicyView`, `README.md`).
+- Declares unlinked interaction, coarse location, app-instance device ID, performance, and
+  diagnostic analytics (`ProductInteraction`, `CoarseLocation`, `DeviceID`, `PerformanceData`,
+  `OtherDiagnosticData`) plus `UserDefaults`, `FileTimestamp`, and `SystemBootTime` Required Reason
+  APIs in `Shared/PrivacyInfo.xcprivacy` (mirrored in `PRIVACY.md`, `PrivacyPolicyView`,
+  `README.md`).
 - **Rationale:** Captures Share Extension funnels and passthrough rates missed by App Store Connect
   while keeping Firebase out of `ShareExtension.appex` for one `app_instance_id`, zero extension RAM
   overhead (`AGENTS.md §3`), and no lost events before `completeRequest` / `cancelRequest`.
