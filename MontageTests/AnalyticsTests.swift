@@ -1265,4 +1265,61 @@ struct AnalyticsTests {
     #expect(foregroundDeliveredNames == ["screen_view"])
     #expect(queue.pendingCount(includeScreenViews: true) == 0)
   }
+
+  @Test("ExtensionAnalyticsLogger schedules background refresh only when background-flushable records are queued")
+  func extensionAnalyticsLoggerSkipsBackgroundFlushForScreenViewOnlyQueue() {
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("MontageExtensionFlushGate-\(UUID().uuidString)", isDirectory: true)
+    defer {
+      try? FileManager.default.removeItem(at: tempDir)
+    }
+
+    let queue = AppGroupAnalyticsQueue(directoryURL: tempDir, maxQueuedRecords: 20)
+    let submitRecorder = LockedRecorder<Int>()
+    let logger = ExtensionAnalyticsLogger(
+      queue: queue,
+      scheduleBackgroundFlush: true,
+      submitBackgroundFlush: {
+        submitRecorder.record(1)
+      }
+    )
+
+    // Logging a foreground-only screen_view into an otherwise empty queue must not submit a
+    // BGAppRefreshTaskRequest that cannot drain screen_view in the background.
+    logger.log(.screenView(screenName: "share_sheet", screenClass: "ShareExtensionView"))
+    #expect(queue.pendingCount(includeScreenViews: true) == 1)
+    #expect(queue.pendingCount(includeScreenViews: false) == 0)
+    #expect(submitRecorder.snapshot().isEmpty)
+
+    // Once a background-flushable event arrives, ExtensionAnalyticsLogger submits a refresh request.
+    logger.log(
+      .shareDismissed(
+        ShareDismissedPayload(
+          clipCount: 2,
+          initialClipCount: 2,
+          wasMerging: false,
+          canSave: true,
+          hadOrientationWarning: false,
+          hadHeavyTrimWarning: false,
+          reorderedCount: 0,
+          removedCount: 0,
+          addedClipsCount: 0
+        )
+      )
+    )
+    #expect(queue.pendingCount(includeScreenViews: true) == 2)
+    #expect(queue.pendingCount(includeScreenViews: false) == 1)
+    #expect(submitRecorder.snapshot().count == 1)
+
+    // Disabling background flush suppresses submission even when flushable records exist.
+    let unscheduledLogger = ExtensionAnalyticsLogger(
+      queue: queue,
+      scheduleBackgroundFlush: false,
+      submitBackgroundFlush: {
+        submitRecorder.record(1)
+      }
+    )
+    unscheduledLogger.log(.otherAppTapped(appName: "Forecash"))
+    #expect(submitRecorder.snapshot().count == 1)
+  }
 }
