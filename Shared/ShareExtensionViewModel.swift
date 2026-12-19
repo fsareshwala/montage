@@ -183,6 +183,8 @@ final class ShareExtensionViewModel: ObservableObject {
   private var activeForegroundResolutionToken = 0
   private var fullAccessCheckedClipIDs: Set<UUID> = []
   private var limitedAccessCheckedClipIDs: Set<UUID> = []
+  private var limitedAccessGeneration: UInt64 = 0
+  private var lastObservedPhotoAuthorizationStatus: PHAuthorizationStatus
   private var hasUserOverriddenAutoTrim = false
 
   private var initialLoadedClipCount = 0
@@ -212,6 +214,7 @@ final class ShareExtensionViewModel: ObservableObject {
     self.settings = resolvedSettings
     self.isAutoTrimEnabledForMerge = resolvedSettings.autoTrimEnabled
     self.engine = engine
+    self.lastObservedPhotoAuthorizationStatus = engine.photoLibraryAuthorizationStatus()
     if let analytics {
       self.analytics = analytics
     } else if AppSettings.isRunningInTests || AppSettings.isRunningInPreviews {
@@ -251,6 +254,7 @@ final class ShareExtensionViewModel: ObservableObject {
     self.settings = resolvedSettings
     self.isAutoTrimEnabledForMerge = resolvedSettings.autoTrimEnabled
     self.engine = engine
+    self.lastObservedPhotoAuthorizationStatus = engine.photoLibraryAuthorizationStatus()
     if let analytics {
       self.analytics = analytics
     } else if AppSettings.isRunningInTests || AppSettings.isRunningInPreviews {
@@ -377,14 +381,18 @@ final class ShareExtensionViewModel: ObservableObject {
     }
 
     let currentAuthStatus = engine.photoLibraryAuthorizationStatus()
+    let didAuthStatusChange = currentAuthStatus != lastObservedPhotoAuthorizationStatus
+    lastObservedPhotoAuthorizationStatus = currentAuthStatus
     if currentAuthStatus.allowsPhotoAccess,
       errorMessage == VideoMergeError.photoLibraryAccessDenied.localizedDescription
     {
       errorMessage = nil
     }
 
-    if currentAuthStatus == .limited {
+    if currentAuthStatus == .limited || didAuthStatusChange {
       limitedAccessCheckedClipIDs.removeAll()
+      limitedAccessGeneration += 1
+      cancelForegroundPhotoResolution()
     }
 
     var resolutionTask: Task<Void, Never>?
@@ -456,6 +464,13 @@ final class ShareExtensionViewModel: ObservableObject {
       }
 
       let authBeforeLoad = engine.photoLibraryAuthorizationStatus()
+      if authBeforeLoad != lastObservedPhotoAuthorizationStatus {
+        lastObservedPhotoAuthorizationStatus = authBeforeLoad
+        limitedAccessCheckedClipIDs.removeAll()
+        limitedAccessGeneration += 1
+      }
+
+      let limitedGenerationBeforeLoad = limitedAccessGeneration
       let rawLoaded: [ClipItem]
       switch initialInputSource {
       case .extensionItems(let extensionItems):
@@ -482,7 +497,11 @@ final class ShareExtensionViewModel: ObservableObject {
       let loaded = clampLoadedClips(rawLoaded, limit: maxClipCount)
 
       let orderedClips = settings.defaultClipOrder.sorted(loaded)
-      recordCheckedClips(orderedClips, under: authBeforeLoad)
+      recordCheckedClips(
+        orderedClips,
+        preOperationAuthStatus: authBeforeLoad,
+        preOperationLimitedGeneration: limitedGenerationBeforeLoad
+      )
       clipState.load(orderedClips)
       refreshSessionHeartbeat()
       startSessionHeartbeatLoopIfNeeded()
@@ -648,6 +667,13 @@ final class ShareExtensionViewModel: ObservableObject {
 
     let engine = self.engine
     let authBeforeAdd = engine.photoLibraryAuthorizationStatus()
+    if authBeforeAdd != lastObservedPhotoAuthorizationStatus {
+      lastObservedPhotoAuthorizationStatus = authBeforeAdd
+      limitedAccessCheckedClipIDs.removeAll()
+      limitedAccessGeneration += 1
+    }
+
+    let limitedGenerationBeforeAdd = limitedAccessGeneration
     let task = Task { @MainActor [weak self] in
       do {
         let rawLoaded = try await engine.loadClips(
@@ -672,7 +698,11 @@ final class ShareExtensionViewModel: ObservableObject {
 
         if !loaded.isEmpty {
           let hadHeavyTrimBefore = self.clipState.trimAudit(for: self.configuration) != nil
-          self.recordCheckedClips(loaded, under: authBeforeAdd)
+          self.recordCheckedClips(
+            loaded,
+            preOperationAuthStatus: authBeforeAdd,
+            preOperationLimitedGeneration: limitedGenerationBeforeAdd
+          )
           self.clipState.append(loaded)
           self.refreshSessionHeartbeat()
           self.startSessionHeartbeatLoopIfNeeded()
@@ -853,6 +883,14 @@ final class ShareExtensionViewModel: ObservableObject {
       var mergeClips = initialClips
       if requiresSaveTimeSloMoPreparation {
         do {
+          let authBeforePrepare = self.engine.photoLibraryAuthorizationStatus()
+          if authBeforePrepare != self.lastObservedPhotoAuthorizationStatus {
+            self.lastObservedPhotoAuthorizationStatus = authBeforePrepare
+            self.limitedAccessCheckedClipIDs.removeAll()
+            self.limitedAccessGeneration += 1
+          }
+
+          let limitedGenerationBeforePrepare = self.limitedAccessGeneration
           let preparedClips = try await self.engine.prepareClipsForMerge(clips: initialClips)
           guard
             !Task.isCancelled,
@@ -863,7 +901,21 @@ final class ShareExtensionViewModel: ObservableObject {
           }
 
           let postAuthStatus = self.engine.photoLibraryAuthorizationStatus()
-          self.recordCheckedClips(preparedClips, under: postAuthStatus)
+          let effectivePreAuthStatus: PHAuthorizationStatus
+          if authBeforePrepare == .notDetermined,
+            self.limitedAccessGeneration == limitedGenerationBeforePrepare
+          {
+            self.lastObservedPhotoAuthorizationStatus = postAuthStatus
+            effectivePreAuthStatus = postAuthStatus
+          } else {
+            effectivePreAuthStatus = authBeforePrepare
+          }
+
+          self.recordCheckedClips(
+            preparedClips,
+            preOperationAuthStatus: effectivePreAuthStatus,
+            preOperationLimitedGeneration: limitedGenerationBeforePrepare
+          )
           self.clipState.updateResolvedClips(preparedClips)
           self.syncUnresolvedHighFrameRateSingleClipFlag()
 
@@ -1185,22 +1237,32 @@ final class ShareExtensionViewModel: ObservableObject {
     foregroundResolutionTask = nil
   }
 
-  private func recordCheckedClips(_ clips: [ClipItem], under status: PHAuthorizationStatus) {
-    switch status {
-    case .authorized:
+  private func recordCheckedClips(
+    _ clips: [ClipItem],
+    preOperationAuthStatus: PHAuthorizationStatus,
+    preOperationLimitedGeneration: UInt64
+  ) {
+    let currentAuthStatus = engine.photoLibraryAuthorizationStatus()
+    if currentAuthStatus != lastObservedPhotoAuthorizationStatus {
+      lastObservedPhotoAuthorizationStatus = currentAuthStatus
+      limitedAccessCheckedClipIDs.removeAll()
+      limitedAccessGeneration += 1
+    }
+
+    switch (preOperationAuthStatus, currentAuthStatus) {
+    case (.authorized, .authorized):
       for clip in clips {
         fullAccessCheckedClipIDs.insert(clip.id)
       }
 
-    case .limited:
-      for clip in clips {
-        limitedAccessCheckedClipIDs.insert(clip.id)
+    case (.limited, .limited):
+      if limitedAccessGeneration == preOperationLimitedGeneration {
+        for clip in clips {
+          limitedAccessCheckedClipIDs.insert(clip.id)
+        }
       }
 
-    case .notDetermined, .denied, .restricted:
-      break
-
-    @unknown default:
+    default:
       break
     }
   }
@@ -1249,6 +1311,12 @@ final class ShareExtensionViewModel: ObservableObject {
     }
 
     let authStatus = engine.photoLibraryAuthorizationStatus()
+    if authStatus != lastObservedPhotoAuthorizationStatus {
+      lastObservedPhotoAuthorizationStatus = authStatus
+      limitedAccessCheckedClipIDs.removeAll()
+      limitedAccessGeneration += 1
+    }
+
     guard authStatus.allowsPhotoAccess else {
       cancelForegroundPhotoResolution()
       return nil
@@ -1265,6 +1333,7 @@ final class ShareExtensionViewModel: ObservableObject {
     cancelForegroundPhotoResolution()
     activeForegroundResolutionToken += 1
     let token = activeForegroundResolutionToken
+    let limitedGenerationBeforeResolution = limitedAccessGeneration
     let engine = self.engine
 
     let task = Task { @MainActor [weak self] in
@@ -1282,9 +1351,16 @@ final class ShareExtensionViewModel: ObservableObject {
         }
 
         self.foregroundResolutionTask = nil
-        let postAuthStatus = self.engine.photoLibraryAuthorizationStatus()
-        self.recordCheckedClips(preparedClips, under: postAuthStatus)
         self.clipState.updateResolvedClips(preparedClips)
+        self.recordCheckedClips(
+          preparedClips,
+          preOperationAuthStatus: authStatus,
+          preOperationLimitedGeneration: limitedGenerationBeforeResolution
+        )
+        if self.limitedAccessGeneration != limitedGenerationBeforeResolution {
+          _ = self.scheduleForegroundPhotoResolutionIfNeeded()
+        }
+
         self.syncUnresolvedHighFrameRateSingleClipFlag()
         self.recordActiveWarningsIfNeeded()
       } catch {
