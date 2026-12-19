@@ -117,13 +117,16 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
 
 - Copies Clip 1's `creationDate` and `location` onto `PHAssetCreationRequest`, matching `PHAsset`s
   within ±30s or via independent duration-scoped `.video` and `.photoLive` filename/dimension
-  fallback queries (so large Live Photo libraries never evict short videos from the candidate cap,
-  stripping only audiovisual extensions, rejecting conflicting names while leaving unnamed Live
-  Photo resources eligible for timestamp/aspect matching, and reusing claimed assets only for
-  verified duplicates—handling dotted `suggestedName` stems like `trim.<UUID>`, Limited Access
-  siblings, Photos-adjusted dates, mixed timestamp/untimestamped batches, shared + `PHPicker`
-  duplicates, and save-time permission grants/retries); noted in the **Settings** footer without a
-  toggle.
+  fallback queries in descending match confidence order with precision timestamp, duration, and
+  aspect-ratio tie-breaking (so large Live Photo libraries never evict short videos from the
+  candidate cap, chronological unnamed burst Live Photos or videos never swap assets, looser unnamed
+  neighbors never steal a sibling's `PHAsset` before filename- or exact-timestamp-matched clips,
+  conflicting names are rejected while unnamed Live Photo resources stay eligible, and claimed
+  assets are reused only for verified duplicates—forbidding unnamed duplicate claims under Limited
+  Access while permitting `<= 1.0`s QuickTime-rounded Full Access duplicates alongside dotted
+  `suggestedName` stems like `trim.<UUID>`, Photos-adjusted dates, mixed timestamp/untimestamped
+  batches, shared + `PHPicker` duplicates, and save-time permission grants/retries); noted in the
+  **Settings** footer without a toggle.
 - **Rationale:** Merging days later would otherwise stamp "today" and drop GPS; Photos natively
   supports editing/stripping metadata afterward.
 - **Files:** `Shared/` (`ClipItem.swift`, `MediaCompatibility.swift`, `VideoMergeEngine.swift`),

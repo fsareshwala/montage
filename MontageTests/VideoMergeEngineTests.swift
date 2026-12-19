@@ -2552,6 +2552,7 @@ extension MediaPipelineTests.VideoMergeEngineTests {
       clips: [visibleClip, inaccessibleSiblingClip, nearbyUnnamedClip],
       directCandidatesByID: [:],
       timestampedCandidates: [candidate5001],
+      authorizationStatus: .limited,
       fallbackCandidatesLoader: { _ in
         return [candidate5001]
       }
@@ -2559,6 +2560,380 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     #expect(forwardOrderResolved[0].assetLocalIdentifier == "ASSET-5001")
     #expect(forwardOrderResolved[1].assetLocalIdentifier == nil)
     #expect(forwardOrderResolved[2].assetLocalIdentifier == nil)
+  }
+
+  @Test("matchClipsToCandidates preserves chronological unnamed burst identities under Full Access and prevents unnamed cross-claiming under Limited Access")
+  func matchClipsToCandidatesPreservesBurstIdentitiesAndLimitedAccessIsolation() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let baseDate = Date(timeIntervalSince1970: 1_760_000_000)
+    let burstSecondDate = baseDate.addingTimeInterval(1.4)
+    let firstLocation = CLLocation(latitude: 37.7749, longitude: -122.4194)
+    let secondLocation = CLLocation(latitude: 37.8044, longitude: -122.2712)
+
+    // 1. Chronological unnamed burst Live Photos (1.4s apart) under .authorized must resolve to
+    // their exact respective PHAssets even when timestampedCandidates arrives newest-first.
+    let unnamedBurstLiveClip1 = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/00_LivePhoto.mov"),
+      duration: 2.1,
+      naturalSize: CGSize(width: 1440, height: 1080),
+      creationDate: baseDate,
+      filename: nil
+    )
+    let unnamedBurstLiveClip2 = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/01_LivePhoto.mov"),
+      duration: 2.3,
+      naturalSize: CGSize(width: 1440, height: 1080),
+      creationDate: burstSecondDate,
+      filename: nil
+    )
+
+    let liveBurstAsset1 = VideoMergeEngine.PhotoAssetCandidate(
+      localIdentifier: "LIVE-BURST-1",
+      duration: 0,
+      pixelWidth: 4032,
+      pixelHeight: 3024,
+      creationDate: baseDate,
+      location: firstLocation,
+      isLivePhoto: true
+    ) {
+      ["IMG_9101.HEIC", "IMG_9101.MOV"]
+    }
+    let liveBurstAsset2 = VideoMergeEngine.PhotoAssetCandidate(
+      localIdentifier: "LIVE-BURST-2",
+      duration: 0,
+      pixelWidth: 4032,
+      pixelHeight: 3024,
+      creationDate: burstSecondDate,
+      location: secondLocation,
+      isLivePhoto: true
+    ) {
+      ["IMG_9102.HEIC", "IMG_9102.MOV"]
+    }
+
+    let resolvedBurstLive = VideoMergeEngine.matchClipsToCandidates(
+      clips: [unnamedBurstLiveClip1, unnamedBurstLiveClip2],
+      directCandidatesByID: [:],
+      timestampedCandidates: [liveBurstAsset2, liveBurstAsset1],
+      authorizationStatus: .authorized,
+      fallbackCandidatesLoader: { _ in
+        return []
+      }
+    )
+    #expect(resolvedBurstLive[0].assetLocalIdentifier == "LIVE-BURST-1")
+    #expect(resolvedBurstLive[0].creationDate == baseDate)
+    #expect(resolvedBurstLive[0].location?.coordinate.latitude == 37.7749)
+    #expect(resolvedBurstLive[1].assetLocalIdentifier == "LIVE-BURST-2")
+    #expect(resolvedBurstLive[1].creationDate == burstSecondDate)
+    #expect(resolvedBurstLive[1].location?.coordinate.latitude == 37.8044)
+
+    let chronologicallySortedLive = ClipOrder.chronological.sorted(resolvedBurstLive)
+    #expect(chronologicallySortedLive.map(\.id) == [unnamedBurstLiveClip1.id, unnamedBurstLiveClip2.id])
+
+    // 2. Chronological unnamed burst Slo-Mo videos (1.3s apart) under .authorized must resolve to
+    // their exact PHAssets without swapping creationDate, location, or Slo-Mo speed-ramp segments.
+    let rawHFRBurstURL1 = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "burst_hfr_1.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 4.0,
+      fps: 120,
+      color: .red,
+      includeAudio: true,
+      creationDate: baseDate
+    )
+    let rawHFRBurstURL2 = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "burst_hfr_2.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 4.0,
+      fps: 120,
+      color: .blue,
+      includeAudio: true,
+      creationDate: baseDate.addingTimeInterval(1.3)
+    )
+
+    let unnamedHFRBurstClip1 = ClipItem(
+      fileURL: rawHFRBurstURL1,
+      duration: 4.0,
+      naturalSize: CGSize(width: 160, height: 90),
+      creationDate: baseDate,
+      filename: nil,
+      nominalFrameRate: 120
+    )
+    let unnamedHFRBurstClip2 = ClipItem(
+      fileURL: rawHFRBurstURL2,
+      duration: 4.0,
+      naturalSize: CGSize(width: 160, height: 90),
+      creationDate: baseDate.addingTimeInterval(1.3),
+      filename: nil,
+      nominalFrameRate: 120
+    )
+
+    let hfrBurstAsset1 = VideoMergeEngine.PhotoAssetCandidate(
+      localIdentifier: "HFR-BURST-1",
+      duration: 10.0,
+      pixelWidth: 160,
+      pixelHeight: 90,
+      creationDate: baseDate,
+      location: firstLocation,
+      isHighFrameRateVideo: true
+    ) {
+      ["IMG_9201.MOV"]
+    }
+    let hfrBurstAsset2 = VideoMergeEngine.PhotoAssetCandidate(
+      localIdentifier: "HFR-BURST-2",
+      duration: 14.0,
+      pixelWidth: 160,
+      pixelHeight: 90,
+      creationDate: baseDate.addingTimeInterval(1.3),
+      location: secondLocation,
+      isHighFrameRateVideo: true
+    ) {
+      ["IMG_9202.MOV"]
+    }
+
+    let burstSegments1 = [
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: .zero,
+          duration: CMTime(seconds: 4.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 10.0, preferredTimescale: 600)
+      ),
+    ]
+    let burstSegments2 = [
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: .zero,
+          duration: CMTime(seconds: 4.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 14.0, preferredTimescale: 600)
+      ),
+    ]
+
+    let burstAuthorizedPhotoLib = MockPhotoLibraryController(
+      initialStatus: .authorized,
+      promptResult: .authorized,
+      resolver: { clips in
+        return VideoMergeEngine.matchClipsToCandidates(
+          clips: clips,
+          directCandidatesByID: [:],
+          timestampedCandidates: [hfrBurstAsset2, hfrBurstAsset1],
+          authorizationStatus: .authorized,
+          fallbackCandidatesLoader: { _ in
+            return []
+          }
+        )
+      },
+      sloMoSegmentsByIdentifier: [
+        "HFR-BURST-1": burstSegments1,
+        "HFR-BURST-2": burstSegments2,
+      ]
+    )
+    let burstEngine = VideoMergeEngine(photoLibrary: burstAuthorizedPhotoLib)
+    let preparedHFRBurst = try await burstEngine.prepareClipsForMerge(
+      clips: [unnamedHFRBurstClip1, unnamedHFRBurstClip2]
+    )
+    #expect(preparedHFRBurst[0].assetLocalIdentifier == "HFR-BURST-1")
+    #expect(preparedHFRBurst[0].creationDate == baseDate)
+    #expect(preparedHFRBurst[0].location?.coordinate.latitude == 37.7749)
+    #expect(abs(preparedHFRBurst[0].duration - 10.0) < 0.05)
+    #expect(preparedHFRBurst[1].assetLocalIdentifier == "HFR-BURST-2")
+    #expect(preparedHFRBurst[1].creationDate == baseDate.addingTimeInterval(1.3))
+    #expect(preparedHFRBurst[1].location?.coordinate.latitude == 37.8044)
+    #expect(abs(preparedHFRBurst[1].duration - 14.0) < 0.05)
+
+    // Also verify standard unnamed burst videos (1.2s apart) and Full Access unnamed Pass-2
+    // duplicate behavior (QuickTime <= 1.0s rounding allowed, 1.4s distinct burst shot rejected).
+    let unnamedBurstVideo1 = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/00_Video.mov"),
+      duration: 5.02,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      creationDate: baseDate,
+      filename: nil
+    )
+    let unnamedBurstVideo2 = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/01_Video.mov"),
+      duration: 5.10,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      creationDate: baseDate.addingTimeInterval(1.2),
+      filename: nil
+    )
+    let videoBurstAsset1 = VideoMergeEngine.PhotoAssetCandidate(
+      localIdentifier: "VIDEO-BURST-1",
+      duration: 5.02,
+      pixelWidth: 1080,
+      pixelHeight: 1920,
+      creationDate: baseDate,
+      location: firstLocation
+    ) {
+      ["IMG_9301.MOV"]
+    }
+    let videoBurstAsset2 = VideoMergeEngine.PhotoAssetCandidate(
+      localIdentifier: "VIDEO-BURST-2",
+      duration: 5.10,
+      pixelWidth: 1080,
+      pixelHeight: 1920,
+      creationDate: baseDate.addingTimeInterval(1.2),
+      location: secondLocation
+    ) {
+      ["IMG_9302.MOV"]
+    }
+
+    let resolvedBurstVideos = VideoMergeEngine.matchClipsToCandidates(
+      clips: [unnamedBurstVideo1, unnamedBurstVideo2],
+      directCandidatesByID: [:],
+      timestampedCandidates: [videoBurstAsset2, videoBurstAsset1],
+      authorizationStatus: .authorized,
+      fallbackCandidatesLoader: { _ in
+        return []
+      }
+    )
+    #expect(resolvedBurstVideos[0].assetLocalIdentifier == "VIDEO-BURST-1")
+    #expect(resolvedBurstVideos[1].assetLocalIdentifier == "VIDEO-BURST-2")
+
+    // Under .authorized, a true unnamed duplicate within <= 1.0s QuickTime rounding of an
+    // already-claimed PHPicker asset still resolves, whereas a 1.4s-apart burst shot whose own
+    // asset is missing must not duplicate-claim VIDEO-BURST-1.
+    let pickerClaimedVideo1 = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/02_Video.mov"),
+      assetLocalIdentifier: "VIDEO-BURST-1",
+      duration: 5.02,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      creationDate: baseDate,
+      filename: nil
+    )
+    let quickTimeRoundedDuplicateVideo1 = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/03_Video.mov"),
+      duration: 5.04,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      creationDate: baseDate.addingTimeInterval(-0.6),
+      filename: nil
+    )
+    let distinctBurstShotMissingAsset = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/04_Video.mov"),
+      duration: 5.04,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      creationDate: baseDate.addingTimeInterval(1.4),
+      filename: nil
+    )
+    let authorizedDuplicateCheck = VideoMergeEngine.matchClipsToCandidates(
+      clips: [pickerClaimedVideo1, quickTimeRoundedDuplicateVideo1, distinctBurstShotMissingAsset],
+      directCandidatesByID: ["VIDEO-BURST-1": videoBurstAsset1],
+      timestampedCandidates: [videoBurstAsset1],
+      authorizationStatus: .authorized,
+      fallbackCandidatesLoader: { _ in
+        return [videoBurstAsset1]
+      }
+    )
+    #expect(authorizedDuplicateCheck[0].assetLocalIdentifier == "VIDEO-BURST-1")
+    #expect(authorizedDuplicateCheck[1].assetLocalIdentifier == "VIDEO-BURST-1")
+    #expect(authorizedDuplicateCheck[2].assetLocalIdentifier == nil)
+
+    // 3. Limited Access (.limited): [UnnamedOutOfScopeClip (t=+6s), NamedVisibleClip (t=0s)]
+    // must assign ASSET-VISIBLE-5001 exclusively to NamedVisibleClip without letting the preceding
+    // unnamed out-of-scope clip steal it in Pass 1.
+    let unnamedOutOfScope6sClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/00_Video.mov"),
+      duration: 8.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      creationDate: baseDate.addingTimeInterval(6.0),
+      filename: nil
+    )
+    let namedVisibleClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/01_IMG_5001.MOV"),
+      duration: 8.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      creationDate: baseDate,
+      filename: "IMG_5001.MOV"
+    )
+    let visibleAsset5001 = VideoMergeEngine.PhotoAssetCandidate(
+      localIdentifier: "ASSET-VISIBLE-5001",
+      duration: 8.0,
+      pixelWidth: 1080,
+      pixelHeight: 1920,
+      creationDate: baseDate,
+      location: firstLocation
+    ) {
+      ["IMG_5001.MOV"]
+    }
+
+    let limitedNamedBatch = VideoMergeEngine.matchClipsToCandidates(
+      clips: [unnamedOutOfScope6sClip, namedVisibleClip],
+      directCandidatesByID: [:],
+      timestampedCandidates: [visibleAsset5001],
+      authorizationStatus: .limited,
+      fallbackCandidatesLoader: { _ in
+        return [visibleAsset5001]
+      }
+    )
+    #expect(limitedNamedBatch[0].assetLocalIdentifier == nil)
+    #expect(limitedNamedBatch[0].hasResolvedPhotoAsset == false)
+    #expect(limitedNamedBatch[1].assetLocalIdentifier == "ASSET-VISIBLE-5001")
+    #expect(limitedNamedBatch[1].hasResolvedPhotoAsset == true)
+
+    // 4. Limited Access (.limited): [VisibleBurstClip (t=0s), UnnamedOutOfScopeBurstClip (t=+1.2s)]
+    // (and the reverse input order, plus a sub-second +0.4s out-of-scope burst sibling) must
+    // resolve ONLY VisibleBurstClip while keeping out-of-scope unnamed siblings unresolved.
+    let visibleUnnamedBurstClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/00_LivePhoto.mov"),
+      duration: 2.2,
+      naturalSize: CGSize(width: 1440, height: 1080),
+      creationDate: baseDate,
+      filename: nil
+    )
+    let unnamedOutOfScopeBurstClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/01_LivePhoto.mov"),
+      duration: 2.2,
+      naturalSize: CGSize(width: 1440, height: 1080),
+      creationDate: baseDate.addingTimeInterval(1.2),
+      filename: nil
+    )
+    let unnamedSubSecondOutOfScopeBurstClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/02_LivePhoto.mov"),
+      duration: 2.2,
+      naturalSize: CGSize(width: 1440, height: 1080),
+      creationDate: baseDate.addingTimeInterval(0.4),
+      filename: nil
+    )
+
+    let limitedBurstForward = VideoMergeEngine.matchClipsToCandidates(
+      clips: [
+        visibleUnnamedBurstClip,
+        unnamedOutOfScopeBurstClip,
+        unnamedSubSecondOutOfScopeBurstClip,
+      ],
+      directCandidatesByID: [:],
+      timestampedCandidates: [liveBurstAsset1],
+      authorizationStatus: .limited,
+      fallbackCandidatesLoader: { _ in
+        return [liveBurstAsset1]
+      }
+    )
+    #expect(limitedBurstForward[0].assetLocalIdentifier == "LIVE-BURST-1")
+    #expect(limitedBurstForward[0].hasResolvedPhotoAsset == true)
+    #expect(limitedBurstForward[1].assetLocalIdentifier == nil)
+    #expect(limitedBurstForward[1].hasResolvedPhotoAsset == false)
+    #expect(limitedBurstForward[2].assetLocalIdentifier == nil)
+    #expect(limitedBurstForward[2].hasResolvedPhotoAsset == false)
+
+    let limitedBurstReverse = VideoMergeEngine.matchClipsToCandidates(
+      clips: [unnamedOutOfScopeBurstClip, visibleUnnamedBurstClip],
+      directCandidatesByID: [:],
+      timestampedCandidates: [liveBurstAsset1],
+      authorizationStatus: .limited,
+      fallbackCandidatesLoader: { _ in
+        return [liveBurstAsset1]
+      }
+    )
+    #expect(limitedBurstReverse[0].assetLocalIdentifier == nil)
+    #expect(limitedBurstReverse[0].hasResolvedPhotoAsset == false)
+    #expect(limitedBurstReverse[1].assetLocalIdentifier == "LIVE-BURST-1")
+    #expect(limitedBurstReverse[1].hasResolvedPhotoAsset == true)
   }
 
   @Test("Duration-scoped fallback separates video and Live Photo fetches so >250 newer Live Photos never starve older short-video metadata matching")

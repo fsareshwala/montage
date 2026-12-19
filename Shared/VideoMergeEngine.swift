@@ -2704,7 +2704,7 @@ public actor VideoMergeEngine {
     var timestampedCandidates: [PhotoAssetCandidate] = []
     if !clipDates.isEmpty {
       let fetchOptions = PHFetchOptions()
-      fetchOptions.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+      fetchOptions.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: true)]
 
       let datePredicates = clipDates.map { date in
         NSPredicate(
@@ -2741,6 +2741,7 @@ public actor VideoMergeEngine {
       clips: clips,
       directCandidatesByID: directCandidatesByID,
       timestampedCandidates: timestampedCandidates,
+      authorizationStatus: photoLibrary.authorizationStatus(),
       fallbackCandidatesLoader: { remainingUnresolved in
         self.fetchDurationScopedFallbackCandidates(for: remainingUnresolved)
       }
@@ -2963,14 +2964,18 @@ public actor VideoMergeEngine {
     clips: [ClipItem],
     directCandidatesByID: [String: PhotoAssetCandidate],
     timestampedCandidates: [PhotoAssetCandidate],
+    authorizationStatus: PHAuthorizationStatus = .authorized,
     fallbackCandidatesLoader: ([ClipItem]) -> [PhotoAssetCandidate]
   ) -> [ClipItem] {
     var claimedIdentifiers = Set(clips.compactMap(\.assetLocalIdentifier))
     var resolvedClips: [ClipItem] = []
     resolvedClips.reserveCapacity(clips.count)
-    var fallbackIndices: [Int] = []
+    var unmatchedClipIndices: [Int] = []
+    var cachedCandidateStems: [String: [String]] = [:]
 
-    // First pass: resolve known asset IDs and match against narrow ±30s timestamp candidates.
+    // First pass: resolve known asset IDs directly, then match remaining clips against narrow ±30s
+    // timestamp candidates in descending match confidence order so filename-verified and
+    // exact-timestamp siblings always claim their PHAsset before looser unnamed neighbors can.
     for (index, clip) in clips.enumerated() {
       if let existingID = clip.assetLocalIdentifier {
         if let directCandidate = directCandidatesByID[existingID] {
@@ -2988,25 +2993,18 @@ public actor VideoMergeEngine {
         continue
       }
 
-      if let matched = bestMatchingCandidate(
-        for: clip,
-        candidates: timestampedCandidates,
-        claimed: claimedIdentifiers,
-        allowClaimedDuplicates: false
-      ) {
-        claimedIdentifiers.insert(matched.localIdentifier)
-        resolvedClips.append(
-          clip.updatingPhotoAsset(
-            localIdentifier: matched.localIdentifier,
-            creationDate: matched.creationDate,
-            location: matched.location
-          )
-        )
-      } else {
-        resolvedClips.append(clip)
-        fallbackIndices.append(index)
-      }
+      resolvedClips.append(clip)
+      unmatchedClipIndices.append(index)
     }
+
+    let fallbackIndices = assignBestUnclaimedMatches(
+      clipIndices: unmatchedClipIndices,
+      resolvedClips: &resolvedClips,
+      candidates: timestampedCandidates,
+      claimedIdentifiers: &claimedIdentifiers,
+      authorizationStatus: authorizationStatus,
+      cachedCandidateStems: &cachedCandidateStems
+    )
 
     // Second pass: run duration-scoped fallback only for clips still unmatched (such as clips
     // without container timestamps or clips whose date was adjusted in Apple Photos).
@@ -3024,12 +3022,14 @@ public actor VideoMergeEngine {
       return lhs.localIdentifier < rhs.localIdentifier
     }
 
-    for candidate in sortedDirectCandidates where !seenCandidateIDs.contains(candidate.localIdentifier) {
+    for candidate in sortedDirectCandidates
+    where !seenCandidateIDs.contains(candidate.localIdentifier) {
       seenCandidateIDs.insert(candidate.localIdentifier)
       combinedCandidates.append(candidate)
     }
 
-    for candidate in fallbackCandidates where !seenCandidateIDs.contains(candidate.localIdentifier) {
+    for candidate in fallbackCandidates
+    where !seenCandidateIDs.contains(candidate.localIdentifier) {
       seenCandidateIDs.insert(candidate.localIdentifier)
       combinedCandidates.append(candidate)
     }
@@ -3038,22 +3038,27 @@ public actor VideoMergeEngine {
       return resolvedClips
     }
 
-    for index in fallbackIndices {
+    let duplicateFallbackIndices = assignBestUnclaimedMatches(
+      clipIndices: fallbackIndices,
+      resolvedClips: &resolvedClips,
+      candidates: combinedCandidates,
+      claimedIdentifiers: &claimedIdentifiers,
+      authorizationStatus: authorizationStatus,
+      cachedCandidateStems: &cachedCandidateStems
+    )
+
+    for index in duplicateFallbackIndices {
       let clip = resolvedClips[index]
-      let matched =
-        bestMatchingCandidate(
+      guard
+        let matched = bestMatchingCandidate(
           for: clip,
           candidates: combinedCandidates,
           claimed: claimedIdentifiers,
-          allowClaimedDuplicates: false
+          allowClaimedDuplicates: true,
+          authorizationStatus: authorizationStatus,
+          cachedCandidateStems: &cachedCandidateStems
         )
-        ?? bestMatchingCandidate(
-          for: clip,
-          candidates: combinedCandidates,
-          claimed: claimedIdentifiers,
-          allowClaimedDuplicates: true
-        )
-      guard let matched else {
+      else {
         continue
       }
 
@@ -3142,168 +3147,397 @@ public actor VideoMergeEngine {
     return false
   }
 
-  private nonisolated static func bestMatchingCandidate(
-    for clip: ClipItem,
+  private nonisolated struct CandidateMatchEvaluation {
+    let score: Int
+    let hasNameMatch: Bool
+    let dateDelta: TimeInterval
+    let comparableDurationDelta: TimeInterval
+    let aspectRatioDelta: Double
+  }
+
+  private nonisolated struct UnclaimedCandidateAssignment {
+    let clipIndex: Int
+    let candidateIndex: Int
+    let evaluation: CandidateMatchEvaluation
+  }
+
+  private nonisolated static func sanitizedMatchDelta(_ value: Double) -> Double {
+    if value.isNaN || value < 0 {
+      return .greatestFiniteMagnitude
+    }
+
+    return value
+  }
+
+  private nonisolated static func isBetterMatchEvaluation(
+    _ lhs: CandidateMatchEvaluation,
+    than rhs: CandidateMatchEvaluation
+  ) -> Bool {
+    if lhs.hasNameMatch != rhs.hasNameMatch {
+      return lhs.hasNameMatch
+    }
+
+    if lhs.score != rhs.score {
+      return lhs.score > rhs.score
+    }
+
+    if lhs.dateDelta != rhs.dateDelta {
+      return lhs.dateDelta < rhs.dateDelta
+    }
+
+    if lhs.comparableDurationDelta != rhs.comparableDurationDelta {
+      return lhs.comparableDurationDelta < rhs.comparableDurationDelta
+    }
+
+    if lhs.aspectRatioDelta != rhs.aspectRatioDelta {
+      return lhs.aspectRatioDelta < rhs.aspectRatioDelta
+    }
+
+    return false
+  }
+
+  private nonisolated static func assignBestUnclaimedMatches(
+    clipIndices: [Int],
+    resolvedClips: inout [ClipItem],
     candidates: [PhotoAssetCandidate],
-    claimed: Set<String>,
-    allowClaimedDuplicates: Bool
-  ) -> PhotoAssetCandidate? {
-    let clipBaseName = clip.filename.map { Self.normalizedMediaStem(for: $0) }
-    let oriented = clip.orientedSize
+    claimedIdentifiers: inout Set<String>,
+    authorizationStatus: PHAuthorizationStatus,
+    cachedCandidateStems: inout [String: [String]]
+  ) -> [Int] {
+    guard !clipIndices.isEmpty, !candidates.isEmpty else {
+      return clipIndices
+    }
 
-    var bestCandidate: PhotoAssetCandidate?
-    var bestScore = 0
+    var candidatePairs: [UnclaimedCandidateAssignment] = []
+    for clipIndex in clipIndices {
+      let clip = resolvedClips[clipIndex]
+      let clipBaseName = clip.filename.map { Self.normalizedMediaStem(for: $0) }
+      for (candidateIndex, candidate) in candidates.enumerated() {
+        if claimedIdentifiers.contains(candidate.localIdentifier) {
+          continue
+        }
 
-    for candidate in candidates {
-      let isClaimed = claimed.contains(candidate.localIdentifier)
-      if isClaimed, !allowClaimedDuplicates {
+        guard
+          let evaluation = evaluateCandidateMatch(
+            for: clip,
+            clipBaseName: clipBaseName,
+            candidate: candidate,
+            isClaimed: false,
+            allowClaimedDuplicates: false,
+            authorizationStatus: authorizationStatus,
+            cachedCandidateStems: &cachedCandidateStems
+          )
+        else {
+          continue
+        }
+
+        candidatePairs.append(
+          UnclaimedCandidateAssignment(
+            clipIndex: clipIndex,
+            candidateIndex: candidateIndex,
+            evaluation: evaluation
+          )
+        )
+      }
+    }
+
+    candidatePairs.sort { lhs, rhs in
+      if isBetterMatchEvaluation(lhs.evaluation, than: rhs.evaluation) {
+        return true
+      }
+
+      if isBetterMatchEvaluation(rhs.evaluation, than: lhs.evaluation) {
+        return false
+      }
+
+      if lhs.clipIndex != rhs.clipIndex {
+        return lhs.clipIndex < rhs.clipIndex
+      }
+
+      return lhs.candidateIndex < rhs.candidateIndex
+    }
+
+    var matchedClipIndices: Set<Int> = []
+    for pair in candidatePairs {
+      if matchedClipIndices.contains(pair.clipIndex) {
         continue
       }
 
-      let durationDelta = abs(candidate.duration - clip.duration)
-      var isUnbakedSloMoCandidate = false
-      if candidate.isLivePhoto {
-        guard clip.duration > 0, clip.duration <= 6.0 else {
-          continue
-        }
-      } else if durationDelta > 0.6 {
-        let allowsUnbakedSloMoStretch =
-          candidate.isHighFrameRateVideo
-          && clip.isHighFrameRateSource
-          && clip.duration > 0
-          && candidate.duration >= clip.duration - 0.6
-          && candidate.duration <= clip.duration * Self.maxSloMoStretchFactor + 0.6
-        guard allowsUnbakedSloMoStretch else {
-          continue
-        }
-
-        isUnbakedSloMoCandidate = true
+      let candidate = candidates[pair.candidateIndex]
+      if claimedIdentifiers.contains(candidate.localIdentifier) {
+        continue
       }
 
-      var score = 0
-      var hasDateMatch = false
-      var hasExactDateMatch = false
-      var hasLargeDateMismatch = false
+      matchedClipIndices.insert(pair.clipIndex)
+      claimedIdentifiers.insert(candidate.localIdentifier)
+      resolvedClips[pair.clipIndex] = resolvedClips[pair.clipIndex].updatingPhotoAsset(
+        localIdentifier: candidate.localIdentifier,
+        creationDate: candidate.creationDate,
+        location: candidate.location
+      )
+    }
 
-      // Strongest signal: matching creation timestamp within 2 seconds.
-      // If the user adjusted the clip's date in Apple Photos (> 10s delta) or either side lacks a
-      // timestamp, require an original filename match so duration + dimensions alone cannot
-      // false-match an unrelated video.
-      if let clipDate = clip.creationDate, let assetDate = candidate.creationDate {
-        let dateDelta = abs(assetDate.timeIntervalSince(clipDate))
-        if dateDelta <= 2.0 {
-          score += 60
-          hasDateMatch = true
-          hasExactDateMatch = true
-        } else if dateDelta <= 10.0 {
-          score += 20
-          hasDateMatch = true
-        } else {
-          hasLargeDateMismatch = true
-        }
+    var remainingIndices: [Int] = []
+    for clipIndex in clipIndices {
+      if !matchedClipIndices.contains(clipIndex) {
+        remainingIndices.append(clipIndex)
+      }
+    }
+
+    return remainingIndices
+  }
+
+  private nonisolated static func normalizedCandidateStems(
+    for candidate: PhotoAssetCandidate,
+    cache: inout [String: [String]]
+  ) -> [String] {
+    if let cached = cache[candidate.localIdentifier] {
+      return cached
+    }
+
+    var stems: [String] = []
+    for rawFilename in candidate.resourceFilenames() {
+      let stem = Self.normalizedMediaStem(for: rawFilename)
+      if !stem.isEmpty {
+        stems.append(stem)
+      }
+    }
+
+    cache[candidate.localIdentifier] = stems
+    return stems
+  }
+
+  private nonisolated static func evaluateCandidateMatch(
+    for clip: ClipItem,
+    clipBaseName: String?,
+    candidate: PhotoAssetCandidate,
+    isClaimed: Bool,
+    allowClaimedDuplicates: Bool,
+    authorizationStatus: PHAuthorizationStatus,
+    cachedCandidateStems: inout [String: [String]]
+  ) -> CandidateMatchEvaluation? {
+    if isClaimed, !allowClaimedDuplicates {
+      return nil
+    }
+
+    let durationDelta = abs(candidate.duration - clip.duration)
+    var isUnbakedSloMoCandidate = false
+    if candidate.isLivePhoto {
+      guard clip.duration > 0, clip.duration <= 6.0 else {
+        return nil
+      }
+    } else if durationDelta > 0.6 {
+      let allowsUnbakedSloMoStretch =
+        candidate.isHighFrameRateVideo
+        && clip.isHighFrameRateSource
+        && clip.duration > 0
+        && candidate.duration >= clip.duration - 0.6
+        && candidate.duration <= clip.duration * Self.maxSloMoStretchFactor + 0.6
+      guard allowsUnbakedSloMoStretch else {
+        return nil
       }
 
-      // Duration closeness bonus.
-      if candidate.isLivePhoto {
+      isUnbakedSloMoCandidate = true
+    }
+
+    var score = 0
+    var hasDateMatch = false
+    var hasExactDateMatch = false
+    var hasLargeDateMismatch = false
+    var dateDelta = TimeInterval.greatestFiniteMagnitude
+
+    // Strongest signal: matching creation timestamp within 2 seconds.
+    // If the user adjusted the clip's date in Apple Photos (> 10s delta) or either side lacks a
+    // timestamp, require an original filename match so duration + dimensions alone cannot
+    // false-match an unrelated video.
+    if let clipDate = clip.creationDate, let assetDate = candidate.creationDate {
+      dateDelta = sanitizedMatchDelta(abs(assetDate.timeIntervalSince(clipDate)))
+      if dateDelta <= 2.0 {
+        score += 60
+        hasDateMatch = true
+        hasExactDateMatch = true
+      } else if dateDelta <= 10.0 {
         score += 20
-      } else if isUnbakedSloMoCandidate {
-        score += 15
-      } else if durationDelta <= 0.15 {
-        score += 25
-      } else if durationDelta <= 0.35 {
-        score += 15
+        hasDateMatch = true
       } else {
-        score += 5
+        hasLargeDateMismatch = true
       }
+    }
 
-      // Pixel dimension match (accounting for orientation swap, or aspect ratio for Live Photos
-      // whose still image dimensions are higher-resolution than their paired .mov track).
-      let matchesDims: Bool
-      if candidate.isLivePhoto,
-        candidate.pixelWidth > 0,
-        candidate.pixelHeight > 0,
-        oriented.width > 0,
-        oriented.height > 0
-      {
-        let candidateAspect = CGFloat(candidate.pixelWidth) / CGFloat(candidate.pixelHeight)
-        let clipAspect = oriented.width / oriented.height
-        let swappedClipAspect = oriented.height / oriented.width
-        if abs(candidateAspect - clipAspect) <= 0.05
-          || abs(candidateAspect - swappedClipAspect) <= 0.05
-        {
-          matchesDims = true
-        } else {
-          matchesDims = false
-        }
+    // Duration closeness bonus.
+    if candidate.isLivePhoto {
+      score += 20
+    } else if isUnbakedSloMoCandidate {
+      score += 15
+    } else if durationDelta <= 0.15 {
+      score += 25
+    } else if durationDelta <= 0.35 {
+      score += 15
+    } else {
+      score += 5
+    }
+
+    // Pixel dimension match (accounting for orientation swap, or aspect ratio for Live Photos
+    // whose still image dimensions are higher-resolution than their paired .mov track).
+    let oriented = clip.orientedSize
+    let hasValidDimensions =
+      candidate.pixelWidth > 0
+      && candidate.pixelHeight > 0
+      && oriented.width > 0
+      && oriented.height > 0
+    let aspectRatioDelta: Double
+    if hasValidDimensions {
+      let candidateAspect = Double(candidate.pixelWidth) / Double(candidate.pixelHeight)
+      let clipAspect = Double(oriented.width) / Double(oriented.height)
+      let swappedClipAspect = Double(oriented.height) / Double(oriented.width)
+      let directAspectDelta = abs(candidateAspect - clipAspect)
+      let swappedAspectDelta = abs(candidateAspect - swappedClipAspect)
+      aspectRatioDelta = sanitizedMatchDelta(min(directAspectDelta, swappedAspectDelta))
+    } else {
+      aspectRatioDelta = .greatestFiniteMagnitude
+    }
+
+    let matchesDims: Bool
+    if candidate.isLivePhoto, hasValidDimensions {
+      if aspectRatioDelta <= 0.05 {
+        matchesDims = true
       } else {
-        let exactOrSwapped =
-          (abs(CGFloat(candidate.pixelWidth) - oriented.width) <= 2
-            && abs(CGFloat(candidate.pixelHeight) - oriented.height) <= 2)
-          || (abs(CGFloat(candidate.pixelWidth) - oriented.height) <= 2
-            && abs(CGFloat(candidate.pixelHeight) - oriented.width) <= 2)
-        matchesDims = exactOrSwapped
+        matchesDims = false
       }
+    } else {
+      let exactOrSwapped =
+        (abs(CGFloat(candidate.pixelWidth) - oriented.width) <= 2
+          && abs(CGFloat(candidate.pixelHeight) - oriented.height) <= 2)
+        || (abs(CGFloat(candidate.pixelWidth) - oriented.height) <= 2
+          && abs(CGFloat(candidate.pixelHeight) - oriented.width) <= 2)
+      matchesDims = exactOrSwapped
+    }
 
-      if matchesDims {
-        score += 15
-      } else if hasLargeDateMismatch {
-        continue
-      }
+    if matchesDims {
+      score += 15
+    } else if hasLargeDateMismatch {
+      return nil
+    }
 
-      // Filename match when provided by the Share Sheet or staged source URL. When both sides
-      // carry non-empty filenames and none of the asset's resource stems match the clip's stem,
-      // reject the candidate so adjacent camera clips cannot cross-match under Limited Access.
-      var hasNameMatch = false
-      if let clipBaseName, !clipBaseName.isEmpty {
-        let candidateStems = candidate.resourceFilenames()
-          .map { Self.normalizedMediaStem(for: $0) }
-          .filter { !$0.isEmpty }
-        if !candidateStems.isEmpty {
-          if candidateStems.contains(clipBaseName) {
-            hasNameMatch = true
-            score += 50
-          } else {
-            continue
-          }
+    // Filename match when provided by the Share Sheet or staged source URL. When both sides
+    // carry non-empty filenames and none of the asset's resource stems match the clip's stem,
+    // reject the candidate so adjacent camera clips cannot cross-match under Limited Access.
+    var hasNameMatch = false
+    if let clipBaseName, !clipBaseName.isEmpty {
+      let candidateStems = normalizedCandidateStems(
+        for: candidate,
+        cache: &cachedCandidateStems
+      )
+      if !candidateStems.isEmpty {
+        if candidateStems.contains(clipBaseName) {
+          hasNameMatch = true
+          score += 50
+        } else {
+          return nil
         }
       }
+    }
 
-      if !hasDateMatch, !hasNameMatch {
-        continue
+    if !hasDateMatch, !hasNameMatch {
+      return nil
+    }
+
+    if isUnbakedSloMoCandidate, !hasNameMatch, !(hasExactDateMatch && matchesDims) {
+      return nil
+    }
+
+    // Reusing an already-claimed PHAsset is reserved for true duplicate selections (such as the
+    // same clip shared initially and picked again via Add Video). Under Limited Photo Access,
+    // out-of-scope burst siblings are hidden by PhotoKit, so unnamed clips without a verified
+    // filename match must never duplicate-claim an already-claimed PHAsset.
+    if isClaimed, !hasNameMatch {
+      guard authorizationStatus == .authorized else {
+        return nil
       }
 
-      if isUnbakedSloMoCandidate, !hasNameMatch, !(hasExactDateMatch && matchesDims) {
-        continue
-      }
-
-      // Reusing an already-claimed PHAsset is reserved for true duplicate selections (such as the
-      // same clip shared initially and picked again via Add Video).
-      if isClaimed {
-        let closeDuration: Bool
-        if candidate.isLivePhoto || isUnbakedSloMoCandidate {
-          closeDuration = true
-        } else {
+      let closeDuration: Bool
+      if candidate.isLivePhoto {
+        if candidate.duration > 0 {
           closeDuration = durationDelta <= 0.15
+        } else {
+          closeDuration = true
         }
-
-        let hasExactUnnamedDuplicateMatch = hasExactDateMatch && closeDuration && matchesDims
-        if !hasNameMatch, !hasExactUnnamedDuplicateMatch {
-          continue
-        }
+      } else if isUnbakedSloMoCandidate {
+        closeDuration = true
+      } else {
+        closeDuration = durationDelta <= 0.15
       }
 
-      if score > bestScore {
-        bestScore = score
-        bestCandidate = candidate
+      let hasTightUnnamedDuplicateDate = dateDelta <= 1.0
+      let hasExactUnnamedDuplicateMatch =
+        hasTightUnnamedDuplicateDate && closeDuration && matchesDims
+      if !hasExactUnnamedDuplicateMatch {
+        return nil
       }
     }
 
     // Require a reasonable confidence threshold to avoid mis-matching unrelated clips.
-    if bestScore >= 40 {
-      return bestCandidate
-    } else {
+    guard score >= 40 else {
       return nil
     }
+
+    let comparableDurationDelta: TimeInterval
+    if candidate.isLivePhoto, candidate.duration <= 0 {
+      comparableDurationDelta = .greatestFiniteMagnitude
+    } else {
+      comparableDurationDelta = sanitizedMatchDelta(durationDelta)
+    }
+
+    return CandidateMatchEvaluation(
+      score: score,
+      hasNameMatch: hasNameMatch,
+      dateDelta: dateDelta,
+      comparableDurationDelta: comparableDurationDelta,
+      aspectRatioDelta: aspectRatioDelta
+    )
+  }
+
+  private nonisolated static func bestMatchingCandidate(
+    for clip: ClipItem,
+    candidates: [PhotoAssetCandidate],
+    claimed: Set<String>,
+    allowClaimedDuplicates: Bool,
+    authorizationStatus: PHAuthorizationStatus,
+    cachedCandidateStems: inout [String: [String]]
+  ) -> PhotoAssetCandidate? {
+    let clipBaseName = clip.filename.map { Self.normalizedMediaStem(for: $0) }
+
+    var bestCandidate: PhotoAssetCandidate?
+    var bestEvaluation: CandidateMatchEvaluation?
+
+    for candidate in candidates {
+      let isClaimed = claimed.contains(candidate.localIdentifier)
+      guard
+        let evaluation = evaluateCandidateMatch(
+          for: clip,
+          clipBaseName: clipBaseName,
+          candidate: candidate,
+          isClaimed: isClaimed,
+          allowClaimedDuplicates: allowClaimedDuplicates,
+          authorizationStatus: authorizationStatus,
+          cachedCandidateStems: &cachedCandidateStems
+        )
+      else {
+        continue
+      }
+
+      if let currentBest = bestEvaluation {
+        if isBetterMatchEvaluation(evaluation, than: currentBest) {
+          bestEvaluation = evaluation
+          bestCandidate = candidate
+        }
+      } else {
+        bestEvaluation = evaluation
+        bestCandidate = candidate
+      }
+    }
+
+    return bestCandidate
   }
 
   // MARK: - NSItemProvider Extraction Helpers
