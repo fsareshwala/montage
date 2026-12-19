@@ -1279,7 +1279,16 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     var writeStartedIterator = writeStartedStream.makeAsyncIterator()
     _ = await writeStartedIterator.next()
 
-    #expect(FileManager.default.fileExists(atPath: expectedPartialURL.path) == true)
+    let activeStagingFiles = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter {
+      entry in
+      if entry.hasPrefix(".livephoto-tmp-"), entry.hasSuffix("-00_IMG_4567.MOV") {
+        return true
+      } else {
+        return false
+      }
+    }
+    #expect(activeStagingFiles.count == 1)
+    #expect(FileManager.default.fileExists(atPath: expectedPartialURL.path) == false)
 
     extractTask.cancel()
     await #expect(throws: CancellationError.self) {
@@ -1287,6 +1296,11 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     }
     #expect(postBindCancelledIDs.value == [77])
     #expect(FileManager.default.fileExists(atPath: expectedPartialURL.path) == false)
+    let remainingAfterCancel = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter
+    { entry in
+      return entry.hasPrefix(".livephoto-tmp-")
+    }
+    #expect(remainingAfterCancel.isEmpty == true)
 
     // Late PhotoKit chunk or completion callbacks after cancellation must not recreate the file or
     // double-resume the continuation.
@@ -1345,6 +1359,170 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     }
     #expect(preBindCancelledIDs.value == [88])
     #expect(FileManager.default.fileExists(atPath: fallbackPartialURL.path) == false)
+    let remainingAfterPreBind = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter
+    { entry in
+      return entry.hasPrefix(".livephoto-tmp-")
+    }
+    #expect(remainingAfterPreBind.isEmpty == true)
+  }
+
+  @Test("LivePhotoVideoExtractor isolates fallback PHAsset output from late callbacks of a cancelled primary PHLivePhoto stream")
+  func livePhotoVideoExtractorIsolatesFallbackDestinationFromLatePrimaryCallbacks() async throws {
+    let fixtureDir = try TestVideoFixtureFactory.makeTempDirectory(
+      named: "LivePhotoFallbackFixture"
+    )
+    let stagingDir = try TestVideoFixtureFactory.makeTempDirectory(
+      named: "LivePhotoFallbackStaging"
+    )
+    defer {
+      try? FileManager.default.removeItem(at: fixtureDir)
+      try? FileManager.default.removeItem(at: stagingDir)
+    }
+
+    let validVideoURL = try await TestVideoFixtureFactory.makeVideo(
+      in: fixtureDir,
+      filename: "fallback_valid.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 1.5,
+      color: .green,
+      includeAudio: true
+    )
+    let validVideoData = try Data(contentsOf: validVideoURL)
+    #expect(validVideoData.count > 64)
+
+    let firstBoundary = validVideoData.count / 3
+    let secondBoundary = (validVideoData.count * 2) / 3
+    let fallbackChunk1 = validVideoData.subdata(in: 0..<firstBoundary)
+    let fallbackChunk2 = validVideoData.subdata(in: firstBoundary..<secondBoundary)
+    let fallbackChunk3 = validVideoData.subdata(in: secondBoundary..<validVideoData.count)
+
+    // Pre-populate a stale placeholder at `destinationURL` to verify atomic staging promotion
+    // replaces pre-existing destination files cleanly only upon fallback completion.
+    let expectedDestinationURL = stagingDir.appendingPathComponent("00_IMG_9001.MOV")
+    try Data([0xDE, 0xAD]).write(to: expectedDestinationURL)
+
+    let cancelledRequestIDs = LockedValue<[PHAssetResourceDataRequestID]>([])
+    let latePrimaryChunkHandler = LockedValue<(@Sendable (Data) -> Void)?>(nil)
+    let latePrimaryCompletionHandler = LockedValue<(@Sendable ((any Error)?) -> Void)?>(nil)
+    let fallbackDataHandlerBox = LockedValue<(@Sendable (Data) -> Void)?>(nil)
+    let fallbackCompletionBox = LockedValue<(@Sendable ((any Error)?) -> Void)?>(nil)
+    let shouldFailNextChunkWrite = LockedValue(false)
+    let (fallbackMidStream, fallbackMidStreamContinuation) = AsyncStream<Void>.makeStream()
+
+    let extractor = LivePhotoVideoExtractor(
+      providerResourceResolver: { _ in
+        return LivePhotoVideoExtractor.PairedVideoResourceHandle(
+          rawFilename: "IMG_9001.MOV",
+          requestData: { dataHandler, completion in
+            latePrimaryChunkHandler.value = dataHandler
+            latePrimaryCompletionHandler.value = completion
+
+            // Write chunk 1 normally, then fail mid-stream on chunk 2 so primary calls
+            // `requestBox.cancel()`, aborts its staging file, and throws into PhotoKit fallback.
+            dataHandler(Data([0x01, 0x02, 0x03, 0x04]))
+            shouldFailNextChunkWrite.value = true
+            dataHandler(Data([0xEE, 0xFF]))
+            return 101
+          }
+        )
+      },
+      fallbackAssetResourceResolver: { localIdentifier in
+        #expect(localIdentifier == "ASSET-LIVE-9001")
+        return LivePhotoVideoExtractor.PairedVideoResourceHandle(
+          rawFilename: "IMG_9001.MOV",
+          requestData: { dataHandler, completion in
+            fallbackDataHandlerBox.value = dataHandler
+            fallbackCompletionBox.value = completion
+            dataHandler(fallbackChunk1)
+            fallbackMidStreamContinuation.yield()
+            return 202
+          }
+        )
+      },
+      cancelDataRequestHandler: { requestID in
+        cancelledRequestIDs.withLock { ids in
+          ids.append(requestID)
+        }
+      },
+      chunkWriteHandler: { fileHandle, chunk in
+        if shouldFailNextChunkWrite.value {
+          shouldFailNextChunkWrite.value = false
+          throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO))
+        }
+
+        try fileHandle.write(contentsOf: chunk)
+      }
+    )
+
+    let extractTask = Task {
+      return try await extractor.extractPairedVideo(
+        from: NSItemProvider(),
+        assetLocalIdentifier: "ASSET-LIVE-9001",
+        allowPhotoLibraryFallback: true,
+        index: 0,
+        destinationDirectory: stagingDir
+      )
+    }
+
+    var midStreamIterator = fallbackMidStream.makeAsyncIterator()
+    _ = await midStreamIterator.next()
+
+    // Primary request 101 failed mid-stream and was cancelled; fallback request 202 is now
+    // actively writing to its own unique `.livephoto-tmp-*` staging file.
+    #expect(cancelledRequestIDs.value == [101])
+    let midStreamStagingFiles = try FileManager.default.contentsOfDirectory(atPath: stagingDir.path)
+      .filter { entry in
+        return entry.hasPrefix(".livephoto-tmp-")
+      }
+    #expect(midStreamStagingFiles.count == 1)
+
+    // 1. Fire late PhotoKit chunk and completion callbacks from the cancelled primary request
+    // *while* the fallback stream is actively writing.
+    latePrimaryChunkHandler.value?(Data([0x99, 0x88]))
+    latePrimaryCompletionHandler.value?(
+      NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError)
+    )
+
+    // Fallback's active staging file must remain intact.
+    let postLateCallbackStagingFiles = try FileManager.default.contentsOfDirectory(
+      atPath: stagingDir.path
+    ).filter { entry in
+      return entry.hasPrefix(".livephoto-tmp-")
+    }
+    #expect(postLateCallbackStagingFiles == midStreamStagingFiles)
+
+    // Complete the fallback stream and promote its staging file to `00_IMG_9001.MOV`.
+    fallbackDataHandlerBox.value?(fallbackChunk2)
+    fallbackDataHandlerBox.value?(fallbackChunk3)
+    fallbackCompletionBox.value?(nil)
+
+    let extracted = try await extractTask.value
+    #expect(extracted.copiedURL == expectedDestinationURL)
+    #expect(extracted.originalFilename == "IMG_9001.MOV")
+
+    // 2. Fire additional late callbacks from the cancelled primary request *after* fallback has
+    // promoted its output to `destinationURL` and finished.
+    latePrimaryChunkHandler.value?(Data([0x77]))
+    latePrimaryCompletionHandler.value?(nil)
+
+    #expect(cancelledRequestIDs.value == [101])
+    #expect(FileManager.default.fileExists(atPath: extracted.copiedURL.path) == true)
+    #expect(try Data(contentsOf: extracted.copiedURL) == validVideoData)
+
+    let leftoverStagingFiles = try FileManager.default.contentsOfDirectory(atPath: stagingDir.path)
+      .filter { entry in
+        return entry.hasPrefix(".livephoto-tmp-")
+      }
+    #expect(leftoverStagingFiles.isEmpty == true)
+
+    // Verify the promoted fallback `.mov` file at `destinationURL` loads cleanly via AVFoundation.
+    let loadedAsset = AVURLAsset(url: extracted.copiedURL)
+    let videoTracks = try await loadedAsset.loadTracks(withMediaType: .video)
+    let audioTracks = try await loadedAsset.loadTracks(withMediaType: .audio)
+    let loadedDuration = try await loadedAsset.load(.duration)
+    #expect(videoTracks.count == 1)
+    #expect(audioTracks.count == 1)
+    #expect(abs(loadedDuration.seconds - 1.5) < 0.1)
   }
 
   @Test("MontagePreviewView preserves active player on unchanged foreground refresh, tears down before rebuilding on setting or Slo-Mo changes, and cancels superseded rapid builds")

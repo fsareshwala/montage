@@ -628,12 +628,15 @@ public nonisolated final class LivePhotoVideoExtractor: LivePhotoVideoExtracting
     @Sendable (String) -> PairedVideoResourceHandle?
   typealias DataRequestCancelHandler =
     @Sendable (PHAssetResourceDataRequestID) -> Void
+  typealias ChunkWriteHandler =
+    @Sendable (FileHandle, Data) throws -> Void
 
   public static let shared = LivePhotoVideoExtractor()
 
   private let customProviderResourceResolver: ProviderResourceResolver?
   private let customFallbackAssetResourceResolver: FallbackAssetResourceResolver?
   private let cancelDataRequestHandler: DataRequestCancelHandler
+  private let chunkWriteHandler: ChunkWriteHandler
 
   public init() {
     self.customProviderResourceResolver = nil
@@ -643,16 +646,23 @@ public nonisolated final class LivePhotoVideoExtractor: LivePhotoVideoExtracting
         PHAssetResourceManager.default().cancelDataRequest(requestID)
       }
     }
+    self.chunkWriteHandler = { fileHandle, chunk in
+      try fileHandle.write(contentsOf: chunk)
+    }
   }
 
   init(
     providerResourceResolver: ProviderResourceResolver? = nil,
     fallbackAssetResourceResolver: FallbackAssetResourceResolver? = nil,
-    cancelDataRequestHandler: @escaping DataRequestCancelHandler
+    cancelDataRequestHandler: @escaping DataRequestCancelHandler,
+    chunkWriteHandler: @escaping ChunkWriteHandler = { fileHandle, chunk in
+      try fileHandle.write(contentsOf: chunk)
+    }
   ) {
     self.customProviderResourceResolver = providerResourceResolver
     self.customFallbackAssetResourceResolver = fallbackAssetResourceResolver
     self.cancelDataRequestHandler = cancelDataRequestHandler
+    self.chunkWriteHandler = chunkWriteHandler
   }
 
   public func isLivePhotoProvider(_ provider: NSItemProvider) -> Bool {
@@ -840,22 +850,24 @@ public nonisolated final class LivePhotoVideoExtractor: LivePhotoVideoExtracting
       baseName = rawStem
     }
 
-    let destinationURL = destinationDirectory.appendingPathComponent(
-      String(format: "%02d_%@.%@", index, baseName, fileExtension)
-    )
-    if FileManager.default.fileExists(atPath: destinationURL.path) {
-      try FileManager.default.removeItem(at: destinationURL)
-    }
+    let destinationFilename = String(format: "%02d_%@.%@", index, baseName, fileExtension)
+    let destinationURL = destinationDirectory.appendingPathComponent(destinationFilename)
+    let stagingFilename = ".livephoto-tmp-\(UUID().uuidString)-\(destinationFilename)"
+    let stagingURL = destinationDirectory.appendingPathComponent(stagingFilename)
 
-    guard FileManager.default.createFile(atPath: destinationURL.path, contents: nil) else {
+    guard FileManager.default.createFile(atPath: stagingURL.path, contents: nil) else {
       throw VideoMergeError.unreadableVideo
     }
 
     let fileSink: ResourceDataFileSink
     do {
-      fileSink = try ResourceDataFileSink(destinationURL: destinationURL)
+      fileSink = try ResourceDataFileSink(
+        stagingURL: stagingURL,
+        destinationURL: destinationURL,
+        chunkWriteHandler: chunkWriteHandler
+      )
     } catch {
-      try? FileManager.default.removeItem(at: destinationURL)
+      try? FileManager.default.removeItem(at: stagingURL)
       throw error
     }
 
@@ -898,13 +910,14 @@ public nonisolated final class LivePhotoVideoExtractor: LivePhotoVideoExtracting
               }
 
               if let error {
+                requestBox.cancel()
                 fileSink.abortAndRemoveFile()
                 once.resume(throwing: error)
                 return
               }
 
               do {
-                try fileSink.finishAndClose()
+                try fileSink.closeWritableHandle()
                 once.resume(returning: ())
               } catch {
                 fileSink.abortAndRemoveFile()
@@ -919,6 +932,9 @@ public nonisolated final class LivePhotoVideoExtractor: LivePhotoVideoExtracting
         fileSink.abortAndRemoveFile()
         continuationBox.value?.resume(throwing: CancellationError())
       }
+
+      try Task.checkCancellation()
+      try fileSink.finishAndClose()
     } catch {
       fileSink.abortAndRemoveFile()
       throw error
@@ -930,20 +946,35 @@ public nonisolated final class LivePhotoVideoExtractor: LivePhotoVideoExtracting
 
 private nonisolated final class ResourceDataFileSink: @unchecked Sendable {
   private let lock = NSLock()
+  private let stagingURL: URL
   private let destinationURL: URL
+  private let chunkWriteHandler: LivePhotoVideoExtractor.ChunkWriteHandler
   private var fileHandle: FileHandle?
   private var recordedError: (any Error)?
   private var isClosed = false
+  private var isAborted = false
+  private var hasPromoted = false
+  private var hasRemovedStagingFile = false
 
-  init(destinationURL: URL) throws {
+  init(
+    stagingURL: URL,
+    destinationURL: URL,
+    chunkWriteHandler: @escaping LivePhotoVideoExtractor.ChunkWriteHandler
+  ) throws {
+    self.stagingURL = stagingURL
     self.destinationURL = destinationURL
-    self.fileHandle = try FileHandle(forWritingTo: destinationURL)
+    self.chunkWriteHandler = chunkWriteHandler
+    self.fileHandle = try FileHandle(forWritingTo: stagingURL)
   }
 
   func append(_ chunk: Data) -> (any Error)? {
     lock.lock()
     defer {
       lock.unlock()
+    }
+
+    if isAborted {
+      return CancellationError()
     }
 
     if isClosed {
@@ -954,17 +985,51 @@ private nonisolated final class ResourceDataFileSink: @unchecked Sendable {
       return recordedError
     }
 
+    guard let activeHandle = fileHandle else {
+      return VideoMergeError.unreadableVideo
+    }
+
     do {
-      try fileHandle?.write(contentsOf: chunk)
+      try chunkWriteHandler(activeHandle, chunk)
       return nil
     } catch {
       recordedError = error
+      fileHandle = nil
+      isClosed = true
+      try? activeHandle.close()
+      removeStagingFileLocked()
+      return error
+    }
+  }
+
+  func closeWritableHandle() throws {
+    lock.lock()
+    defer {
+      lock.unlock()
+    }
+
+    if isAborted {
+      throw CancellationError()
+    }
+
+    if let recordedError {
       let activeHandle = fileHandle
       fileHandle = nil
       isClosed = true
       try? activeHandle?.close()
-      try? FileManager.default.removeItem(at: destinationURL)
-      return error
+      removeStagingFileLocked()
+      throw recordedError
+    }
+
+    let activeHandle = fileHandle
+    fileHandle = nil
+    isClosed = true
+    do {
+      try activeHandle?.close()
+    } catch {
+      recordedError = error
+      removeStagingFileLocked()
+      throw error
     }
   }
 
@@ -974,30 +1039,71 @@ private nonisolated final class ResourceDataFileSink: @unchecked Sendable {
       lock.unlock()
     }
 
+    if isAborted {
+      removeStagingFileLocked()
+      throw CancellationError()
+    }
+
     if let recordedError {
       let activeHandle = fileHandle
       fileHandle = nil
       isClosed = true
       try? activeHandle?.close()
-      try? FileManager.default.removeItem(at: destinationURL)
+      removeStagingFileLocked()
       throw recordedError
+    }
+
+    if hasPromoted {
+      return
     }
 
     let activeHandle = fileHandle
     fileHandle = nil
     isClosed = true
-    try activeHandle?.close()
+    do {
+      try activeHandle?.close()
+      try promoteStagingFileLocked()
+      hasPromoted = true
+      hasRemovedStagingFile = true
+    } catch {
+      recordedError = error
+      removeStagingFileLocked()
+      throw error
+    }
   }
 
   func abortAndRemoveFile() {
     lock.lock()
+    isAborted = true
     let activeHandle = fileHandle
     fileHandle = nil
     isClosed = true
-    lock.unlock()
-
     try? activeHandle?.close()
-    try? FileManager.default.removeItem(at: destinationURL)
+    removeStagingFileLocked()
+    lock.unlock()
+  }
+
+  private func promoteStagingFileLocked() throws {
+    if FileManager.default.fileExists(atPath: destinationURL.path) {
+      _ = try FileManager.default.replaceItemAt(destinationURL, withItemAt: stagingURL)
+    } else {
+      do {
+        try FileManager.default.moveItem(at: stagingURL, to: destinationURL)
+      } catch let error as NSError
+        where error.domain == NSCocoaErrorDomain && error.code == NSFileWriteFileExistsError
+      {
+        _ = try FileManager.default.replaceItemAt(destinationURL, withItemAt: stagingURL)
+      }
+    }
+  }
+
+  private func removeStagingFileLocked() {
+    if hasRemovedStagingFile || hasPromoted {
+      return
+    }
+
+    hasRemovedStagingFile = true
+    try? FileManager.default.removeItem(at: stagingURL)
   }
 }
 
