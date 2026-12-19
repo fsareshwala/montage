@@ -646,6 +646,8 @@ public nonisolated final class LivePhotoVideoExtractor: LivePhotoVideoExtracting
           destinationDirectory: destinationDirectory
         )
       }
+    } catch is CancellationError {
+      throw CancellationError()
     } catch {
       if !allowPhotoLibraryFallback || assetLocalIdentifier == nil {
         throw error
@@ -682,24 +684,53 @@ public nonisolated final class LivePhotoVideoExtractor: LivePhotoVideoExtracting
     return resources.first(where: { $0.type == .pairedVideo })
   }
 
-  private func loadLivePhotoObject(
+  func loadLivePhotoObject(
     from provider: NSItemProvider
   ) async throws -> UncheckedSendableBox<PHLivePhoto> {
-    try await withCheckedThrowingContinuation { continuation in
-      let once = OnceThrowingContinuation(continuation)
-      _ = provider.loadObject(ofClass: PHLivePhoto.self) { object, error in
-        if let error {
-          once.resume(throwing: error)
+    try Task.checkCancellation()
+    let progressBox = CancellableProgressBox()
+    let continuationBox = LockedValue<OnceThrowingContinuation<UncheckedSendableBox<PHLivePhoto>>?>(
+      nil
+    )
+
+    return try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        let once = OnceThrowingContinuation(continuation)
+        continuationBox.value = once
+        if progressBox.hasCancelled || Task.isCancelled {
+          once.resume(throwing: CancellationError())
           return
         }
 
-        guard let livePhoto = object as? PHLivePhoto else {
-          once.resume(throwing: VideoMergeError.unreadableVideo)
-          return
-        }
+        let progress = provider.loadObject(ofClass: PHLivePhoto.self) { object, error in
+          if progressBox.hasCancelled {
+            once.resume(throwing: CancellationError())
+            return
+          }
 
-        once.resume(returning: UncheckedSendableBox(livePhoto))
+          if let error {
+            let nsError = error as NSError
+            if nsError.domain == NSCocoaErrorDomain, nsError.code == NSUserCancelledError {
+              once.resume(throwing: CancellationError())
+            } else {
+              once.resume(throwing: error)
+            }
+
+            return
+          }
+
+          guard let livePhoto = object as? PHLivePhoto else {
+            once.resume(throwing: VideoMergeError.unreadableVideo)
+            return
+          }
+
+          once.resume(returning: UncheckedSendableBox(livePhoto))
+        }
+        progressBox.bind(progress)
       }
+    } onCancel: {
+      progressBox.cancel()
+      continuationBox.value?.resume(throwing: CancellationError())
     }
   }
 
@@ -708,6 +739,7 @@ public nonisolated final class LivePhotoVideoExtractor: LivePhotoVideoExtracting
     index: Int,
     destinationDirectory: URL
   ) async throws -> (copiedURL: URL, originalFilename: String) {
+    try Task.checkCancellation()
     let rawFilename =
       PhotoAssetResourceCompatibility.shared.filename(for: resource) ?? "LivePhoto.mov"
     let rawURL = URL(fileURLWithPath: rawFilename)
@@ -734,22 +766,47 @@ public nonisolated final class LivePhotoVideoExtractor: LivePhotoVideoExtracting
     }
 
     let resourceBox = UncheckedSendableBox(resource)
-    try await withCheckedThrowingContinuation {
-      (continuation: CheckedContinuation<Void, Error>) in
-      let once = OnceThrowingContinuation(continuation)
-      let options = PHAssetResourceRequestOptions()
-      options.isNetworkAccessAllowed = true
-      PHAssetResourceManager.default().writeData(
-        for: resourceBox.value,
-        toFile: destinationURL,
-        options: options
-      ) { error in
-        if let error {
-          once.resume(throwing: error)
-        } else {
-          once.resume(returning: ())
+    let cancelledFlag = LockedValue(false)
+    let continuationBox = LockedValue<OnceThrowingContinuation<Void>?>(nil)
+
+    do {
+      try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation {
+          (continuation: CheckedContinuation<Void, Error>) in
+          let once = OnceThrowingContinuation(continuation)
+          continuationBox.value = once
+          if cancelledFlag.value || Task.isCancelled {
+            once.resume(throwing: CancellationError())
+            return
+          }
+
+          let options = PHAssetResourceRequestOptions()
+          options.isNetworkAccessAllowed = true
+          PHAssetResourceManager.default().writeData(
+            for: resourceBox.value,
+            toFile: destinationURL,
+            options: options
+          ) { error in
+            if cancelledFlag.value {
+              try? FileManager.default.removeItem(at: destinationURL)
+              once.resume(throwing: CancellationError())
+              return
+            }
+
+            if let error {
+              once.resume(throwing: error)
+            } else {
+              once.resume(returning: ())
+            }
+          }
         }
+      } onCancel: {
+        cancelledFlag.value = true
+        continuationBox.value?.resume(throwing: CancellationError())
       }
+    } catch {
+      try? FileManager.default.removeItem(at: destinationURL)
+      throw error
     }
 
     return (copiedURL: destinationURL, originalFilename: rawFilename)
@@ -814,7 +871,7 @@ nonisolated final class LockedValue<Value: Sendable>: @unchecked Sendable {
   }
 }
 
-private nonisolated final class OnceContinuation<Value: Sendable>: @unchecked Sendable {
+nonisolated final class OnceContinuation<Value: Sendable>: @unchecked Sendable {
   private let lock = NSLock()
   private var continuation: CheckedContinuation<Value, Never>?
 
@@ -831,7 +888,7 @@ private nonisolated final class OnceContinuation<Value: Sendable>: @unchecked Se
   }
 }
 
-private nonisolated final class OnceThrowingContinuation<Value: Sendable>: @unchecked Sendable {
+nonisolated final class OnceThrowingContinuation<Value: Sendable>: @unchecked Sendable {
   private let lock = NSLock()
   private var continuation: CheckedContinuation<Value, Error>?
 
@@ -853,5 +910,100 @@ private nonisolated final class OnceThrowingContinuation<Value: Sendable>: @unch
     continuation = nil
     lock.unlock()
     pending?.resume(throwing: error)
+  }
+}
+
+/// Lock-protected `Progress` cancellation handle that cancels immediately even when task
+/// cancellation races ahead of `NSItemProvider` returning its `Progress` object.
+nonisolated final class CancellableProgressBox: @unchecked Sendable {
+  private let lock = NSLock()
+  private var progress: Progress?
+  private var isCancelled = false
+
+  var hasCancelled: Bool {
+    lock.lock()
+    defer {
+      lock.unlock()
+    }
+
+    return isCancelled
+  }
+
+  func bind(_ newProgress: Progress?) {
+    var shouldCancelImmediately = false
+    lock.lock()
+    if isCancelled {
+      shouldCancelImmediately = true
+    } else {
+      progress = newProgress
+    }
+
+    lock.unlock()
+
+    if shouldCancelImmediately {
+      newProgress?.cancel()
+    }
+  }
+
+  func cancel() {
+    let activeProgress: Progress?
+    lock.lock()
+    isCancelled = true
+    activeProgress = progress
+    progress = nil
+    lock.unlock()
+
+    activeProgress?.cancel()
+  }
+}
+
+/// Lock-protected PhotoKit request-ID cancellation handle supporting both pre-bind and post-bind
+/// cancellation without losing the request identifier.
+nonisolated final class CancellableRequestIDBox<RequestID: Sendable>: @unchecked Sendable {
+  private let lock = NSLock()
+  private var requestID: RequestID?
+  private var isCancelled = false
+  private let cancelHandler: @Sendable (RequestID) -> Void
+
+  init(cancelHandler: @escaping @Sendable (RequestID) -> Void) {
+    self.cancelHandler = cancelHandler
+  }
+
+  var hasCancelled: Bool {
+    lock.lock()
+    defer {
+      lock.unlock()
+    }
+
+    return isCancelled
+  }
+
+  func bind(_ newRequestID: RequestID) {
+    var idToCancel: RequestID?
+    lock.lock()
+    if isCancelled {
+      idToCancel = newRequestID
+    } else {
+      requestID = newRequestID
+    }
+
+    lock.unlock()
+
+    if let idToCancel {
+      cancelHandler(idToCancel)
+    }
+  }
+
+  func cancel() {
+    let idToCancel: RequestID?
+    lock.lock()
+    isCancelled = true
+    idToCancel = requestID
+    requestID = nil
+    lock.unlock()
+
+    if let idToCancel {
+      cancelHandler(idToCancel)
+    }
   }
 }
