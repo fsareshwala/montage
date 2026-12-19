@@ -198,7 +198,36 @@ final class ClipPreviewViewController: UIViewController {
       return sourceAsset
     }
 
-    let videoTrackRange = (try? await sourceVideoTrack.load(.timeRange)) ?? .invalid
+    async let assetDurationTask = sourceAsset.load(.duration)
+    async let rawVideoRangeTask = sourceVideoTrack.load(.timeRange)
+    async let videoSegmentsTask = sourceVideoTrack.load(.segments)
+    let videoTrackRange: CMTimeRange
+    if let assetDuration = try? await assetDurationTask,
+      let rawVideoRange = try? await rawVideoRangeTask
+    {
+      let videoSegments = (try? await videoSegmentsTask) ?? []
+      videoTrackRange =
+        VideoMergeEngine.effectiveVideoTimeRange(
+          trackTimeRange: rawVideoRange,
+          segments: videoSegments,
+          assetDuration: assetDuration
+        ) ?? rawVideoRange
+    } else {
+      videoTrackRange = (try? await sourceVideoTrack.load(.timeRange)) ?? .invalid
+    }
+
+    let clampedSegments = TimeScaledSegment.clampedSegments(
+      segments,
+      to: videoTrackRange,
+      timescale: MergeConfiguration.compositionTimescale
+    )
+    let hasScaledSegment = clampedSegments.contains { segment in
+      return segment.isTimeScaled
+    }
+    guard hasScaledSegment else {
+      return sourceAsset
+    }
+
     let preferredTransform =
       (try? await sourceVideoTrack.load(.preferredTransform)) ?? clip.preferredTransform
 
@@ -250,33 +279,9 @@ final class ClipPreviewViewController: UIViewController {
     }
 
     var cursor = CMTime.zero
-    for segment in segments {
-      let effectiveSource: CMTimeRange
-      let effectiveTargetDuration: CMTime
-      if videoTrackRange.isValid, videoTrackRange.duration.isNumeric {
-        let clamped = segment.sourceRange.intersection(videoTrackRange)
-        guard
-          clamped.isValid,
-          clamped.duration.isNumeric,
-          CMTimeCompare(clamped.duration, .zero) > 0
-        else {
-          continue
-        }
-
-        effectiveSource = clamped
-        if CMTimeCompare(clamped.duration, segment.sourceRange.duration) == 0 {
-          effectiveTargetDuration = segment.targetDuration
-        } else {
-          let ratio = clamped.duration.seconds / max(0.0001, segment.sourceRange.duration.seconds)
-          effectiveTargetDuration = CMTime(
-            seconds: max(0.001, segment.targetDuration.seconds * ratio),
-            preferredTimescale: 600
-          )
-        }
-      } else {
-        effectiveSource = segment.sourceRange
-        effectiveTargetDuration = segment.targetDuration
-      }
+    for segment in clampedSegments {
+      let effectiveSource = segment.sourceRange
+      let effectiveTargetDuration = segment.targetDuration
 
       guard (try? compVideoTrack.insertTimeRange(effectiveSource, of: sourceVideoTrack, at: cursor))
         != nil

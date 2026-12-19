@@ -350,6 +350,97 @@ public nonisolated struct TimeScaledSegment: Sendable, Equatable {
       return nil
     }
   }
+
+  /// Clamps `segments` against an active source `videoTimeRange`, proportionally scaling each
+  /// segment's `targetDuration` when `sourceRange` only partially overlaps `videoTimeRange`.
+  public static func clampedSegments(
+    _ segments: [TimeScaledSegment],
+    to videoTimeRange: CMTimeRange,
+    timescale: CMTimeScale = 600
+  ) -> [TimeScaledSegment] {
+    let shouldClampToVideoRange =
+      videoTimeRange.isValid
+      && videoTimeRange.duration.isNumeric
+      && CMTimeCompare(videoTimeRange.duration, .zero) > 0
+
+    var clamped: [TimeScaledSegment] = []
+    clamped.reserveCapacity(segments.count)
+    let minimumScaledSeconds = max(0.001, 1.0 / Double(max(1, timescale)))
+
+    for segment in segments {
+      guard
+        segment.sourceRange.isValid,
+        segment.sourceRange.duration.isNumeric,
+        CMTimeCompare(segment.sourceRange.duration, .zero) > 0,
+        segment.targetDuration.isValid,
+        segment.targetDuration.isNumeric,
+        CMTimeCompare(segment.targetDuration, .zero) > 0
+      else {
+        continue
+      }
+
+      if shouldClampToVideoRange {
+        let intersection = CMTimeRangeGetIntersection(
+          segment.sourceRange,
+          otherRange: videoTimeRange
+        )
+        guard
+          intersection.isValid,
+          !intersection.isEmpty,
+          intersection.duration.isNumeric,
+          CMTimeCompare(intersection.duration, .zero) > 0
+        else {
+          continue
+        }
+
+        let effectiveTargetDuration: CMTime
+        if CMTimeCompare(intersection.duration, segment.sourceRange.duration) == 0 {
+          effectiveTargetDuration = segment.targetDuration
+        } else {
+          let ratio =
+            intersection.duration.seconds / max(0.0001, segment.sourceRange.duration.seconds)
+          effectiveTargetDuration = CMTime(
+            seconds: max(minimumScaledSeconds, segment.targetDuration.seconds * ratio),
+            preferredTimescale: timescale
+          )
+        }
+
+        guard
+          effectiveTargetDuration.isValid,
+          effectiveTargetDuration.isNumeric,
+          CMTimeCompare(effectiveTargetDuration, .zero) > 0
+        else {
+          continue
+        }
+
+        clamped.append(
+          TimeScaledSegment(
+            sourceRange: intersection,
+            targetDuration: effectiveTargetDuration
+          )
+        )
+      } else {
+        clamped.append(segment)
+      }
+    }
+
+    return clamped
+  }
+
+  /// Sums the target playback durations of `segments`.
+  public static func totalTargetDuration(of segments: [TimeScaledSegment]) -> CMTime {
+    var total = CMTime.zero
+    for segment in segments {
+      if segment.targetDuration.isValid,
+        segment.targetDuration.isNumeric,
+        CMTimeCompare(segment.targetDuration, .zero) > 0
+      {
+        total = CMTimeAdd(total, segment.targetDuration)
+      }
+    }
+
+    return total
+  }
 }
 
 // MARK: - Video Composition Builder Compatibility
