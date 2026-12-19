@@ -1154,38 +1154,117 @@ public nonisolated final class PhotoAssetResourceCompatibility: Sendable {
     return component
   }
 
-  /// Extracts a safe local base name and extension for staging files inside a flat directory,
-  /// substituting `fallbackBaseName` when no real filename stem is present.
+  public static let maxStagedBaseNameUTF16Count = 64
+  public static let maxStagedBaseNameUTF8Count = 120
+  public static let maxStagedExtensionLength = 16
+
+  /// Extracts a safe, length-bounded local base name and extension for staging files inside a flat
+  /// directory without splitting Unicode extended grapheme clusters, substituting `fallbackBaseName`
+  /// when no usable filename stem remains.
   public static func stagedFileComponents(
     for sanitizedFilename: String?,
     fallbackBaseName: String,
     defaultExtension: String = "mov"
   ) -> (baseName: String, fileExtension: String) {
+    let resolvedDefaultExtension = resolvedStagedExtension(
+      rawExtension: "",
+      defaultExtension: defaultExtension
+    )
     guard let sanitizedFilename else {
-      return (baseName: fallbackBaseName, fileExtension: defaultExtension)
+      return (baseName: fallbackBaseName, fileExtension: resolvedDefaultExtension)
     }
 
     let nsFilename = sanitizedFilename as NSString
     let rawExtension = nsFilename.pathExtension
       .trimmingCharacters(in: .whitespacesAndNewlines)
-    let fileExtension: String
-    if rawExtension.isEmpty {
-      fileExtension = defaultExtension
-    } else {
-      fileExtension = rawExtension
-    }
+    let fileExtension = resolvedStagedExtension(
+      rawExtension: rawExtension,
+      defaultExtension: resolvedDefaultExtension
+    )
 
     let rawStem = nsFilename.deletingPathExtension
       .trimmingCharacters(in: .whitespacesAndNewlines)
-    let nonDotStem = rawStem.trimmingCharacters(in: CharacterSet(charactersIn: "."))
-    let baseName: String
-    if rawStem.isEmpty || rawStem == "/" || nonDotStem.isEmpty {
-      baseName = fallbackBaseName
-    } else {
-      baseName = rawStem
-    }
+    let baseName = boundedStagedBaseName(
+      rawStem,
+      fallbackBaseName: fallbackBaseName
+    )
 
     return (baseName: baseName, fileExtension: fileExtension)
+  }
+
+  private static func resolvedStagedExtension(
+    rawExtension: String,
+    defaultExtension: String
+  ) -> String {
+    if isValidStagedExtension(rawExtension) {
+      return rawExtension
+    }
+
+    let trimmedDefault = defaultExtension.trimmingCharacters(in: .whitespacesAndNewlines)
+    if isValidStagedExtension(trimmedDefault) {
+      return trimmedDefault
+    }
+
+    return "mov"
+  }
+
+  private static func isValidStagedExtension(_ candidate: String) -> Bool {
+    if candidate.isEmpty {
+      return false
+    }
+
+    if candidate.utf16.count > maxStagedExtensionLength
+      || candidate.utf8.count > maxStagedExtensionLength
+    {
+      return false
+    }
+
+    for scalar in candidate.unicodeScalars {
+      let value = scalar.value
+      let isDigit = value >= 0x30 && value <= 0x39
+      let isUppercaseASCII = value >= 0x41 && value <= 0x5A
+      let isLowercaseASCII = value >= 0x61 && value <= 0x7A
+      if !isDigit, !isUppercaseASCII, !isLowercaseASCII {
+        return false
+      }
+    }
+
+    return true
+  }
+
+  private static func boundedStagedBaseName(
+    _ rawStem: String,
+    fallbackBaseName: String
+  ) -> String {
+    if rawStem.isEmpty || rawStem == "/" {
+      return fallbackBaseName
+    }
+
+    var truncated = ""
+    var utf16Count = 0
+    var utf8Count = 0
+
+    for character in rawStem {
+      let characterUTF16Count = character.utf16.count
+      let characterUTF8Count = character.utf8.count
+      if utf16Count + characterUTF16Count > maxStagedBaseNameUTF16Count
+        || utf8Count + characterUTF8Count > maxStagedBaseNameUTF8Count
+      {
+        break
+      }
+
+      truncated.append(character)
+      utf16Count += characterUTF16Count
+      utf8Count += characterUTF8Count
+    }
+
+    let trimmed = truncated.trimmingCharacters(in: .whitespacesAndNewlines)
+    let nonDotCharacters = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+    if trimmed.isEmpty || trimmed == "/" || nonDotCharacters.isEmpty {
+      return fallbackBaseName
+    }
+
+    return trimmed
   }
 }
 
