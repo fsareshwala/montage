@@ -11,11 +11,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
       return true
     }
 
-    FirebaseAnalyticsLogger.registerBackgroundFlushTaskIfNeeded()
-    if FirebaseAnalyticsLogger.configureIfPossible() {
-      _ = FirebaseAnalyticsLogger.shared.flushQueuedEvents()
-      AnalyticsBackgroundFlushScheduler.scheduleFlushIfNeeded()
-    }
+    FirebaseAnalyticsLogger.handleApplicationDidFinishLaunching(
+      applicationState: application.applicationState
+    )
 
     return true
   }

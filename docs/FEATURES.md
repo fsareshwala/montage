@@ -216,10 +216,10 @@ repo-root-relative.
 - `ExtensionAnalyticsLogger` in `ShareExtension` writes atomic `<epochMillis>-<UUID>.json` files to
   `AppSettings.sharedContainerURL/MontageAnalyticsQueue` (`AppGroupAnalyticsQueue`, 500-record cap)
   and schedules `BGAppRefreshTaskRequest` (`com.sareshwala.faraaz.montage.analytics-flush`). Host
-  drains on launch, `scenePhase` `.active` (restoring active host `screen_view` after replaying
-  extension `screen_view`s, and re-logging `host_settings` on sub-screen pop), and background
-  refresh (leaving foreground-only `screen_view` files on disk without scheduling wakes for
-  `screen_view`-only queues, awaiting Firebase's worker queue, and rescheduling only when
+  drains on foreground launch, `scenePhase` `.active` (restoring active host `screen_view` after
+  replaying extension `screen_view`s, and re-logging `host_settings` on sub-screen pop), and
+  background refresh (leaving foreground-only `screen_view` files on disk without scheduling wakes
+  for `screen_view`-only queues, awaiting Firebase's worker queue, and rescheduling only when
   background-flushable files remain).
 - Emits 6 user properties (`pref_clip_order`, `pref_transition_style`, `pref_auto_trim`,
   `pref_trim_interval`, `pref_source_cleanup`, `photo_auth_status`) and 22 events across host
