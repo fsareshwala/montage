@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import CoreGraphics
 import CoreMedia
 import Foundation
@@ -1637,6 +1638,226 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     }
     #expect(previewModel.player == nil)
   }
+
+  @Test("MontagePreviewView keeps player controller mounted across build errors, recovers on subsequent foreground input changes, and exits full-screen cleanly on error without poisoning dismissal state")
+  @MainActor
+  func montagePreviewRecoversFromBuildErrorsAndDismissesFullScreenOnFailure() async throws {
+    let dir = try TestVideoFixtureFactory.makeTempDirectory(
+      named: "MontagePreviewErrorRecoveryTests"
+    )
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let videoURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "preview_recovery.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 2.0,
+      color: .blue
+    )
+
+    let clip = ClipItem(
+      fileURL: videoURL,
+      duration: 2.0,
+      naturalSize: CGSize(width: 160, height: 90)
+    )
+    let initialInputs = PreviewInputs(
+      clips: [clip],
+      configuration: MergeConfiguration(transitionStyle: .none)
+    )
+    let recoveredInputs = PreviewInputs(
+      clips: [clip],
+      configuration: MergeConfiguration(transitionStyle: .crossDissolve)
+    )
+    let failedFullScreenInputs = PreviewInputs(
+      clips: [clip],
+      configuration: MergeConfiguration(transitionStyle: .dipToBlack)
+    )
+    let postFullScreenInputs = PreviewInputs(
+      clips: [clip],
+      configuration: MergeConfiguration(transitionStyle: .slide)
+    )
+
+    let shouldFailBuild = LockedValue(true)
+    let previewModel = MontagePreviewViewModel(initialInputs: initialInputs) {
+      if shouldFailBuild.value {
+        throw VideoMergeError.unreadableVideo
+      }
+
+      return AVPlayerItem(url: videoURL)
+    }
+
+    let window: UIWindow
+    if let windowScene = UIApplication.shared.connectedScenes
+      .compactMap({ $0 as? UIWindowScene })
+      .first
+    {
+      window = UIWindow(windowScene: windowScene)
+    } else {
+      window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    }
+
+    let rootController = UIViewController()
+    window.rootViewController = rootController
+    window.makeKeyAndVisible()
+    rootController.loadViewIfNeeded()
+    defer {
+      window.isHidden = true
+      window.rootViewController = nil
+    }
+
+    var currentInputs = initialInputs
+    var didInvokeDismissCallback = false
+    let makeHostedView = { () -> MontagePreviewView in
+      return MontagePreviewView(
+        previewModel: previewModel,
+        inputs: currentInputs,
+        durationLabel: "0:02",
+        onDismiss: {
+          didInvokeDismissCallback = true
+        }
+      )
+    }
+
+    let previewHosting = UIHostingController(rootView: makeHostedView())
+    await withCheckedContinuation { continuation in
+      rootController.present(previewHosting, animated: false) {
+        continuation.resume()
+      }
+    }
+    previewHosting.view.layoutIfNeeded()
+
+    let playerController = try #require(findAVPlayerViewController(in: previewHosting))
+    #expect(playerController.parent != nil)
+
+    // 1. Initial preview build fails: `MontagePreviewView` renders "Preview Unavailable" while
+    // keeping `PreviewPlayerViewController` stably mounted so `isStoppedForDismissal` is NOT set.
+    await previewModel.loadPreviewIfNeeded(for: initialInputs)
+    previewHosting.rootView = makeHostedView()
+    previewHosting.view.layoutIfNeeded()
+    await Task.yield()
+
+    #expect(previewModel.isLoading == false)
+    #expect(previewModel.player == nil)
+    #expect(previewModel.errorMessage == VideoMergeError.unreadableVideo.localizedDescription)
+    #expect(previewModel.isStoppedForDismissal == false)
+    #expect(playerController.parent != nil)
+
+    // 2. While the preview sheet remains open on "Preview Unavailable", a subsequent foreground
+    // `updateInputs(_:)` recovers and attaches a new `AVPlayer` to the mounted controller.
+    shouldFailBuild.value = false
+    currentInputs = recoveredInputs
+    previewHosting.rootView = makeHostedView()
+    let recoveryTask = previewModel.updateInputs(recoveredInputs)
+    #expect(recoveryTask != nil)
+    await recoveryTask?.value
+    previewHosting.view.layoutIfNeeded()
+
+    let recoveredPlayer = try #require(previewModel.player)
+    #expect(previewModel.isLoading == false)
+    #expect(previewModel.errorMessage == nil)
+    #expect(previewModel.isStoppedForDismissal == false)
+    #expect(playerController.parent != nil)
+    #expect(playerController.player === recoveredPlayer)
+
+    // 3. Enter full-screen presentation on `AVPlayerViewController` (both setting the delegate's
+    // `isFullScreenPresentationActive` state and presenting a `.fullScreen` child controller that
+    // detaches `previewHosting.view` from the window), then fail a foreground rebuild.
+    let transitionCoordinator = MockFullScreenTransitionCoordinator()
+    playerController.delegate?.playerViewController?(
+      playerController,
+      willBeginFullScreenPresentationWithAnimationCoordinator: transitionCoordinator
+    )
+    transitionCoordinator.runCompletions()
+
+    let fullScreenController = UIViewController()
+    fullScreenController.modalPresentationStyle = .fullScreen
+    await withCheckedContinuation { continuation in
+      playerController.present(fullScreenController, animated: false) {
+        continuation.resume()
+      }
+    }
+    #expect(previewHosting.presentedViewController === fullScreenController)
+    #expect(fullScreenController.presentingViewController != nil)
+
+    shouldFailBuild.value = true
+    currentInputs = failedFullScreenInputs
+    let failedFullScreenTask = previewModel.updateInputs(failedFullScreenInputs)
+    #expect(failedFullScreenTask != nil)
+    await failedFullScreenTask?.value
+    previewHosting.rootView = makeHostedView()
+    previewHosting.view.layoutIfNeeded()
+    for _ in 0..<50 {
+      if previewHosting.presentedViewController == nil {
+        break
+      }
+
+      try await Task.sleep(nanoseconds: 10_000_000)
+    }
+
+    previewHosting.view.layoutIfNeeded()
+
+    // Full-screen controller is dismissed cleanly back to "Preview Unavailable" without poisoning
+    // `isStoppedForDismissal` or unmounting `PreviewPlayerViewController`.
+    #expect(previewModel.isLoading == false)
+    #expect(previewModel.player == nil)
+    #expect(previewModel.errorMessage == VideoMergeError.unreadableVideo.localizedDescription)
+    #expect(previewHosting.presentedViewController == nil)
+    #expect(fullScreenController.presentingViewController == nil)
+    #expect(previewHosting.view.window === window)
+    #expect(playerController.parent != nil)
+    #expect(playerController.player == nil)
+    #expect(previewModel.isStoppedForDismissal == false)
+    #expect(didInvokeDismissCallback == false)
+
+    // 4. Actual sheet dismissal afterward (e.g. interactive swipe-down dismissal of `previewHosting`
+    // while "Preview Unavailable" is displayed) reliably triggers `viewDidDisappear` teardown and
+    // sets `isStoppedForDismissal = true`.
+    await withCheckedContinuation { continuation in
+      previewHosting.dismiss(animated: false) {
+        continuation.resume()
+      }
+    }
+    #expect(previewModel.isStoppedForDismissal == true)
+    #expect(previewModel.player == nil)
+    #expect(previewModel.updateInputs(postFullScreenInputs) == nil)
+
+    // 5. Explicit Done / Close button teardown (`stopAndReleasePlayer()`) stops and releases the
+    // active player immediately and sets `isStoppedForDismissal = true` before dismissal finishes.
+    let donePreviewModel = MontagePreviewViewModel(initialInputs: recoveredInputs) {
+      return AVPlayerItem(url: videoURL)
+    }
+    let doneHosting = UIHostingController(
+      rootView: MontagePreviewView(
+        previewModel: donePreviewModel,
+        inputs: recoveredInputs,
+        durationLabel: "0:02",
+        onDismiss: {}
+      )
+    )
+    await withCheckedContinuation { continuation in
+      rootController.present(doneHosting, animated: false) {
+        continuation.resume()
+      }
+    }
+    doneHosting.view.layoutIfNeeded()
+    await donePreviewModel.loadPreviewIfNeeded(for: recoveredInputs)
+    doneHosting.view.layoutIfNeeded()
+    #expect(donePreviewModel.player != nil)
+    #expect(donePreviewModel.isStoppedForDismissal == false)
+
+    donePreviewModel.stopAndReleasePlayer()
+    #expect(donePreviewModel.isStoppedForDismissal == true)
+    #expect(donePreviewModel.player == nil)
+    #expect(donePreviewModel.updateInputs(initialInputs) == nil)
+
+    await withCheckedContinuation { continuation in
+      doneHosting.dismiss(animated: false) {
+        continuation.resume()
+      }
+    }
+  }
 }
 
 private actor PreviewRebuildTestEngine: VideoMerging {
@@ -1738,6 +1959,121 @@ private final class MockContextMenuInteractionAnimator: NSObject, UIContextMenuI
     completions.removeAll()
     for completion in queued {
       completion()
+    }
+  }
+}
+
+@MainActor
+private func findAVPlayerViewController(in root: UIViewController) -> AVPlayerViewController? {
+  if let playerController = root as? AVPlayerViewController {
+    return playerController
+  }
+
+  for child in root.children {
+    if let match = findAVPlayerViewController(in: child) {
+      return match
+    }
+  }
+
+  return nil
+}
+
+@MainActor
+private final class MockFullScreenTransitionCoordinator:
+  NSObject,
+  UIViewControllerTransitionCoordinator
+{
+  private var completions: [(any UIViewControllerTransitionCoordinatorContext) -> Void] = []
+
+  var isAnimated: Bool {
+    return false
+  }
+
+  var presentationStyle: UIModalPresentationStyle {
+    return .fullScreen
+  }
+
+  var initiallyInteractive: Bool {
+    return false
+  }
+
+  var isInterruptible: Bool {
+    return false
+  }
+
+  var isInteractive: Bool {
+    return false
+  }
+
+  var isCancelled: Bool {
+    return false
+  }
+
+  var transitionDuration: TimeInterval {
+    return 0
+  }
+
+  var percentComplete: CGFloat {
+    return 1
+  }
+
+  var completionVelocity: CGFloat {
+    return 1
+  }
+
+  var completionCurve: UIView.AnimationCurve {
+    return .easeInOut
+  }
+
+  var containerView: UIView {
+    return UIView()
+  }
+
+  var targetTransform: CGAffineTransform {
+    return .identity
+  }
+
+  func viewController(forKey key: UITransitionContextViewControllerKey) -> UIViewController? {
+    return nil
+  }
+
+  func view(forKey key: UITransitionContextViewKey) -> UIView? {
+    return nil
+  }
+
+  func animate(
+    alongsideTransition animation: ((any UIViewControllerTransitionCoordinatorContext) -> Void)?,
+    completion: ((any UIViewControllerTransitionCoordinatorContext) -> Void)? = nil
+  ) -> Bool {
+    animation?(self)
+    if let completion {
+      completions.append(completion)
+    }
+
+    return true
+  }
+
+  func animateAlongsideTransition(
+    in view: UIView?,
+    animation: ((any UIViewControllerTransitionCoordinatorContext) -> Void)?,
+    completion: ((any UIViewControllerTransitionCoordinatorContext) -> Void)? = nil
+  ) -> Bool {
+    return animate(alongsideTransition: animation, completion: completion)
+  }
+
+  func notifyWhenInteractionEnds(
+    _ handler: @escaping (any UIViewControllerTransitionCoordinatorContext) -> Void
+  ) {}
+
+  func notifyWhenInteractionChanges(
+    _ handler: @escaping (any UIViewControllerTransitionCoordinatorContext) -> Void
+  ) {}
+
+  func runCompletions() {
+    let queued = completions
+    completions.removeAll()
+    for completion in queued {
+      completion(self)
     }
   }
 }

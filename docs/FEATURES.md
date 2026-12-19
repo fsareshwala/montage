@@ -39,7 +39,8 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   set so the scrubber matches trimmed runtime) directly from staged files—zero temp export,
   uninterrupted full-screen transitions, live teardown-before-rebuild when foreground settings or
   newly resolved Slo-Mo metadata change preview inputs (leaving unchanged foreground returns
-  uninterrupted), and deterministic teardown on sheet dismiss.
+  uninterrupted, and exiting full-screen to **Preview Unavailable** on build errors while remaining
+  recoverable on subsequent updates), and deterministic teardown on sheet dismiss.
 - Stages `MontageInput` / `MontageExports` in the App Group container (`AGENTS.md §3`, iCloud-backup
   excluded), cleans staged files and finalizes the session/extension request on completion, cancel,
   interrupted load, or swipe-down/container dismissal (even over presented `PHPicker` or previews,

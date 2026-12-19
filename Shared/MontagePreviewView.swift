@@ -136,9 +136,10 @@ final class MontagePreviewViewModel: ObservableObject {
   private let itemBuilder: () async throws -> AVPlayerItem
   private(set) var activeInputs: PreviewInputs
   private var hasStartedLoad = false
-  private var isStoppedForDismissal = false
+  private(set) var isStoppedForDismissal = false
   private var activeBuildRevision: UInt64 = 0
   private var buildTask: Task<Void, Never>?
+  fileprivate weak var boundPlayerViewController: PreviewPlayerViewController?
   private nonisolated let buildTaskBox = LockedValue<Task<Void, Never>?>(nil)
   private nonisolated let playerBox = LockedValue<AVPlayer?>(nil)
   private nonisolated let endObserverBox = LockedValue<(any NSObjectProtocol)?>(nil)
@@ -217,6 +218,10 @@ final class MontagePreviewViewModel: ObservableObject {
     releasePlayerResources()
   }
 
+  fileprivate func bindPlayerViewController(_ controller: PreviewPlayerViewController?) {
+    boundPlayerViewController = controller
+  }
+
   private func releasePlayerResources() {
     if let observer = endObserverBox.value {
       NotificationCenter.default.removeObserver(observer)
@@ -275,6 +280,7 @@ final class MontagePreviewViewModel: ObservableObject {
       isLoading = false
       buildTask = nil
       buildTaskBox.value = nil
+      boundPlayerViewController?.handlePreviewUnavailable()
     }
   }
 }
@@ -317,62 +323,110 @@ struct MontagePreviewView: View {
     self.onDismiss = onDismiss
   }
 
-  private var playerOpacity: Double {
+  private var isPreviewUnavailable: Bool {
     if previewModel.isLoading {
-      return 0
-    } else {
-      return 1
+      return false
     }
-  }
 
-  private var isPlayerInteractive: Bool {
-    if previewModel.isLoading {
+    if previewModel.player != nil {
+      return false
+    }
+
+    if previewModel.errorMessage != nil {
+      return true
+    }
+
+    if previewModel.isStoppedForDismissal {
       return false
     } else {
       return true
     }
   }
 
+  private var isPlayerVisible: Bool {
+    if previewModel.isLoading {
+      return false
+    }
+
+    if previewModel.player == nil {
+      return false
+    } else {
+      return true
+    }
+  }
+
+  private var playerOpacity: Double {
+    if isPlayerVisible {
+      return 1
+    } else {
+      return 0
+    }
+  }
+
+  private var isPlayerAccessibilityHidden: Bool {
+    if isPlayerVisible {
+      return false
+    } else {
+      return true
+    }
+  }
+
+  private var containerBackgroundColor: Color {
+    if isPreviewUnavailable {
+      return Color(.systemBackground)
+    } else {
+      return Color.black
+    }
+  }
+
+  private var unavailableDescription: String {
+    if let errorMessage = previewModel.errorMessage, !errorMessage.isEmpty {
+      return errorMessage
+    } else {
+      return "Unable to preview this montage."
+    }
+  }
+
   var body: some View {
     CompatibleNavigationContainer {
-      Group {
-        if !previewModel.isLoading, previewModel.player == nil {
+      ZStack {
+        MontagePlayerViewControllerRepresentable(
+          previewModel: previewModel,
+          player: previewModel.player,
+          isPreviewUnavailable: isPreviewUnavailable,
+          onContainerDismiss: {
+            previewModel.stopAndReleasePlayer()
+          }
+        )
+        .ignoresSafeArea(edges: [.bottom, .horizontal])
+        .opacity(playerOpacity)
+        .allowsHitTesting(isPlayerVisible)
+        .accessibilityHidden(isPlayerAccessibilityHidden)
+
+        if previewModel.isLoading {
+          VStack(spacing: 12) {
+            ProgressView()
+              .controlSize(.large)
+
+            Text("Preparing Preview…")
+              .font(.subheadline)
+              .foregroundStyle(.secondary)
+          }
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .background(Color.black)
+        } else if isPreviewUnavailable {
           CompatibleContentUnavailableView(
             title: "Preview Unavailable",
             systemImage: SystemSymbolCompatibility.shared.videoStack,
-            description: previewModel.errorMessage ?? "Unable to preview this montage.",
+            description: unavailableDescription,
             actionTitle: "Close",
             action: dismissPreview
           )
-        } else {
-          ZStack {
-            MontagePlayerViewControllerRepresentable(
-              player: previewModel.player,
-              onContainerDismiss: {
-                previewModel.stopAndReleasePlayer()
-              }
-            )
-            .ignoresSafeArea(edges: [.bottom, .horizontal])
-            .opacity(playerOpacity)
-            .allowsHitTesting(isPlayerInteractive)
-            .accessibilityHidden(previewModel.isLoading)
-
-            if previewModel.isLoading {
-              VStack(spacing: 12) {
-                ProgressView()
-                  .controlSize(.large)
-
-                Text("Preparing Preview…")
-                  .font(.subheadline)
-                  .foregroundStyle(.secondary)
-              }
-              .frame(maxWidth: .infinity, maxHeight: .infinity)
-              .background(Color.black)
-            }
-          }
-          .background(Color.black)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .background(Color(.systemBackground))
         }
       }
+      .background(containerBackgroundColor)
       .navigationTitle("Preview · \(durationLabel)")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
@@ -397,12 +451,14 @@ struct MontagePreviewView: View {
   }
 }
 
-private struct MontagePlayerViewControllerRepresentable: UIViewControllerRepresentable {
+fileprivate struct MontagePlayerViewControllerRepresentable: UIViewControllerRepresentable {
+  let previewModel: MontagePreviewViewModel
   let player: AVPlayer?
+  let isPreviewUnavailable: Bool
   let onContainerDismiss: () -> Void
 
   func makeCoordinator() -> Coordinator {
-    Coordinator()
+    return Coordinator()
   }
 
   func makeUIViewController(context: Context) -> PreviewPlayerViewController {
@@ -415,13 +471,19 @@ private struct MontagePlayerViewControllerRepresentable: UIViewControllerReprese
     controller.entersFullScreenWhenPlaybackBegins = false
     controller.exitsFullScreenWhenPlaybackEnds = false
     controller.videoGravity = .resizeAspect
+    previewModel.bindPlayerViewController(controller)
     return controller
   }
 
   func updateUIViewController(_ uiViewController: PreviewPlayerViewController, context: Context) {
     uiViewController.onContainerDismiss = onContainerDismiss
+    previewModel.bindPlayerViewController(uiViewController)
     if uiViewController.player !== player {
       uiViewController.player = player
+    }
+
+    if isPreviewUnavailable {
+      uiViewController.dismissFullScreenPresentationIfNeeded()
     }
   }
 
@@ -434,6 +496,10 @@ private struct MontagePlayerViewControllerRepresentable: UIViewControllerReprese
 
   final class Coordinator: NSObject, AVPlayerViewControllerDelegate {
     private(set) var isFullScreenPresentationActive = false
+
+    func clearFullScreenPresentationState() {
+      isFullScreenPresentationActive = false
+    }
 
     func playerViewController(
       _ playerViewController: AVPlayerViewController,
@@ -462,17 +528,105 @@ private struct MontagePlayerViewControllerRepresentable: UIViewControllerReprese
   }
 }
 
-private final class PreviewPlayerViewController: AVPlayerViewController {
+fileprivate final class PreviewPlayerViewController: AVPlayerViewController {
   weak var coordinator: MontagePlayerViewControllerRepresentable.Coordinator?
   var onContainerDismiss: (() -> Void)?
+  private var isDismissingFullScreenPresentation = false
 
   override func viewDidDisappear(_ animated: Bool) {
     super.viewDidDisappear(animated)
 
     let isFullScreenActive = coordinator?.isFullScreenPresentationActive ?? false
-    if !isFullScreenActive, isContainerBeingDismissedOrRemoved {
+    if !isFullScreenActive, !isDismissingFullScreenPresentation, isContainerBeingDismissedOrRemoved {
       onContainerDismiss?()
     }
+  }
+
+  func handlePreviewUnavailable() {
+    if player != nil {
+      player = nil
+    }
+
+    dismissFullScreenPresentationIfNeeded()
+  }
+
+  func dismissFullScreenPresentationIfNeeded() {
+    if isDismissingFullScreenPresentation {
+      return
+    }
+
+    if isContainerBeingDismissedOrRemoved {
+      return
+    }
+
+    guard let presented = activePresentedController else {
+      coordinator?.clearFullScreenPresentationState()
+      return
+    }
+
+    if presented.isBeingPresented, let transitionCoordinator = presented.transitionCoordinator {
+      transitionCoordinator.animate(alongsideTransition: nil) { [weak self] context in
+        if !context.isCancelled {
+          self?.dismissFullScreenPresentationIfNeeded()
+        }
+      }
+
+      return
+    }
+
+    if presented.isBeingDismissed {
+      if let transitionCoordinator = presented.transitionCoordinator {
+        transitionCoordinator.animate(alongsideTransition: nil) { [weak self] context in
+          if !context.isCancelled {
+            self?.coordinator?.clearFullScreenPresentationState()
+          }
+        }
+      } else {
+        coordinator?.clearFullScreenPresentationState()
+      }
+
+      return
+    }
+
+    guard
+      let presenter = presented.presentingViewController,
+      isWithinPreviewContainer(presenter)
+    else {
+      coordinator?.clearFullScreenPresentationState()
+      return
+    }
+
+    isDismissingFullScreenPresentation = true
+    presenter.dismiss(animated: false) { [weak self] in
+      self?.isDismissingFullScreenPresentation = false
+      self?.coordinator?.clearFullScreenPresentationState()
+    }
+  }
+
+  private var activePresentedController: UIViewController? {
+    var candidate: UIViewController? = self
+    while let current = candidate {
+      if let presented = current.presentedViewController {
+        return presented
+      }
+
+      candidate = current.parent
+    }
+
+    return nil
+  }
+
+  private func isWithinPreviewContainer(_ controller: UIViewController) -> Bool {
+    var candidate: UIViewController? = self
+    while let current = candidate {
+      if current === controller {
+        return true
+      }
+
+      candidate = current.parent
+    }
+
+    return false
   }
 
   private var isContainerBeingDismissedOrRemoved: Bool {
