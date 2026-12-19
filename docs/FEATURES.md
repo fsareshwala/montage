@@ -39,7 +39,7 @@ repo-root-relative.
   (`AVPlayerViewController`, PiP disabled) playing `VideoMergeEngine.makePreviewComposition`
   (`AVComposition` + `AVVideoComposition` + `AVAudioMix` trimmed to any Auto-Trim cut point so the
   scrubber matches trimmed runtime; `forwardPlaybackEndTime` set) from staged files with zero temp
-  export and deterministic teardown on dismissal.
+  export, uninterrupted full-screen transitions, and deterministic teardown on sheet dismissal.
 - **Docked bottom bar:** Non-floating footer below the list with per-merge **Auto-Trim** toggle
   (`§6`) above **Merge and Save** (2+ clips) or **Trim and Save** (eligible single clip, `§6`).
 - Stages `MontageInput` and `MontageExports` in the App Group container (excluded from iCloud

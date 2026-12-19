@@ -854,7 +854,66 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     #expect(previewModel.player != nil)
     #expect(previewModel.errorMessage == nil)
 
-    previewModel.stopAndReleasePlayer()
+    // Presenting a full-screen controller over MontagePreviewView must keep the active AVPlayer
+    // and its AVPlayerItem alive, while dismissing the preview sheet itself releases the player.
+    let window: UIWindow
+    if let windowScene = UIApplication.shared.connectedScenes
+      .compactMap({ $0 as? UIWindowScene })
+      .first
+    {
+      window = UIWindow(windowScene: windowScene)
+    } else {
+      window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    }
+
+    let rootController = UIViewController()
+    window.rootViewController = rootController
+    window.makeKeyAndVisible()
+    rootController.loadViewIfNeeded()
+    rootController.view.layoutIfNeeded()
+    defer {
+      window.isHidden = true
+      window.rootViewController = nil
+    }
+
+    let previewHosting = UIHostingController(
+      rootView: MontagePreviewView(
+        previewModel: previewModel,
+        durationLabel: "0:01",
+        onDismiss: {}
+      )
+    )
+    await withCheckedContinuation { continuation in
+      rootController.present(previewHosting, animated: false) {
+        continuation.resume()
+      }
+    }
+    previewHosting.view.layoutIfNeeded()
+
+    let fullScreenOverlay = UIViewController()
+    fullScreenOverlay.modalPresentationStyle = .fullScreen
+    await withCheckedContinuation { continuation in
+      previewHosting.present(fullScreenOverlay, animated: false) {
+        continuation.resume()
+      }
+    }
+
+    #expect(previewModel.player != nil)
+    #expect(previewModel.player?.currentItem != nil)
+
+    await withCheckedContinuation { continuation in
+      fullScreenOverlay.dismiss(animated: false) {
+        continuation.resume()
+      }
+    }
+    #expect(previewModel.player != nil)
+    #expect(previewModel.player?.currentItem != nil)
+
+    await withCheckedContinuation { continuation in
+      previewHosting.dismiss(animated: false) {
+        continuation.resume()
+      }
+    }
     #expect(previewModel.player == nil)
   }
 }
