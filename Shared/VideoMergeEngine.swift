@@ -1113,7 +1113,6 @@ public actor VideoMergeEngine {
 
     // Determine output canvas renderSize from the first clip's oriented dimensions.
     let renderSize = evenRenderSize(for: trackInfos[0])
-    let frameDuration = bestFrameDuration(from: trackInfos)
     let transforms = trackInfos.map { info in
       Self.normalizedTransform(
         naturalSize: info.naturalSize,
@@ -1185,7 +1184,27 @@ public actor VideoMergeEngine {
       || (trimResult.appliedAudioFade && !audioSchedules.isEmpty)
       || (hasCustomAudioGain && !audioSchedules.isEmpty)
 
-    let hasHDRClips = trackInfos.contains { info in
+    let includedClipIndices = Self.includedClipIndices(
+      for: clipTimelineRanges,
+      exportTimeRange: trimResult.exportTimeRange
+    )
+    var includedTrackInfos: [LoadedTrackInfo] = []
+    includedTrackInfos.reserveCapacity(trackInfos.count)
+    for (index, info) in trackInfos.enumerated() {
+      if includedClipIndices.contains(index) {
+        includedTrackInfos.append(info)
+      }
+    }
+
+    let activeTrackInfos: [LoadedTrackInfo]
+    if includedTrackInfos.isEmpty {
+      activeTrackInfos = trackInfos
+    } else {
+      activeTrackInfos = includedTrackInfos
+    }
+
+    let frameDuration = bestFrameDuration(from: activeTrackInfos)
+    let hasHDRClips = activeTrackInfos.contains { info in
       return info.colorProfile.isHDR
     }
 
@@ -1228,10 +1247,6 @@ public actor VideoMergeEngine {
     )
 
     let trimmedDuration = max(0, fullCompositionSeconds - trimResult.outputDuration)
-    let includedClipIndices = Self.includedClipIndices(
-      for: clipTimelineRanges,
-      exportTimeRange: trimResult.exportTimeRange
-    )
 
     return PreparedComposition(
       composition: composition,
