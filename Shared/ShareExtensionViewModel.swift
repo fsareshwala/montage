@@ -41,6 +41,7 @@ public protocol VideoMerging: Actor {
     localIdentifiers: [String]
   ) async throws -> SourceCleanupExecutionResult
   nonisolated func photoLibraryAuthorizationStatus() -> PHAuthorizationStatus
+  nonisolated func refreshTemporaryFilesHeartbeat(for clips: [ClipItem])
   nonisolated func cleanupTemporaryFile(for clip: ClipItem)
   nonisolated func cleanupTemporaryFiles(for clips: [ClipItem])
 }
@@ -49,6 +50,8 @@ extension VideoMerging {
   public nonisolated func photoLibraryAuthorizationStatus() -> PHAuthorizationStatus {
     return .authorized
   }
+
+  public nonisolated func refreshTemporaryFilesHeartbeat(for clips: [ClipItem]) {}
 
   public func prepareClipsForMerge(
     clips: [ClipItem]
@@ -162,10 +165,18 @@ final class ShareExtensionViewModel: ObservableObject {
       foregroundResolutionTaskBox.value = foregroundResolutionTask
     }
   }
+  private var sessionHeartbeatTask: Task<Void, Never>? {
+    didSet {
+      sessionHeartbeatTaskBox.value = sessionHeartbeatTask
+    }
+  }
   nonisolated private let activeTaskBox = LockedValue<Task<Void, Never>?>(nil)
   nonisolated private let addClipsTaskBox = LockedValue<Task<Void, Never>?>(nil)
   nonisolated private let foregroundResolutionTaskBox = LockedValue<Task<Void, Never>?>(nil)
+  nonisolated private let sessionHeartbeatTaskBox = LockedValue<Task<Void, Never>?>(nil)
   nonisolated private let pendingCleanupClipsBox = LockedValue<[ClipItem]>([])
+  private static let sessionHeartbeatIntervalMilliseconds: UInt64 = 60_000
+  private let heartbeatIntervalMilliseconds: UInt64
   private var activeLoadToken = 0
   private var activeMergeToken = 0
   private var activeAddClipsToken = 0
@@ -191,6 +202,7 @@ final class ShareExtensionViewModel: ObservableObject {
     analytics: (any AnalyticsLogging)? = nil,
     maxClipCount: Int? = nil,
     completionDismissDelayMilliseconds: UInt64 = 1100,
+    heartbeatIntervalMilliseconds: UInt64? = nil,
     onCancel: @escaping () -> Void,
     onComplete: @escaping () -> Void
   ) {
@@ -210,6 +222,8 @@ final class ShareExtensionViewModel: ObservableObject {
 
     self.maxClipCount = max(1, maxClipCount ?? ShareExtensionLimits.maxClipCount)
     self.completionDismissDelayMilliseconds = completionDismissDelayMilliseconds
+    self.heartbeatIntervalMilliseconds =
+      heartbeatIntervalMilliseconds ?? Self.sessionHeartbeatIntervalMilliseconds
     self.onCancel = onCancel
     self.onComplete = onComplete
     syncUnresolvedHighFrameRateSingleClipFlag()
@@ -224,6 +238,7 @@ final class ShareExtensionViewModel: ObservableObject {
     analytics: (any AnalyticsLogging)? = nil,
     maxClipCount: Int? = nil,
     completionDismissDelayMilliseconds: UInt64 = 1100,
+    heartbeatIntervalMilliseconds: UInt64? = nil,
     onCancel: @escaping () -> Void,
     onComplete: @escaping () -> Void
   ) {
@@ -246,6 +261,8 @@ final class ShareExtensionViewModel: ObservableObject {
 
     self.maxClipCount = max(1, maxClipCount ?? ShareExtensionLimits.maxClipCount)
     self.completionDismissDelayMilliseconds = completionDismissDelayMilliseconds
+    self.heartbeatIntervalMilliseconds =
+      heartbeatIntervalMilliseconds ?? Self.sessionHeartbeatIntervalMilliseconds
     self.onCancel = onCancel
     self.onComplete = onComplete
     syncUnresolvedHighFrameRateSingleClipFlag()
@@ -255,6 +272,7 @@ final class ShareExtensionViewModel: ObservableObject {
     activeTaskBox.value?.cancel()
     addClipsTaskBox.value?.cancel()
     foregroundResolutionTaskBox.value?.cancel()
+    sessionHeartbeatTaskBox.value?.cancel()
     let remainingClips = pendingCleanupClipsBox.value
     if !remainingClips.isEmpty {
       engine.cleanupTemporaryFiles(for: remainingClips)
@@ -371,6 +389,8 @@ final class ShareExtensionViewModel: ObservableObject {
 
     var resolutionTask: Task<Void, Never>?
     if hasStartedInitialLoad, !isLoadingClips {
+      refreshSessionHeartbeat()
+      startSessionHeartbeatLoopIfNeeded()
       resolutionTask = scheduleForegroundPhotoResolutionIfNeeded()
     }
 
@@ -382,6 +402,16 @@ final class ShareExtensionViewModel: ObservableObject {
     }
 
     return resolutionTask
+  }
+
+  func handleSceneDidEnterBackground() {
+    guard !hasFinalizedSession, !isCompleted else {
+      stopSessionHeartbeatLoop()
+      return
+    }
+
+    refreshSessionHeartbeat()
+    stopSessionHeartbeatLoop()
   }
 
   func loadSharedClips() async {
@@ -454,6 +484,8 @@ final class ShareExtensionViewModel: ObservableObject {
       let orderedClips = settings.defaultClipOrder.sorted(loaded)
       recordCheckedClips(orderedClips, under: authBeforeLoad)
       clipState.load(orderedClips)
+      refreshSessionHeartbeat()
+      startSessionHeartbeatLoopIfNeeded()
       _ = scheduleForegroundPhotoResolutionIfNeeded()
       syncUnresolvedHighFrameRateSingleClipFlag()
       initialLoadedClipCount = orderedClips.count
@@ -517,6 +549,7 @@ final class ShareExtensionViewModel: ObservableObject {
         autoTrimInterval: settings.autoTrimInterval
       )
     )
+    refreshSessionHeartbeat()
     isShowingVideoPicker = true
   }
 
@@ -525,6 +558,7 @@ final class ShareExtensionViewModel: ObservableObject {
       return
     }
 
+    refreshSessionHeartbeat()
     selectionFeedbackTrigger += 1
     analytics.log(
       .sharePreviewOpened(
@@ -561,6 +595,7 @@ final class ShareExtensionViewModel: ObservableObject {
     hasUserOverriddenAutoTrim = true
     isAutoTrimEnabledForMerge = isEnabled
     errorMessage = nil
+    refreshSessionHeartbeat()
     selectionFeedbackTrigger += 1
 
     analytics.log(
@@ -639,6 +674,8 @@ final class ShareExtensionViewModel: ObservableObject {
           let hadHeavyTrimBefore = self.clipState.trimAudit(for: self.configuration) != nil
           self.recordCheckedClips(loaded, under: authBeforeAdd)
           self.clipState.append(loaded)
+          self.refreshSessionHeartbeat()
+          self.startSessionHeartbeatLoopIfNeeded()
           _ = self.scheduleForegroundPhotoResolutionIfNeeded()
           self.syncUnresolvedHighFrameRateSingleClipFlag()
           self.addedClipsTotalCount += loaded.count
@@ -693,6 +730,7 @@ final class ShareExtensionViewModel: ObservableObject {
 
     clipState.reorder(to: orderedIDs)
     errorMessage = nil
+    refreshSessionHeartbeat()
     selectionFeedbackTrigger += 1
 
     if clipState.clips.map(\.id) != previousIDs {
@@ -731,6 +769,7 @@ final class ShareExtensionViewModel: ObservableObject {
     removeActionCount += 1
     errorMessage = nil
     engine.cleanupTemporaryFile(for: removedClip)
+    refreshSessionHeartbeat()
     selectionFeedbackTrigger += 1
 
     let hasMismatchAfter = clipState.orientationAudit?.hasMismatches ?? false
@@ -755,6 +794,7 @@ final class ShareExtensionViewModel: ObservableObject {
     }
 
     errorMessage = nil
+    refreshSessionHeartbeat()
     selectionFeedbackTrigger += 1
 
     let mutedCount = clipState.clips.filter(\.isMuted).count
@@ -780,6 +820,7 @@ final class ShareExtensionViewModel: ObservableObject {
     }
 
     cancelForegroundPhotoResolution()
+    refreshSessionHeartbeat()
     let initialClips = clipState.clips
     let requiresSaveTimeSloMoPreparation = needsSaveTimeSloMoPreparation(for: initialClips)
     let preSingleClipTrimPlan = clipState.singleClipTrimPlan(for: config)
@@ -1012,6 +1053,7 @@ final class ShareExtensionViewModel: ObservableObject {
         )
 
         self.hasFinalizedSession = true
+        self.stopSessionHeartbeatLoop()
         self.mergePhase = .completed
         self.completionFeedbackTrigger += 1
 
@@ -1087,12 +1129,55 @@ final class ShareExtensionViewModel: ObservableObject {
     activeMergeToken += 1
     activeAddClipsToken += 1
     cancelForegroundPhotoResolution()
+    stopSessionHeartbeatLoop()
     activeTask?.cancel()
     addClipsTask?.cancel()
     isAddingClips = false
   }
 
   // MARK: - Private Helpers
+
+  private func refreshSessionHeartbeat() {
+    guard !hasFinalizedSession, !clipState.allLoadedClips.isEmpty else {
+      return
+    }
+
+    engine.refreshTemporaryFilesHeartbeat(for: clipState.allLoadedClips)
+  }
+
+  private func startSessionHeartbeatLoopIfNeeded() {
+    guard
+      !hasFinalizedSession,
+      !isCompleted,
+      !clipState.allLoadedClips.isEmpty,
+      heartbeatIntervalMilliseconds > 0,
+      sessionHeartbeatTask == nil
+    else {
+      return
+    }
+
+    let intervalMilliseconds = heartbeatIntervalMilliseconds
+    sessionHeartbeatTask = Task { @MainActor [weak self] in
+      while !Task.isCancelled {
+        do {
+          try await TaskSleepCompatibility.shared.sleep(milliseconds: intervalMilliseconds)
+        } catch {
+          return
+        }
+
+        guard let self, !Task.isCancelled, !self.hasFinalizedSession, !self.isCompleted else {
+          return
+        }
+
+        self.refreshSessionHeartbeat()
+      }
+    }
+  }
+
+  private func stopSessionHeartbeatLoop() {
+    sessionHeartbeatTask?.cancel()
+    sessionHeartbeatTask = nil
+  }
 
   private func cancelForegroundPhotoResolution() {
     activeForegroundResolutionToken += 1

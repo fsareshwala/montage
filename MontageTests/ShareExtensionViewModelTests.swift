@@ -1577,6 +1577,64 @@ struct ShareExtensionViewModelTests {
     #expect(foregroundWarnings.map(\.kind) == [.heavyTrim])
     #expect(foregroundWarnings.first?.title == "Clip Will Be Cut Out")
   }
+
+  @Test("ShareExtensionViewModel refreshes cross-process session heartbeats across foreground ticks, background transitions, and multi-batch clip additions")
+  func sessionHeartbeatLifecycleAcrossForegroundBackgroundAndAdditions() async throws {
+    let (settings, cleanup) = makeIsolatedSettings()
+    defer {
+      cleanup()
+    }
+
+    let initialClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/session-a/00_initial.mov"),
+      duration: 6.0,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+    let addedClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/session-b/00_added.mov"),
+      duration: 8.0,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+    let engine = MockVideoMergeEngine(
+      initialClips: [initialClip],
+      addedClips: [addedClip]
+    )
+    let viewModel = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: engine,
+      completionDismissDelayMilliseconds: 0,
+      heartbeatIntervalMilliseconds: 30,
+      onCancel: {},
+      onComplete: {}
+    )
+
+    await viewModel.loadSharedClips()
+    #expect(engine.heartbeatClipBatches.last == [initialClip.id])
+
+    // Adding a clip from PHPicker refreshes heartbeats for BOTH initial and newly added session
+    // directories so older batches never age out while the session stays open.
+    await viewModel.addClips(from: [NSItemProvider()])?.value
+    #expect(engine.heartbeatClipBatches.last == [initialClip.id, addedClip.id])
+
+    let countBeforePeriodicTick = engine.heartbeatClipBatches.count
+    try await Task.sleep(for: .milliseconds(80))
+    #expect(engine.heartbeatClipBatches.count > countBeforePeriodicTick)
+
+    // Entering background flushes one fresh heartbeat and suspends periodic foreground ticks.
+    viewModel.handleSceneDidEnterBackground()
+    let countAtBackground = engine.heartbeatClipBatches.count
+    try await Task.sleep(for: .milliseconds(80))
+    #expect(engine.heartbeatClipBatches.count == countAtBackground)
+
+    // Returning to foreground refreshes immediately and resumes the heartbeat loop until dismiss.
+    viewModel.refreshSettingsFromForeground()
+    #expect(engine.heartbeatClipBatches.count == countAtBackground + 1)
+    viewModel.cancelAndDismiss()
+    let countAfterDismiss = engine.heartbeatClipBatches.count
+    try await Task.sleep(for: .milliseconds(80))
+    #expect(engine.heartbeatClipBatches.count == countAfterDismiss)
+  }
 }
 
 private nonisolated struct ClosureAnalyticsLogger: AnalyticsLogging {
@@ -1905,6 +1963,7 @@ private actor MockVideoMergeEngine: VideoMerging {
 
   private let singleCleanupRecorder = LockedRecorder<UUID>()
   private let allCleanupRecorder = LockedRecorder<[UUID]>()
+  private let heartbeatRecorder = LockedRecorder<[UUID]>()
   private let photoAuthStatusBox: LockedValue<PHAuthorizationStatus>
   private let prepareClipsHandler:
     (@Sendable ([ClipItem]) async throws -> (PHAuthorizationStatus, [ClipItem]))?
@@ -2012,6 +2071,10 @@ private actor MockVideoMergeEngine: VideoMerging {
 
   nonisolated var cleanedAllClipIDs: [UUID] {
     allCleanupRecorder.snapshot().last ?? []
+  }
+
+  nonisolated var heartbeatClipBatches: [[UUID]] {
+    heartbeatRecorder.snapshot()
   }
 
   func loadClips(
@@ -2158,6 +2221,10 @@ private actor MockVideoMergeEngine: VideoMerging {
     }
 
     return .deleted(count: localIdentifiers.count)
+  }
+
+  nonisolated func refreshTemporaryFilesHeartbeat(for clips: [ClipItem]) {
+    heartbeatRecorder.record(clips.map(\.id))
   }
 
   nonisolated func cleanupTemporaryFile(for clip: ClipItem) {

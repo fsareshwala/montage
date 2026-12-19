@@ -1598,6 +1598,84 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     #expect(FileManager.default.fileExists(atPath: freshSessionDir.path))
   }
 
+  @Test("cleanupStaleTemporaryFiles preserves cross-process live sessions with fresh lock-free heartbeats and sweeps expired crashed sessions")
+  func cleanupStaleTemporaryFilesRespectsCrossProcessHeartbeats() throws {
+    let rootDir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: rootDir)
+    }
+
+    let inputRoot = rootDir.appendingPathComponent(
+      VideoMergeEngine.inputDirectoryName,
+      isDirectory: true
+    )
+    try FileManager.default.createDirectory(at: inputRoot, withIntermediateDirectories: true)
+
+    let siblingLiveSessionDir = inputRoot.appendingPathComponent(
+      "sibling-live-session",
+      isDirectory: true
+    )
+    let siblingCrashedSessionDir = inputRoot.appendingPathComponent(
+      "sibling-crashed-session",
+      isDirectory: true
+    )
+    try FileManager.default.createDirectory(
+      at: siblingLiveSessionDir,
+      withIntermediateDirectories: true
+    )
+    try FileManager.default.createDirectory(
+      at: siblingCrashedSessionDir,
+      withIntermediateDirectories: true
+    )
+
+    let liveClipURL = siblingLiveSessionDir.appendingPathComponent("00_IMG_1001.MOV")
+    let crashedClipURL = siblingCrashedSessionDir.appendingPathComponent("00_IMG_1002.MOV")
+    try Data("live-video".utf8).write(to: liveClipURL)
+    try Data("crashed-video".utf8).write(to: crashedClipURL)
+
+    let now = Date()
+    let twoHoursAgo = now.addingTimeInterval(-7200)
+    let twoMinutesAgo = now.addingTimeInterval(-120)
+
+    // Both session directories were created 2 hours ago in a sibling process (not registered in
+    // this process's activeSessionDirectories), but the live session refreshed its heartbeat 2
+    // minutes ago while the crashed session stopped updating 2 hours ago.
+    let liveClip = ClipItem(
+      fileURL: liveClipURL,
+      duration: 5.0,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+    VideoMergeEngine.refreshSessionHeartbeats(for: [liveClip], at: twoMinutesAgo)
+    VideoMergeEngine.writeSessionHeartbeat(in: siblingCrashedSessionDir, at: twoHoursAgo)
+
+    try FileManager.default.setAttributes(
+      [.modificationDate: twoHoursAgo],
+      ofItemAtPath: liveClipURL.path
+    )
+    try FileManager.default.setAttributes(
+      [.modificationDate: twoHoursAgo],
+      ofItemAtPath: siblingLiveSessionDir.path
+    )
+    try FileManager.default.setAttributes(
+      [.modificationDate: twoHoursAgo],
+      ofItemAtPath: siblingCrashedSessionDir.path
+    )
+
+    VideoMergeEngine.cleanupStaleTemporaryFiles(
+      olderThan: 3600,
+      now: now,
+      directories: [inputRoot]
+    )
+
+    #expect(FileManager.default.fileExists(atPath: siblingLiveSessionDir.path) == true)
+    #expect(FileManager.default.fileExists(atPath: liveClipURL.path) == true)
+    #expect(FileManager.default.fileExists(atPath: siblingCrashedSessionDir.path) == false)
+
+    let engine = VideoMergeEngine()
+    engine.cleanupTemporaryFiles(for: [liveClip])
+    #expect(FileManager.default.fileExists(atPath: siblingLiveSessionDir.path) == false)
+  }
+
   @Test("loadClips stages in shared App Group container and protects active sessions from stale sweeps")
   func loadClipsStagesInSharedContainerAndProtectsActiveSessions() async throws {
     let dir = try makeTempDirectory()

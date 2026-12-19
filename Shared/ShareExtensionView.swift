@@ -102,6 +102,16 @@ struct ShareExtensionView: View {
     ) { _ in
       viewModel.refreshSettingsFromForeground()
     }
+    .onReceive(
+      NotificationCenter.default.publisher(for: .NSExtensionHostDidEnterBackground)
+    ) { _ in
+      viewModel.handleSceneDidEnterBackground()
+    }
+    .onReceive(
+      NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
+    ) { _ in
+      viewModel.handleSceneDidEnterBackground()
+    }
     .onDisappear {
       viewModel.handleExtensionDisappear()
     }

@@ -41,7 +41,8 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
 - Stages `MontageInput` / `MontageExports` in the App Group container (`AGENTS.md §3`, iCloud-backup
   excluded), cleans staged files and finalizes the session/extension request on completion, cancel,
   interrupted load, or swipe-down/container dismissal (even over presented `PHPicker` or previews,
-  backed by `deinit`), and protects live sessions during launch sweeps.
+  backed by `deinit`), and protects live sessions across both processes during launch sweeps via
+  lock-free on-disk session heartbeats.
 - **Rationale:** In-app launching removes Share Sheet discovery friction without upfront Photo
   permission prompts, while context-menu mute, `+ Add`, and zero-export previews avoid timeline UI
   clutter and fit the extension RAM ceiling (`AGENTS.md §3`).
