@@ -1580,6 +1580,227 @@ struct ShareExtensionViewModelTests {
     #expect(foregroundWarnings.first?.title == "Clip Will Be Cut Out")
   }
 
+  @Test("Foreground return under Limited Photos access during in-flight loadSharedClips, addClips, or foreground resolution never poisons limitedAccessCheckedClipIDs")
+  func foregroundReturnDuringSuspendedLimitedAccessLoadsResolvesSloMoAndReconcilesWarnings()
+    async throws
+  {
+    let (settings, cleanup) = makeIsolatedSettings(
+      autoTrimEnabled: true,
+      autoTrimInterval: .fifteenSeconds
+    )
+    defer {
+      cleanup()
+    }
+
+    // 1. Single-clip Slo-Mo loaded while authorization is `.limited` (initially outside Limited
+    // selection): user expands Limited selection in iOS Settings and returns to foreground WHILE
+    // `loadSharedClips()` is still suspended. Finishing `loadSharedClips()` must NOT mark the
+    // unresolved clip checked under the stale generation; it must keep Trim and Save enabled and
+    // resolve the unlocked Slo-Mo duration cleanly.
+    let singleRawHFR = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/limited-race-1/00_slomo_single.mov"),
+      duration: 6.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      nominalFrameRate: 240
+    )
+    let singleSloMoSegments = [
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: .zero,
+          duration: CMTime(seconds: 6.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 18.0, preferredTimescale: 600)
+      ),
+    ]
+    let singleLimitedExpanded = LockedValue(false)
+    let singleEngine = MockVideoMergeEngine(
+      initialClips: [singleRawHFR],
+      initialPhotoAuthorizationStatus: .limited,
+      prepareClipsHandler: { clips in
+        guard singleLimitedExpanded.value else {
+          return (.limited, clips)
+        }
+
+        let resolved = clips.map { clip in
+          return
+            clip
+            .updatingPhotoAsset(
+              localIdentifier: "ASSET-LIMITED-RACE-SINGLE",
+              creationDate: nil,
+              location: nil
+            )
+            .updatingScaledSegments(singleSloMoSegments)
+        }
+        return (.limited, resolved)
+      }
+    )
+    await singleEngine.setSuspendInitialLoad(true)
+
+    var singleCompleted = 0
+    let singleVM = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: singleEngine,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {
+        singleCompleted += 1
+      }
+    )
+
+    let loadTask = Task {
+      await singleVM.loadSharedClips()
+    }
+    await singleEngine.waitForSuspendedInitialLoad()
+
+    // User expands Limited Photos selection in Settings (status stays `.limited`) and returns to
+    // Montage while `loadSharedClips` is still suspended.
+    singleLimitedExpanded.value = true
+    singleVM.refreshSettingsFromForeground()
+
+    await singleEngine.resumeSuspendedInitialLoad()
+    await loadTask.value
+
+    // Trim and Save must remain enabled immediately after load finishes, and automatic foreground
+    // resolution must resolve the 18s Slo-Mo duration under the updated Limited generation.
+    #expect(singleVM.canSave == true)
+    for _ in 0..<40 {
+      if abs(singleVM.clipState.clips[0].duration - 18.0) < 0.01 {
+        break
+      }
+
+      await Task.yield()
+    }
+
+    #expect(abs(singleVM.clipState.clips[0].duration - 18.0) < 0.01)
+    #expect(singleVM.canSave == true)
+    #expect(
+      singleVM.clipState.warningBanners(for: singleVM.configuration).map(\.kind)
+        == [.singleClipTrim]
+    )
+
+    await singleVM.startMerge()?.value
+    #expect(singleCompleted == 1)
+    #expect(singleVM.isCompleted == true)
+
+    // 2. Multi-clip batch where `addClips` is suspended under `.limited` when the user expands
+    // their Limited Photos selection and returns to foreground, then taps Merge and Save before
+    // background resolution finishes: save-time Slo-Mo reconciliation must run and pause on the
+    // newly unlocked `Clip Will Be Cut Out` warning rather than skipping preparation.
+    let baseClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/limited-race-2/00_base.mov"),
+      duration: 8.0,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+    let addedRawHFR = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/limited-race-2/01_added_slomo.mov"),
+      duration: 7.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      nominalFrameRate: 240
+    )
+    let addedSloMoSegments = [
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: .zero,
+          duration: CMTime(seconds: 7.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 20.0, preferredTimescale: 600)
+      ),
+    ]
+    let multiLimitedExpanded = LockedValue(false)
+    let blockFirstForegroundPrepare = LockedValue(true)
+    let (fgStartedStream, fgStartedContinuation) = AsyncStream<Void>.makeStream()
+    let (fgReleaseStream, fgReleaseContinuation) = AsyncStream<Void>.makeStream()
+
+    let multiEngine = MockVideoMergeEngine(
+      initialClips: [baseClip],
+      initialPhotoAuthorizationStatus: .limited,
+      prepareClipsHandler: { clips in
+        let containsAdded = clips.contains { clip in
+          return clip.id == addedRawHFR.id
+        }
+        if containsAdded, blockFirstForegroundPrepare.value {
+          blockFirstForegroundPrepare.value = false
+          fgStartedContinuation.yield()
+          var iterator = fgReleaseStream.makeAsyncIterator()
+          _ = await iterator.next()
+          try Task.checkCancellation()
+        }
+
+        guard multiLimitedExpanded.value else {
+          return (.limited, clips)
+        }
+
+        let resolved = clips.map { clip in
+          if clip.id == addedRawHFR.id {
+            return
+              clip
+              .updatingPhotoAsset(
+                localIdentifier: "ASSET-LIMITED-RACE-ADDED",
+                creationDate: nil,
+                location: nil
+              )
+              .updatingScaledSegments(addedSloMoSegments)
+          } else {
+            return clip.updatingPhotoAsset(
+              localIdentifier: "ASSET-LIMITED-RACE-BASE",
+              creationDate: nil,
+              location: nil
+            )
+          }
+        }
+        return (.limited, resolved)
+      }
+    )
+
+    var multiCompleted = 0
+    let multiVM = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: multiEngine,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {
+        multiCompleted += 1
+      }
+    )
+
+    await multiVM.loadSharedClips()
+    await multiEngine.enqueueAddClipsStep(.suspendThenReturn([addedRawHFR]))
+
+    let addTask = multiVM.addClips(from: [NSItemProvider()])
+    await multiEngine.waitForSuspendedAddCount(1)
+
+    // User expands Limited selection in Settings while `addClips` is still suspended.
+    multiLimitedExpanded.value = true
+    multiVM.refreshSettingsFromForeground()
+
+    await multiEngine.resumeOldestSuspendedAdd()
+    await addTask?.value
+    #expect(multiVM.clipState.clips.map(\.id) == [baseClip.id, addedRawHFR.id])
+
+    // Wait for the post-add foreground resolution task to enter `prepareClipsForMerge`, then tap
+    // Merge and Save immediately (cancelling foreground resolution) to verify save-time Slo-Mo
+    // warning reconciliation still pauses export and surfaces `Heavy Auto-Trim`.
+    var fgStartedIterator = fgStartedStream.makeAsyncIterator()
+    _ = await fgStartedIterator.next()
+
+    let firstSaveTask = multiVM.startMerge()
+    fgReleaseContinuation.yield()
+    await firstSaveTask?.value
+
+    #expect(multiCompleted == 0)
+    #expect(multiVM.mergePhase == nil)
+    let multiWarnings = multiVM.clipState.warningBanners(for: multiVM.configuration)
+    #expect(multiWarnings.map(\.kind) == [.heavyTrim])
+    #expect(multiWarnings.first?.title == "Heavy Auto-Trim")
+
+    // Confirming Merge and Save now completes the export cleanly.
+    await multiVM.startMerge()?.value
+    #expect(multiCompleted == 1)
+    #expect(multiVM.isCompleted == true)
+  }
+
   @Test("ShareExtensionViewModel refreshes cross-process session heartbeats across foreground ticks, background transitions, and multi-batch clip additions")
   func sessionHeartbeatLifecycleAcrossForegroundBackgroundAndAdditions() async throws {
     let (settings, cleanup) = makeIsolatedSettings()
