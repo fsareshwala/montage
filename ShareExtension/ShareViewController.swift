@@ -54,6 +54,14 @@ final class ShareViewController: UIViewController {
     hostingController.didMove(toParent: self)
   }
 
+  override func didMove(toParent parent: UIViewController?) {
+    super.didMove(toParent: parent)
+
+    if parent == nil {
+      viewModel?.handleHostDismissal()
+    }
+  }
+
   override func viewDidDisappear(_ animated: Bool) {
     super.viewDidDisappear(animated)
     finalizeIfContainerDismissed()
