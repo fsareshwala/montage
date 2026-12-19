@@ -613,9 +613,47 @@ public nonisolated protocol LivePhotoVideoExtracting: Sendable {
 /// Default `LivePhotoVideoExtracting` implementation backed by `PHLivePhoto` and
 /// `PHAssetResourceManager`.
 public nonisolated final class LivePhotoVideoExtractor: LivePhotoVideoExtracting {
+  struct PairedVideoResourceHandle: Sendable {
+    let rawFilename: String
+    let requestData:
+      @Sendable (
+        @escaping @Sendable (Data) -> Void,
+        @escaping @Sendable ((any Error)?) -> Void
+      ) -> PHAssetResourceDataRequestID
+  }
+
+  typealias ProviderResourceResolver =
+    @Sendable (NSItemProvider) async throws -> PairedVideoResourceHandle?
+  typealias FallbackAssetResourceResolver =
+    @Sendable (String) -> PairedVideoResourceHandle?
+  typealias DataRequestCancelHandler =
+    @Sendable (PHAssetResourceDataRequestID) -> Void
+
   public static let shared = LivePhotoVideoExtractor()
 
-  public init() {}
+  private let customProviderResourceResolver: ProviderResourceResolver?
+  private let customFallbackAssetResourceResolver: FallbackAssetResourceResolver?
+  private let cancelDataRequestHandler: DataRequestCancelHandler
+
+  public init() {
+    self.customProviderResourceResolver = nil
+    self.customFallbackAssetResourceResolver = nil
+    self.cancelDataRequestHandler = { requestID in
+      if requestID != PHInvalidAssetResourceDataRequestID {
+        PHAssetResourceManager.default().cancelDataRequest(requestID)
+      }
+    }
+  }
+
+  init(
+    providerResourceResolver: ProviderResourceResolver? = nil,
+    fallbackAssetResourceResolver: FallbackAssetResourceResolver? = nil,
+    cancelDataRequestHandler: @escaping DataRequestCancelHandler
+  ) {
+    self.customProviderResourceResolver = providerResourceResolver
+    self.customFallbackAssetResourceResolver = fallbackAssetResourceResolver
+    self.cancelDataRequestHandler = cancelDataRequestHandler
+  }
 
   public func isLivePhotoProvider(_ provider: NSItemProvider) -> Bool {
     if provider.hasItemConformingToTypeIdentifier(UTType.livePhoto.identifier) {
@@ -637,11 +675,22 @@ public nonisolated final class LivePhotoVideoExtractor: LivePhotoVideoExtracting
     destinationDirectory: URL
   ) async throws -> (copiedURL: URL, originalFilename: String) {
     do {
-      let livePhotoBox = try await loadLivePhotoObject(from: provider)
-      let resources = PHAssetResource.assetResources(for: livePhotoBox.value)
-      if let resource = Self.preferredPairedVideoResource(from: resources) {
+      let handle: PairedVideoResourceHandle?
+      if let customProviderResourceResolver {
+        handle = try await customProviderResourceResolver(provider)
+      } else {
+        let livePhotoBox = try await loadLivePhotoObject(from: provider)
+        let resources = PHAssetResource.assetResources(for: livePhotoBox.value)
+        if let resource = Self.preferredPairedVideoResource(from: resources) {
+          handle = Self.makeResourceHandle(for: resource)
+        } else {
+          handle = nil
+        }
+      }
+
+      if let handle {
         return try await writeVideoResource(
-          resource,
+          handle,
           index: index,
           destinationDirectory: destinationDirectory
         )
@@ -655,23 +704,57 @@ public nonisolated final class LivePhotoVideoExtractor: LivePhotoVideoExtracting
     }
 
     if allowPhotoLibraryFallback, let assetLocalIdentifier {
-      let fetchResult = PHAsset.fetchAssets(
-        withLocalIdentifiers: [assetLocalIdentifier],
-        options: nil
-      )
-      if let asset = fetchResult.firstObject {
-        let resources = PHAssetResource.assetResources(for: asset)
-        if let resource = Self.preferredPairedVideoResource(from: resources) {
-          return try await writeVideoResource(
-            resource,
-            index: index,
-            destinationDirectory: destinationDirectory
-          )
+      let fallbackHandle: PairedVideoResourceHandle?
+      if let customFallbackAssetResourceResolver {
+        fallbackHandle = customFallbackAssetResourceResolver(assetLocalIdentifier)
+      } else {
+        let fetchResult = PHAsset.fetchAssets(
+          withLocalIdentifiers: [assetLocalIdentifier],
+          options: nil
+        )
+        if let asset = fetchResult.firstObject {
+          let resources = PHAssetResource.assetResources(for: asset)
+          if let resource = Self.preferredPairedVideoResource(from: resources) {
+            fallbackHandle = Self.makeResourceHandle(for: resource)
+          } else {
+            fallbackHandle = nil
+          }
+        } else {
+          fallbackHandle = nil
         }
+      }
+
+      if let fallbackHandle {
+        return try await writeVideoResource(
+          fallbackHandle,
+          index: index,
+          destinationDirectory: destinationDirectory
+        )
       }
     }
 
     throw VideoMergeError.unreadableVideo
+  }
+
+  private static func makeResourceHandle(
+    for resource: PHAssetResource
+  ) -> PairedVideoResourceHandle {
+    let rawFilename =
+      PhotoAssetResourceCompatibility.shared.filename(for: resource) ?? "LivePhoto.mov"
+    let resourceBox = UncheckedSendableBox(resource)
+    return PairedVideoResourceHandle(
+      rawFilename: rawFilename,
+      requestData: { dataHandler, completion in
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = true
+        return PHAssetResourceManager.default().requestData(
+          for: resourceBox.value,
+          options: options,
+          dataReceivedHandler: dataHandler,
+          completionHandler: completion
+        )
+      }
+    )
   }
 
   private static func preferredPairedVideoResource(
@@ -734,14 +817,13 @@ public nonisolated final class LivePhotoVideoExtractor: LivePhotoVideoExtracting
     }
   }
 
-  private func writeVideoResource(
-    _ resource: PHAssetResource,
+  func writeVideoResource(
+    _ resource: PairedVideoResourceHandle,
     index: Int,
     destinationDirectory: URL
   ) async throws -> (copiedURL: URL, originalFilename: String) {
     try Task.checkCancellation()
-    let rawFilename =
-      PhotoAssetResourceCompatibility.shared.filename(for: resource) ?? "LivePhoto.mov"
+    let rawFilename = resource.rawFilename
     let rawURL = URL(fileURLWithPath: rawFilename)
     let fileExtension: String
     if rawURL.pathExtension.isEmpty {
@@ -765,8 +847,21 @@ public nonisolated final class LivePhotoVideoExtractor: LivePhotoVideoExtracting
       try FileManager.default.removeItem(at: destinationURL)
     }
 
-    let resourceBox = UncheckedSendableBox(resource)
-    let cancelledFlag = LockedValue(false)
+    guard FileManager.default.createFile(atPath: destinationURL.path, contents: nil) else {
+      throw VideoMergeError.unreadableVideo
+    }
+
+    let fileSink: ResourceDataFileSink
+    do {
+      fileSink = try ResourceDataFileSink(destinationURL: destinationURL)
+    } catch {
+      try? FileManager.default.removeItem(at: destinationURL)
+      throw error
+    }
+
+    let requestBox = CancellableRequestIDBox<PHAssetResourceDataRequestID>(
+      cancelHandler: cancelDataRequestHandler
+    )
     let continuationBox = LockedValue<OnceThrowingContinuation<Void>?>(nil)
 
     do {
@@ -775,41 +870,134 @@ public nonisolated final class LivePhotoVideoExtractor: LivePhotoVideoExtracting
           (continuation: CheckedContinuation<Void, Error>) in
           let once = OnceThrowingContinuation(continuation)
           continuationBox.value = once
-          if cancelledFlag.value || Task.isCancelled {
+          if requestBox.hasCancelled || Task.isCancelled {
+            requestBox.cancel()
+            fileSink.abortAndRemoveFile()
             once.resume(throwing: CancellationError())
             return
           }
 
-          let options = PHAssetResourceRequestOptions()
-          options.isNetworkAccessAllowed = true
-          PHAssetResourceManager.default().writeData(
-            for: resourceBox.value,
-            toFile: destinationURL,
-            options: options
-          ) { error in
-            if cancelledFlag.value {
-              try? FileManager.default.removeItem(at: destinationURL)
-              once.resume(throwing: CancellationError())
-              return
-            }
+          let requestID = resource.requestData(
+            { chunk in
+              if requestBox.hasCancelled {
+                fileSink.abortAndRemoveFile()
+                return
+              }
 
-            if let error {
-              once.resume(throwing: error)
-            } else {
-              once.resume(returning: ())
+              if let writeError = fileSink.append(chunk) {
+                requestBox.cancel()
+                fileSink.abortAndRemoveFile()
+                once.resume(throwing: writeError)
+              }
+            },
+            { error in
+              if requestBox.hasCancelled {
+                fileSink.abortAndRemoveFile()
+                once.resume(throwing: CancellationError())
+                return
+              }
+
+              if let error {
+                fileSink.abortAndRemoveFile()
+                once.resume(throwing: error)
+                return
+              }
+
+              do {
+                try fileSink.finishAndClose()
+                once.resume(returning: ())
+              } catch {
+                fileSink.abortAndRemoveFile()
+                once.resume(throwing: error)
+              }
             }
-          }
+          )
+          requestBox.bind(requestID)
         }
       } onCancel: {
-        cancelledFlag.value = true
+        requestBox.cancel()
+        fileSink.abortAndRemoveFile()
         continuationBox.value?.resume(throwing: CancellationError())
       }
     } catch {
-      try? FileManager.default.removeItem(at: destinationURL)
+      fileSink.abortAndRemoveFile()
       throw error
     }
 
     return (copiedURL: destinationURL, originalFilename: rawFilename)
+  }
+}
+
+private nonisolated final class ResourceDataFileSink: @unchecked Sendable {
+  private let lock = NSLock()
+  private let destinationURL: URL
+  private var fileHandle: FileHandle?
+  private var recordedError: (any Error)?
+  private var isClosed = false
+
+  init(destinationURL: URL) throws {
+    self.destinationURL = destinationURL
+    self.fileHandle = try FileHandle(forWritingTo: destinationURL)
+  }
+
+  func append(_ chunk: Data) -> (any Error)? {
+    lock.lock()
+    defer {
+      lock.unlock()
+    }
+
+    if isClosed {
+      return recordedError
+    }
+
+    if let recordedError {
+      return recordedError
+    }
+
+    do {
+      try fileHandle?.write(contentsOf: chunk)
+      return nil
+    } catch {
+      recordedError = error
+      let activeHandle = fileHandle
+      fileHandle = nil
+      isClosed = true
+      try? activeHandle?.close()
+      try? FileManager.default.removeItem(at: destinationURL)
+      return error
+    }
+  }
+
+  func finishAndClose() throws {
+    lock.lock()
+    defer {
+      lock.unlock()
+    }
+
+    if let recordedError {
+      let activeHandle = fileHandle
+      fileHandle = nil
+      isClosed = true
+      try? activeHandle?.close()
+      try? FileManager.default.removeItem(at: destinationURL)
+      throw recordedError
+    }
+
+    let activeHandle = fileHandle
+    fileHandle = nil
+    isClosed = true
+    try activeHandle?.close()
+  }
+
+  func abortAndRemoveFile() {
+    lock.lock()
+    let activeHandle = fileHandle
+    fileHandle = nil
+    isClosed = true
+    lock.unlock()
+
+    try? activeHandle?.close()
+    try? FileManager.default.removeItem(at: destinationURL)
   }
 }
 
