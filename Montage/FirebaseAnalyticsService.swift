@@ -2,6 +2,7 @@ import BackgroundTasks
 import FirebaseAnalytics
 import FirebaseCore
 import Foundation
+import UIKit
 
 /// Host-app Google Analytics bridge backed by `FirebaseAnalyticsCore` (without IDFA/AdSupport).
 ///
@@ -88,6 +89,38 @@ nonisolated struct FirebaseAnalyticsLogger: AnalyticsLogging {
     Analytics.setAnalyticsCollectionEnabled(enableCollection)
 
     return true
+  }
+
+  /// Registers the background refresh launch handler and, when the app did not launch silently in
+  /// the background, configures Firebase immediately and drains any spooled Share Extension
+  /// events. Silent background launches defer queue draining to the `BGAppRefreshTask` handler so
+  /// foreground-only `screen_view` records stay queued on disk and Firebase's worker barrier
+  /// finishes before `setTaskCompleted(success:)` runs.
+  static func handleApplicationDidFinishLaunching(
+    applicationState: UIApplication.State,
+    from queue: AppGroupAnalyticsQueue = .shared,
+    registerBackgroundTask: () -> Void = {
+      Self.registerBackgroundFlushTaskIfNeeded()
+    },
+    configure: () -> Bool = {
+      return Self.configureIfPossible()
+    },
+    flushForegroundEvents: (AppGroupAnalyticsQueue) -> Int = { targetQueue in
+      return Self.shared.flushQueuedEvents(from: targetQueue)
+    },
+    scheduleRemainingFlush: (AppGroupAnalyticsQueue) -> Void = { targetQueue in
+      AnalyticsBackgroundFlushScheduler.scheduleFlushIfNeeded(for: targetQueue)
+    }
+  ) {
+    registerBackgroundTask()
+    guard applicationState != .background else {
+      return
+    }
+
+    if configure() {
+      _ = flushForegroundEvents(queue)
+      scheduleRemainingFlush(queue)
+    }
   }
 
   /// Registers the `BGAppRefreshTask` handler used to upload spooled Share Extension analytics

@@ -4,6 +4,7 @@ import Foundation
 import Photos
 import PhotosUI
 import Testing
+import UIKit
 
 @testable import Montage
 
@@ -1132,5 +1133,136 @@ struct AnalyticsTests {
       ShareSessionMode.classify(clipState: shortState, configuration: config)
         == .singleClipTooShort
     )
+  }
+
+  @Test("Cold background launches skip foreground queue draining so BGAppRefreshTask preserves screen_view and awaits worker barrier")
+  func backgroundLaunchDefersQueueDrainToBackgroundRefreshHandler() {
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("MontageAnalyticsBGLaunch-\(UUID().uuidString)", isDirectory: true)
+    defer {
+      try? FileManager.default.removeItem(at: tempDir)
+    }
+
+    let baseDate = Date(timeIntervalSince1970: 1_740_000_000)
+    let queue = AppGroupAnalyticsQueue(directoryURL: tempDir, maxQueuedRecords: 20)
+    queue.enqueue(
+      .screenView(screenName: "share_sheet", screenClass: "ShareExtensionView"),
+      now: baseDate
+    )
+    queue.enqueue(
+      .otherAppTapped(appName: "Clean Dial"),
+      now: baseDate.addingTimeInterval(0.01)
+    )
+
+    var registerCount = 0
+    var foregroundFlushCount = 0
+    var launchScheduleCount = 0
+
+    // 1. Silent background launch registers the BGAppRefreshTask handler without draining the queue.
+    FirebaseAnalyticsLogger.handleApplicationDidFinishLaunching(
+      applicationState: .background,
+      from: queue,
+      registerBackgroundTask: {
+        registerCount += 1
+      },
+      configure: {
+        return true
+      },
+      flushForegroundEvents: { targetQueue in
+        foregroundFlushCount += 1
+        return FirebaseAnalyticsLogger.deliverQueuedEvents(
+          from: targetQueue,
+          includeScreenViews: true,
+          activeScreen: nil,
+          logEvent: { _, _ in },
+          setUserProperty: { _, _ in }
+        )
+      },
+      scheduleRemainingFlush: { _ in
+        launchScheduleCount += 1
+      }
+    )
+
+    #expect(registerCount == 1)
+    #expect(foregroundFlushCount == 0)
+    #expect(launchScheduleCount == 0)
+    #expect(queue.pendingCount(includeScreenViews: true) == 2)
+    #expect(queue.pendingCount(includeScreenViews: false) == 1)
+
+    // 2. The BGAppRefreshTask handler that runs immediately afterward sees the non-screen_view
+    // record, awaits Firebase's worker barrier before completing, and leaves screen_view on disk.
+    let taskCompletions = LockedRecorder<Bool>()
+    let taskState = BackgroundFlushTaskState { success in
+      taskCompletions.record(success)
+    }
+    var backgroundDeliveredNames: [String] = []
+    var pendingBarrier: (@Sendable () -> Void)?
+
+    FirebaseAnalyticsLogger.performBackgroundFlush(
+      from: queue,
+      taskState: taskState,
+      configure: {
+        return true
+      },
+      drainQueue: { targetQueue, shouldContinue in
+        return FirebaseAnalyticsLogger.deliverQueuedEvents(
+          from: targetQueue,
+          includeScreenViews: false,
+          activeScreen: nil,
+          while: shouldContinue,
+          logEvent: { name, _ in
+            backgroundDeliveredNames.append(name)
+          },
+          setUserProperty: { _, _ in }
+        )
+      },
+      scheduleRemainingFlush: { _ in },
+      awaitWorkerBarrier: { completion in
+        pendingBarrier = completion
+      }
+    )
+
+    #expect(backgroundDeliveredNames == ["tap_other_app"])
+    #expect(queue.pendingCount(includeScreenViews: true) == 1)
+    #expect(queue.pendingCount(includeScreenViews: false) == 0)
+    #expect(taskCompletions.snapshot().isEmpty)
+    #expect(pendingBarrier != nil)
+
+    pendingBarrier?()
+    #expect(taskCompletions.snapshot() == [true])
+
+    // 3. A normal foreground launch (.inactive) drains deferred screen_view records immediately.
+    var foregroundDeliveredNames: [String] = []
+    FirebaseAnalyticsLogger.handleApplicationDidFinishLaunching(
+      applicationState: .inactive,
+      from: queue,
+      registerBackgroundTask: {
+        registerCount += 1
+      },
+      configure: {
+        return true
+      },
+      flushForegroundEvents: { targetQueue in
+        foregroundFlushCount += 1
+        return FirebaseAnalyticsLogger.deliverQueuedEvents(
+          from: targetQueue,
+          includeScreenViews: true,
+          activeScreen: nil,
+          logEvent: { name, _ in
+            foregroundDeliveredNames.append(name)
+          },
+          setUserProperty: { _, _ in }
+        )
+      },
+      scheduleRemainingFlush: { _ in
+        launchScheduleCount += 1
+      }
+    )
+
+    #expect(registerCount == 2)
+    #expect(foregroundFlushCount == 1)
+    #expect(launchScheduleCount == 1)
+    #expect(foregroundDeliveredNames == ["screen_view"])
+    #expect(queue.pendingCount(includeScreenViews: true) == 0)
   }
 }
