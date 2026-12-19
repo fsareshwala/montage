@@ -47,6 +47,12 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
   private var onToggleMute: ((UUID) -> Void)?
   private var onAddClips: (() -> Void)?
   private weak var activePreviewController: ClipPreviewViewController?
+  private let previewControllersByConfiguration =
+    NSMapTable<UIContextMenuConfiguration, ClipPreviewViewController>.weakToWeakObjects()
+
+  var currentPreviewController: ClipPreviewViewController? {
+    activePreviewController
+  }
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -677,10 +683,36 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     willEndContextMenuInteraction configuration: UIContextMenuConfiguration,
     animator: (any UIContextMenuInteractionAnimating)?
   ) {
-    activePreviewController?.stopAndReleasePlayer()
-    animator?.addCompletion { [weak self] in
-      self?.activePreviewController?.stopAndReleasePlayer()
-      self?.activePreviewController = nil
+    let mappedController = previewControllersByConfiguration.object(forKey: configuration)
+    let dismissingController: ClipPreviewViewController?
+    if let mappedController {
+      dismissingController = mappedController
+    } else if let active = activePreviewController,
+      let dismissedClipID = configuration.identifier as? String,
+      active.clip.id.uuidString == dismissedClipID
+    {
+      dismissingController = active
+    } else {
+      dismissingController = nil
+    }
+
+    previewControllersByConfiguration.removeObject(forKey: configuration)
+    dismissingController?.stopAndReleasePlayer()
+    if animator == nil,
+      let dismissingController,
+      activePreviewController === dismissingController
+    {
+      activePreviewController = nil
+    }
+
+    animator?.addCompletion { [weak self, weak dismissingController] in
+      dismissingController?.stopAndReleasePlayer()
+      if let self,
+        let dismissingController,
+        self.activePreviewController === dismissingController
+      {
+        self.activePreviewController = nil
+      }
     }
   }
 
@@ -711,19 +743,15 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       }
     }
 
-    return UIContextMenuConfiguration(
+    var configurationRef: UIContextMenuConfiguration?
+    let configuration = UIContextMenuConfiguration(
       identifier: clipID.uuidString as NSString,
       previewProvider: { [weak self] in
         guard let self else {
           return nil
         }
 
-        let previewController = ClipPreviewViewController(
-          clip: clip,
-          containerSize: self.view.bounds.size
-        )
-        self.activePreviewController = previewController
-        return previewController
+        return self.instantiatePreviewController(for: configurationRef, clip: clip)
       },
       actionProvider: { [weak self] _ in
         guard let self else {
@@ -733,6 +761,31 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
         return self.makeContextMenu(for: clip)
       }
     )
+    configurationRef = configuration
+    return configuration
+  }
+
+  func instantiatePreviewController(
+    for configuration: UIContextMenuConfiguration?,
+    clip: ClipItem
+  ) -> ClipPreviewViewController {
+    if let previousPreview = activePreviewController {
+      previousPreview.stopAndReleasePlayer()
+    }
+
+    let previewController = ClipPreviewViewController(
+      clip: clip,
+      containerSize: view.bounds.size
+    )
+    activePreviewController = previewController
+    if let configuration {
+      previewControllersByConfiguration.setObject(
+        previewController,
+        forKey: configuration
+      )
+    }
+
+    return previewController
   }
 
   func makeContextMenu(for clip: ClipItem) -> UIMenu {
