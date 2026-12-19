@@ -1078,6 +1078,128 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     #expect(reopenedSecondPreview.hasActivePlayer == false)
     #expect(controller.currentPreviewController == nil)
   }
+
+  @Test("Context menu configuration, preview controller, targeted preview, and clip thumbnail deallocate after interaction ends")
+  @MainActor
+  func contextMenuConfigurationAndPreviewDeallocateAfterInteraction() async throws {
+    let dir = try TestVideoFixtureFactory.makeTempDirectory(
+      named: "ContextMenuDeallocationTests"
+    )
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let videoURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "dealloc_preview.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 1.0,
+      color: .green
+    )
+
+    weak var weakConfiguration: UIContextMenuConfiguration?
+    weak var weakPreviewController: ClipPreviewViewController?
+    weak var weakThumbnail: UIImage?
+    weak var weakTargetedPreview: UITargetedPreview?
+    weak var weakController: ClipListCollectionViewController?
+
+    try autoreleasepool {
+      let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 700))
+      let controller = ClipListCollectionViewController()
+      weakController = controller
+      window.rootViewController = controller
+      window.makeKeyAndVisible()
+      controller.loadViewIfNeeded()
+      defer {
+        window.isHidden = true
+        window.rootViewController = nil
+      }
+
+      try autoreleasepool {
+        let thumbnail = UIGraphicsImageRenderer(size: CGSize(width: 48, height: 48)).image { ctx in
+          UIColor.systemGreen.setFill()
+          ctx.fill(CGRect(x: 0, y: 0, width: 48, height: 48))
+        }
+        weakThumbnail = thumbnail
+
+        let clip = ClipItem(
+          fileURL: videoURL,
+          duration: 1.0,
+          thumbnail: thumbnail,
+          naturalSize: CGSize(width: 160, height: 90)
+        )
+        let representable = ClipListCollectionView(
+          clipState: ShareClipListState(clips: [clip]),
+          configuration: MergeConfiguration(),
+          errorMessage: nil,
+          isInteractionDisabled: false,
+          isAddingClips: false,
+          isScrollDisabled: false,
+          canAddMoreClips: true,
+          onReorder: { _ in },
+          onRemove: { _ in },
+          onToggleMute: { _ in },
+          onAddClips: {}
+        )
+        controller.apply(representable)
+        window.layoutIfNeeded()
+
+        let collectionView = try #require(
+          controller.view.subviews.compactMap { $0 as? UICollectionView }.first
+        )
+        collectionView.layoutIfNeeded()
+
+        let cell = try #require(collectionView.cellForItem(at: IndexPath(item: 0, section: 0)))
+        let pressPoint = collectionView.convert(
+          CGPoint(x: 24, y: cell.contentView.bounds.midY),
+          from: cell.contentView
+        )
+
+        let config = try #require(
+          controller.collectionView(
+            collectionView,
+            contextMenuConfigurationForItemAt: IndexPath(item: 0, section: 0),
+            point: pressPoint
+          )
+        )
+        weakConfiguration = config
+
+        let targetedPreview = try #require(
+          controller.collectionView(
+            collectionView,
+            previewForHighlightingContextMenuWithConfiguration: config
+          )
+        )
+        weakTargetedPreview = targetedPreview
+
+        let previewController = controller.instantiatePreviewController(
+          for: config,
+          clip: clip
+        )
+        weakPreviewController = previewController
+        previewController.loadViewIfNeeded()
+        previewController.viewWillAppear(false)
+        #expect(previewController.hasActivePlayer == true)
+
+        let dismissAnimator = MockContextMenuInteractionAnimator()
+        controller.collectionView(
+          collectionView,
+          willEndContextMenuInteraction: config,
+          animator: dismissAnimator
+        )
+        dismissAnimator.runCompletions()
+        #expect(previewController.hasActivePlayer == false)
+      }
+
+      #expect(weakConfiguration == nil)
+      #expect(weakPreviewController == nil)
+      #expect(weakTargetedPreview == nil)
+    }
+
+    try await Task.sleep(nanoseconds: 50_000_000)
+    #expect(weakController == nil)
+    #expect(weakThumbnail == nil)
+  }
 }
 
 @MainActor
