@@ -1159,22 +1159,42 @@ public nonisolated final class PhotoAssetResourceCompatibility: Sendable {
   public static let maxStagedExtensionLength = 16
 
   /// Extracts a safe, length-bounded local base name and extension for staging files inside a flat
-  /// directory without splitting Unicode extended grapheme clusters, substituting `fallbackBaseName`
-  /// when no usable filename stem remains.
+  /// directory without splitting Unicode extended grapheme clusters, preserving leading-dot
+  /// extension-only filenames (such as `".avi"` or `".ts"`) on `fallbackBaseName` and stripping
+  /// leading dots from staged stems so staged files are never hidden dotfiles.
   public static func stagedFileComponents(
     for sanitizedFilename: String?,
     fallbackBaseName: String,
     defaultExtension: String = "mov"
   ) -> (baseName: String, fileExtension: String) {
+    let safeFallbackBaseName = sanitizedFallbackBaseName(fallbackBaseName)
     let resolvedDefaultExtension = resolvedStagedExtension(
       rawExtension: "",
       defaultExtension: defaultExtension
     )
     guard let sanitizedFilename else {
-      return (baseName: fallbackBaseName, fileExtension: resolvedDefaultExtension)
+      return (baseName: safeFallbackBaseName, fileExtension: resolvedDefaultExtension)
     }
 
-    let nsFilename = sanitizedFilename as NSString
+    let trimmedFilename = sanitizedFilename.trimmingCharacters(in: .whitespacesAndNewlines)
+    let leadingDotStripped = String(
+      trimmedFilename.drop { character in
+        return character == "." || character.isWhitespace
+      }
+    ).trimmingCharacters(in: .whitespacesAndNewlines)
+    if leadingDotStripped.isEmpty {
+      return (baseName: safeFallbackBaseName, fileExtension: resolvedDefaultExtension)
+    }
+
+    if trimmedFilename.hasPrefix("."), !leadingDotStripped.contains(".") {
+      let fileExtension = resolvedStagedExtension(
+        rawExtension: leadingDotStripped,
+        defaultExtension: resolvedDefaultExtension
+      )
+      return (baseName: safeFallbackBaseName, fileExtension: fileExtension)
+    }
+
+    let nsFilename = leadingDotStripped as NSString
     let rawExtension = nsFilename.pathExtension
       .trimmingCharacters(in: .whitespacesAndNewlines)
     let fileExtension = resolvedStagedExtension(
@@ -1186,10 +1206,23 @@ public nonisolated final class PhotoAssetResourceCompatibility: Sendable {
       .trimmingCharacters(in: .whitespacesAndNewlines)
     let baseName = boundedStagedBaseName(
       rawStem,
-      fallbackBaseName: fallbackBaseName
+      fallbackBaseName: safeFallbackBaseName
     )
 
     return (baseName: baseName, fileExtension: fileExtension)
+  }
+
+  private static func sanitizedFallbackBaseName(_ fallbackBaseName: String) -> String {
+    let stripped = String(
+      fallbackBaseName.drop { character in
+        return character == "." || character.isWhitespace
+      }
+    ).trimmingCharacters(in: .whitespacesAndNewlines)
+    if stripped.isEmpty || stripped == "/" {
+      return "Video"
+    }
+
+    return stripped
   }
 
   private static func resolvedStagedExtension(
@@ -1236,7 +1269,12 @@ public nonisolated final class PhotoAssetResourceCompatibility: Sendable {
     _ rawStem: String,
     fallbackBaseName: String
   ) -> String {
-    if rawStem.isEmpty || rawStem == "/" {
+    let stemWithoutLeadingDots = String(
+      rawStem.drop { character in
+        return character == "." || character.isWhitespace
+      }
+    ).trimmingCharacters(in: .whitespacesAndNewlines)
+    if stemWithoutLeadingDots.isEmpty || stemWithoutLeadingDots == "/" {
       return fallbackBaseName
     }
 
@@ -1244,7 +1282,7 @@ public nonisolated final class PhotoAssetResourceCompatibility: Sendable {
     var utf16Count = 0
     var utf8Count = 0
 
-    for character in rawStem {
+    for character in stemWithoutLeadingDots {
       let characterUTF16Count = character.utf16.count
       let characterUTF8Count = character.utf8.count
       if utf16Count + characterUTF16Count > maxStagedBaseNameUTF16Count
@@ -1258,7 +1296,11 @@ public nonisolated final class PhotoAssetResourceCompatibility: Sendable {
       utf8Count += characterUTF8Count
     }
 
-    let trimmed = truncated.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = String(
+      truncated.drop { character in
+        return character == "." || character.isWhitespace
+      }
+    ).trimmingCharacters(in: .whitespacesAndNewlines)
     let nonDotCharacters = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "."))
     if trimmed.isEmpty || trimmed == "/" || nonDotCharacters.isEmpty {
       return fallbackBaseName

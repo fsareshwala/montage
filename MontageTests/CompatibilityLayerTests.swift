@@ -1686,7 +1686,7 @@ extension MediaPipelineTests.CompatibilityLayerTests {
       }
 
       if testCase.raw == dotPrefixOverflowFilename {
-        #expect(components.baseName == "LivePhoto")
+        #expect(components.baseName == "trailing")
       }
 
       let extractor = LivePhotoVideoExtractor(
@@ -1722,6 +1722,78 @@ extension MediaPipelineTests.CompatibilityLayerTests {
         return entry.hasPrefix(".livephoto-tmp-")
       }
     #expect(remainingTemps.isEmpty == true)
+  }
+
+  @Test("stagedFileComponents preserves container extensions on leading-dot extension-only filenames and strips leading dots from hidden file stems")
+  func stagedFileComponentsParsesLeadingDotExtensionOnlyAndHiddenFilenames() async throws {
+    let stagingDir = try TestVideoFixtureFactory.makeTempDirectory(
+      named: "LeadingDotStagedFilenameTests"
+    )
+    defer {
+      try? FileManager.default.removeItem(at: stagingDir)
+    }
+
+    let payloadBytes = Data([0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70])
+    let oversizedSingleCluster = "a" + String(repeating: "\u{0301}", count: 80) + ".mov"
+
+    let expectedCases: [(raw: String, fallback: String, expectedBase: String, expectedExt: String)] =
+      [
+        (".mov", "Video", "Video", "mov"),
+        ("..mov", "Video", "Video", "mov"),
+        (".avi", "Video", "Video", "avi"),
+        ("..AVI", "Video", "Video", "AVI"),
+        (".ts", "Video", "Video", "ts"),
+        (".MP4", "LivePhoto", "LivePhoto", "MP4"),
+        (".hidden_clip.mp4", "Video", "hidden_clip", "mp4"),
+        ("..hidden.family.video.MOV", "Video", "hidden.family.video", "MOV"),
+        (".overlonginvalidextensiontoken12345", "Video", "Video", "mov"),
+        (oversizedSingleCluster, "LivePhoto", "LivePhoto", "mov"),
+      ]
+
+    for (index, item) in expectedCases.enumerated() {
+      let sanitized = try #require(PhotoAssetResourceCompatibility.sanitizedFilename(item.raw))
+      let components = PhotoAssetResourceCompatibility.stagedFileComponents(
+        for: sanitized,
+        fallbackBaseName: item.fallback
+      )
+      #expect(components.baseName == item.expectedBase)
+      #expect(components.fileExtension == item.expectedExt)
+      #expect(components.baseName.hasPrefix(".") == false)
+
+      let extractor = LivePhotoVideoExtractor(
+        providerResourceResolver: { _ in
+          return LivePhotoVideoExtractor.PairedVideoResourceHandle(
+            rawFilename: item.raw,
+            requestData: { dataHandler, completion in
+              dataHandler(payloadBytes)
+              completion(nil)
+              return PHAssetResourceDataRequestID(300 + index)
+            }
+          )
+        },
+        cancelDataRequestHandler: { _ in }
+      )
+      let extracted = try await extractor.extractPairedVideo(
+        from: NSItemProvider(),
+        assetLocalIdentifier: nil,
+        allowPhotoLibraryFallback: false,
+        index: index,
+        destinationDirectory: stagingDir
+      )
+      let liveComponents = PhotoAssetResourceCompatibility.stagedFileComponents(
+        for: sanitized,
+        fallbackBaseName: "LivePhoto"
+      )
+      let expectedStagedName = String(
+        format: "%02d_%@.%@",
+        index,
+        liveComponents.baseName,
+        liveComponents.fileExtension
+      )
+      #expect(extracted.copiedURL.lastPathComponent == expectedStagedName)
+      #expect(extracted.copiedURL.lastPathComponent.hasPrefix(".") == false)
+      #expect(FileManager.default.fileExists(atPath: extracted.copiedURL.path) == true)
+    }
   }
 
   @Test("MontagePreviewView preserves active player on unchanged foreground refresh, tears down before rebuilding on setting or Slo-Mo changes, and cancels superseded rapid builds")

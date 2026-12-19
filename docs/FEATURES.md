@@ -43,7 +43,9 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   recoverable on subsequent updates), and deterministic teardown on sheet dismiss.
 - Stages `MontageInput` / `MontageExports` in the App Group container (`AGENTS.md §3`, iCloud-backup
   excluded, grapheme-bounding on-disk staging stems and extensions well below APFS `NAME_MAX` /
-  `PATH_MAX` while preserving full `ClipItem.filename` metadata), cleans staged files and finalizes
+  `PATH_MAX`, stripping leading dots from staged stems, and preserving leading-dot extension-only
+  container suffixes like `.avi` / `.ts` on fallback basenames while keeping full
+  `ClipItem.filename` metadata), cleans staged files and finalizes
   the session/extension request on completion, cancel, interrupted load, or swipe-down/container
   dismissal (even over presented `PHPicker` or previews, backed by `deinit`), and protects live
   sessions across both processes during launch sweeps via lock-free on-disk session heartbeats.

@@ -3947,6 +3947,177 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     }
   }
 
+  @Test("copyFileRepresentation, loadClips, and matchClipsToCandidates preserve leading-dot container extensions (.mov, ..mov, .avi, .ts) without false stem mismatches or hidden dotfiles")
+  func leadingDotExtensionOnlyAndHiddenFilenamesStageAndMatchCleanly() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    for stemlessExtension in [".mov", "..mov", ".avi", "..AVI", ".ts", "..ts", ".MP4"] {
+      #expect(VideoMergeEngine.normalizedMediaStem(for: stemlessExtension) == "")
+    }
+
+    #expect(VideoMergeEngine.normalizedMediaStem(for: ".hidden_clip.mp4") == ".hidden_clip")
+
+    let sourceDir = dir.appendingPathComponent("sources", isDirectory: true)
+    let stageDir = dir.appendingPathComponent("staged", isDirectory: true)
+    try FileManager.default.createDirectory(at: sourceDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
+
+    let captureDate = Date(timeIntervalSince1970: 1_765_000_000)
+    let baseVideoURL = try await TestVideoFixtureFactory.makeVideo(
+      in: sourceDir,
+      filename: "fixture_base.mov",
+      size: CGSize(width: 160, height: 120),
+      duration: 2.0,
+      color: .red,
+      includeAudio: true,
+      creationDate: captureDate
+    )
+
+    // 1. Verify copyFileRepresentation stages leading-dot extension-only files (.mov, ..mov, .avi,
+    // .ts) onto "Video.<ext>" and strips leading dots from hidden files with real stems.
+    let copyCases: [(sourceName: String, expectedStaged: String)] = [
+      (".mov", "00_Video.mov"),
+      ("..mov", "01_Video.mov"),
+      (".avi", "02_Video.avi"),
+      (".ts", "03_Video.ts"),
+      (".hidden_clip.mp4", "04_hidden_clip.mp4"),
+    ]
+    let copyEngine = VideoMergeEngine()
+
+    for (index, copyCase) in copyCases.enumerated() {
+      let rawSourceURL = sourceDir.appendingPathComponent(copyCase.sourceName)
+      try? FileManager.default.removeItem(at: rawSourceURL)
+      try FileManager.default.copyItem(at: baseVideoURL, to: rawSourceURL)
+
+      let provider = makeMovieItemProvider(url: rawSourceURL, suggestedName: nil)
+      let copied = try await copyEngine.copyFileRepresentation(
+        from: provider,
+        typeIdentifier: UTType.movie.identifier,
+        index: index,
+        destinationDirectory: stageDir
+      )
+      #expect(copied.copiedURL.lastPathComponent == copyCase.expectedStaged)
+      #expect(copied.copiedURL.lastPathComponent.hasPrefix(".") == false)
+      #expect(FileManager.default.fileExists(atPath: copied.copiedURL.path) == true)
+    }
+
+    // 2. Verify end-to-end loadClips + PhotoKit matching leaves stemless leading-dot files with
+    // filename == nil (matching library PHAssets by timestamp/duration/dimensions) while keeping
+    // ".hidden_clip.mp4" intact for filename matching without creating a hidden staged dotfile.
+    let dotMovURL = sourceDir.appendingPathComponent(".mov")
+    let doubleDotMovURL = sourceDir.appendingPathComponent("..mov")
+    let hiddenClipURL = sourceDir.appendingPathComponent(".hidden_clip.mp4")
+
+    let dotMovAsset = VideoMergeEngine.PhotoAssetCandidate(
+      localIdentifier: "ASSET-DOT-MOV",
+      duration: 2.0,
+      pixelWidth: 160,
+      pixelHeight: 120,
+      creationDate: captureDate,
+      location: nil
+    ) {
+      ["IMG_8801.MOV"]
+    }
+    let hiddenClipAsset = VideoMergeEngine.PhotoAssetCandidate(
+      localIdentifier: "ASSET-HIDDEN-MP4",
+      duration: 2.0,
+      pixelWidth: 160,
+      pixelHeight: 120,
+      creationDate: captureDate.addingTimeInterval(-120),
+      location: nil
+    ) {
+      [".hidden_clip.mp4"]
+    }
+
+    let photoMock = MockPhotoLibraryController(
+      initialStatus: .authorized,
+      promptResult: .authorized,
+      resolver: { clips in
+        return VideoMergeEngine.matchClipsToCandidates(
+          clips: clips,
+          directCandidatesByID: [:],
+          timestampedCandidates: [dotMovAsset],
+          authorizationStatus: .authorized,
+          fallbackCandidatesLoader: { _ in
+            return [dotMovAsset, hiddenClipAsset]
+          }
+        )
+      }
+    )
+    let engine = VideoMergeEngine(photoLibrary: photoMock)
+    let loaded = try await engine.loadClips(
+      from: [
+        makeMovieItemProvider(url: dotMovURL, suggestedName: nil),
+        makeMovieItemProvider(url: doubleDotMovURL, suggestedName: nil),
+        makeMovieItemProvider(url: hiddenClipURL, suggestedName: nil),
+      ]
+    )
+    defer {
+      engine.cleanupTemporaryFiles(for: loaded)
+    }
+
+    #expect(loaded.count == 3)
+    #expect(loaded[0].fileURL.lastPathComponent == "00_Video.mov")
+    #expect(loaded[0].filename == nil)
+    #expect(loaded[0].assetLocalIdentifier == "ASSET-DOT-MOV")
+    #expect(loaded[1].fileURL.lastPathComponent == "01_Video.mov")
+    #expect(loaded[1].filename == nil)
+    #expect(loaded[2].fileURL.lastPathComponent == "02_hidden_clip.mp4")
+    #expect(loaded[2].filename == ".hidden_clip.mp4")
+    #expect(loaded[2].assetLocalIdentifier == "ASSET-HIDDEN-MP4")
+
+    // Also verify matchClipsToCandidates never rejects stemless ".avi" or ".ts" filenames against
+    // real camera PHAssetResource names.
+    let aviClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/00_Video.avi"),
+      duration: 3.5,
+      naturalSize: CGSize(width: 640, height: 480),
+      creationDate: captureDate,
+      filename: ".avi"
+    )
+    let tsClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/01_Video.ts"),
+      duration: 4.2,
+      naturalSize: CGSize(width: 1920, height: 1080),
+      creationDate: captureDate.addingTimeInterval(20),
+      filename: ".ts"
+    )
+    let aviCandidate = VideoMergeEngine.PhotoAssetCandidate(
+      localIdentifier: "ASSET-CAMERA-AVI",
+      duration: 3.5,
+      pixelWidth: 640,
+      pixelHeight: 480,
+      creationDate: captureDate,
+      location: nil
+    ) {
+      ["MVI_1001.AVI"]
+    }
+    let tsCandidate = VideoMergeEngine.PhotoAssetCandidate(
+      localIdentifier: "ASSET-CAMERA-TS",
+      duration: 4.2,
+      pixelWidth: 1920,
+      pixelHeight: 1080,
+      creationDate: captureDate.addingTimeInterval(20),
+      location: nil
+    ) {
+      ["00012.MTS"]
+    }
+    let resolvedContainers = VideoMergeEngine.matchClipsToCandidates(
+      clips: [aviClip, tsClip],
+      directCandidatesByID: [:],
+      timestampedCandidates: [aviCandidate, tsCandidate],
+      authorizationStatus: .authorized,
+      fallbackCandidatesLoader: { _ in
+        return []
+      }
+    )
+    #expect(resolvedContainers[0].assetLocalIdentifier == "ASSET-CAMERA-AVI")
+    #expect(resolvedContainers[1].assetLocalIdentifier == "ASSET-CAMERA-TS")
+  }
+
   @Test("computeOutlierAttenuationGains preserves passthrough within 6 dB and caps loud outlier reduction at 6 dB")
   func computeOutlierAttenuationGainsMath() {
     // Spread <= 6 dB -> untouched unity gains so lossless Passthrough stays eligible.

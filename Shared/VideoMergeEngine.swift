@@ -3092,6 +3092,7 @@ public actor VideoMergeEngine {
     "3g2",
     "3gp",
     "avi",
+    "flv",
     "h264",
     "heic",
     "heif",
@@ -3100,6 +3101,7 @@ public actor VideoMergeEngine {
     "jpeg",
     "m2ts",
     "m2v",
+    "m4p",
     "m4v",
     "mkv",
     "mov",
@@ -3107,9 +3109,14 @@ public actor VideoMergeEngine {
     "mpeg",
     "mpg",
     "mts",
+    "mxf",
+    "ogv",
     "png",
+    "qt",
     "ts",
+    "vob",
     "webm",
+    "wmv",
   ]
 
   nonisolated static func normalizedMediaStem(for rawFilename: String) -> String {
@@ -3676,14 +3683,10 @@ public actor VideoMergeEngine {
     let thumbnail = await thumbnailTask
 
     let resolvedFilename: String?
-    if let sanitizedSuggestedName = PhotoAssetResourceCompatibility.sanitizedFilename(
-      provider.suggestedName
-    ) {
-      resolvedFilename = sanitizedSuggestedName
-    } else if let sanitizedOriginalFilename = PhotoAssetResourceCompatibility.sanitizedFilename(
-      originalFilename
-    ) {
-      resolvedFilename = sanitizedOriginalFilename
+    if let meaningfulSuggestedName = Self.meaningfulClipFilename(provider.suggestedName) {
+      resolvedFilename = meaningfulSuggestedName
+    } else if let meaningfulOriginalFilename = Self.meaningfulClipFilename(originalFilename) {
+      resolvedFilename = meaningfulOriginalFilename
     } else {
       resolvedFilename = nil
     }
@@ -3704,7 +3707,19 @@ public actor VideoMergeEngine {
     )
   }
 
-  private func copyFileRepresentation(
+  private nonisolated static func meaningfulClipFilename(_ rawFilename: String?) -> String? {
+    guard let sanitized = PhotoAssetResourceCompatibility.sanitizedFilename(rawFilename) else {
+      return nil
+    }
+
+    if normalizedMediaStem(for: sanitized).isEmpty {
+      return nil
+    }
+
+    return sanitized
+  }
+
+  func copyFileRepresentation(
     from provider: NSItemProvider,
     typeIdentifier: String,
     index: Int,
