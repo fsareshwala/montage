@@ -743,7 +743,7 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       }
     }
 
-    var configurationRef: UIContextMenuConfiguration?
+    weak var configurationRef: UIContextMenuConfiguration?
     let configuration = UIContextMenuConfiguration(
       identifier: clipID.uuidString as NSString,
       previewProvider: { [weak self] in
