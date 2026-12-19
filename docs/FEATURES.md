@@ -70,7 +70,9 @@ repo-root-relative.
   `AVComposition` segments (`TimeScaledSegment`)—including unbaked HFR files shared without a
   `PHPicker` ID whose raw capture length is shorter than slowed `PHAsset.duration`—and applies
   segment-by-segment `scaleTimeRange` across video and audio tracks to preserve 1x -> slow-mo -> 1x
-  ramps and audio sync.
+  ramps and audio sync. When Photo Library access is first granted at Save time, newly unlocked
+  Slo-Mo durations reconcile into `ShareClipListState` before export so newly triggered Auto-Trim
+  warnings or single-clip boundary notices surface instead of exporting unpreviewed cuts.
 - **Mixed HDR/SDR color management:** `VideoColorProfile` classifies `HLG` / `PQ` HDR vs. `SDR` from
   `CMFormatDescription` transfer extensions, blocking mismatched HDR+SDR passthrough splices.
   Re-encodes with any HDR clip export Rec. 2020 HLG via `AVAssetExportPresetHEVCHighestQuality`
@@ -155,9 +157,11 @@ repo-root-relative.
   **Clip Will Be Cut Out** banner when any clip loses `> 50%` / `100%` (accounting for transition
   overlaps), stating exact trimmed, before/after, and extra footage needed for the next interval and
   pointing to header **+ Add** or the Auto-Trim toggle.
-- **Single-clip trim:** When 1 clip exceeds an interval with Auto-Trim ON, shows **Single Clip
-  Trim** banner (trimmed + before/after lengths), amber badge, **Selected Clip** header, and
-  **Trim and Save**; otherwise disables Save with an explanatory notice.
+- **Single-clip trim:** When 1 clip exceeds an interval with Auto-Trim ON (or is an unbaked HFR
+  source while Photo Library access is `.notDetermined` whose potential Slo-Mo stretch reaches the
+  interval), shows **Single Clip Trim** banner (once resolved, with trimmed + before/after lengths),
+  amber badge, **Selected Clip** header, and **Trim and Save**; otherwise disables Save with an
+  explanatory notice.
 - **Per-merge toggle:** Docked footer **Auto-Trim** toggle (showing configured interval, initialized
   from host setting) overrides Auto-Trim per merge without mutating `AppSettings`.
 - **Rationale:** Produces uniform clip lengths without silent tail cuts or mental math while keeping

@@ -187,6 +187,37 @@ struct ClipListSnapshotState: Equatable {
 
     return WarningBannerDisplayState(banner: banner)
   }
+
+  static func == (lhs: ClipListSnapshotState, rhs: ClipListSnapshotState) -> Bool {
+    guard
+      lhs.clips.count == rhs.clips.count,
+      lhs.errorMessage == rhs.errorMessage,
+      lhs.isSingleClipNotice == rhs.isSingleClipNotice,
+      lhs.warningBanners == rhs.warningBanners,
+      lhs.orientationAudit == rhs.orientationAudit,
+      lhs.trimImpacts == rhs.trimImpacts,
+      lhs.sectionHeaderTitle == rhs.sectionHeaderTitle,
+      lhs.isInteractionDisabled == rhs.isInteractionDisabled,
+      lhs.isAddingClips == rhs.isAddingClips,
+      lhs.canAddMoreClips == rhs.canAddMoreClips
+    else {
+      return false
+    }
+
+    for (leftClip, rightClip) in zip(lhs.clips, rhs.clips) {
+      let matches =
+        leftClip.id == rightClip.id
+        && leftClip.duration == rightClip.duration
+        && leftClip.isMuted == rightClip.isMuted
+        && leftClip.creationDate == rightClip.creationDate
+        && leftClip.hasTimeScaling == rightClip.hasTimeScaling
+      if !matches {
+        return false
+      }
+    }
+
+    return true
+  }
 }
 
 extension UIFont {
@@ -269,6 +300,8 @@ struct ClipRowContentConfiguration: UIContentConfiguration, Equatable {
       && lhs.clip == rhs.clip
       && lhs.clip.isMuted == rhs.clip.isMuted
       && lhs.clip.duration == rhs.clip.duration
+      && lhs.clip.creationDate == rhs.clip.creationDate
+      && lhs.clip.hasTimeScaling == rhs.clip.hasTimeScaling
       && lhs.isOrientationMismatched == rhs.isOrientationMismatched
       && lhs.showsReferenceOrientation == rhs.showsReferenceOrientation
       && lhs.trimImpact == rhs.trimImpact

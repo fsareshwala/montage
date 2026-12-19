@@ -432,10 +432,15 @@ public nonisolated struct ShareSheetWarningBanner: Sendable, Equatable, Identifi
 public nonisolated struct ShareClipListState: Sendable, Equatable {
   public private(set) var clips: [ClipItem] = []
   public private(set) var allLoadedClips: [ClipItem] = []
+  public var allowsUnresolvedHighFrameRateSingleClipTrim = false
 
-  public init(clips: [ClipItem] = []) {
+  public init(
+    clips: [ClipItem] = [],
+    allowsUnresolvedHighFrameRateSingleClipTrim: Bool = false
+  ) {
     self.clips = clips
     self.allLoadedClips = clips
+    self.allowsUnresolvedHighFrameRateSingleClipTrim = allowsUnresolvedHighFrameRateSingleClipTrim
   }
 
   public var orientationAudit: ClipOrientationAudit? {
@@ -497,8 +502,61 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
     return configuration.singleClipTrimPlan(for: clips[0].duration)
   }
 
+  /// Indicates whether a single unbaked high-frame-rate clip loaded while Photo Library access is
+  /// `.notDetermined` could exceed the configured Auto-Trim interval once save-time PhotoKit access
+  /// resolves its Slo-Mo speed ramp.
+  public func hasUnresolvedHighFrameRateSingleClipTrimCandidate(
+    for configuration: MergeConfiguration
+  ) -> Bool {
+    guard
+      allowsUnresolvedHighFrameRateSingleClipTrim,
+      configuration.autoTrimEnabled,
+      clips.count == 1,
+      singleClipTrimPlan(for: configuration) == nil
+    else {
+      return false
+    }
+
+    return Self.canUnresolvedHighFrameRateClipExceedTrimInterval(
+      clips[0],
+      configuration: configuration
+    )
+  }
+
+  public static func canUnresolvedHighFrameRateClipExceedTrimInterval(
+    _ clip: ClipItem,
+    configuration: MergeConfiguration
+  ) -> Bool {
+    guard
+      configuration.autoTrimEnabled,
+      clip.isHighFrameRateSource,
+      clip.scaledSegments == nil,
+      !clip.hasResolvedPhotoAsset,
+      clip.duration > 0
+    else {
+      return false
+    }
+
+    let maxPotentialDuration = clip.duration * VideoMergeEngine.maxSloMoStretchFactor
+    let minimumTrimmableDuration =
+      configuration.autoTrimInterval.seconds + MergeConfiguration.autoTrimTolerance
+    if maxPotentialDuration >= minimumTrimmableDuration {
+      return true
+    } else {
+      return false
+    }
+  }
+
   public func canSave(with configuration: MergeConfiguration) -> Bool {
-    return configuration.canProcess(clipDurations: clips.map(\.duration))
+    if configuration.canProcess(clipDurations: clips.map(\.duration)) {
+      return true
+    }
+
+    if hasUnresolvedHighFrameRateSingleClipTrimCandidate(for: configuration) {
+      return true
+    }
+
+    return false
   }
 
   public func warningBanners(for configuration: MergeConfiguration) -> [ShareSheetWarningBanner] {
@@ -542,7 +600,9 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
       return nil
     }
 
-    if singleClipTrimPlan(for: configuration) != nil {
+    if singleClipTrimPlan(for: configuration) != nil
+      || hasUnresolvedHighFrameRateSingleClipTrimCandidate(for: configuration)
+    {
       return nil
     }
 
@@ -563,7 +623,9 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
   }
 
   public func actionButtonTitle(for configuration: MergeConfiguration) -> String {
-    if singleClipTrimPlan(for: configuration) != nil {
+    if singleClipTrimPlan(for: configuration) != nil
+      || hasUnresolvedHighFrameRateSingleClipTrimCandidate(for: configuration)
+    {
       return "Trim and Save"
     } else {
       return "Merge and Save"
@@ -571,7 +633,9 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
   }
 
   public func actionButtonSymbol(for configuration: MergeConfiguration) -> String {
-    if singleClipTrimPlan(for: configuration) != nil {
+    if singleClipTrimPlan(for: configuration) != nil
+      || hasUnresolvedHighFrameRateSingleClipTrimCandidate(for: configuration)
+    {
       return "scissors"
     } else {
       return SystemSymbolCompatibility.shared.videoStackFill
@@ -581,6 +645,39 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
   public mutating func load(_ loadedClips: [ClipItem]) {
     clips = loadedClips
     allLoadedClips = loadedClips
+  }
+
+  /// Replaces matching clips in place with save-time PhotoKit metadata and Slo-Mo segments while
+  /// preserving user ordering and per-clip mute selections.
+  public mutating func updateResolvedClips(_ updatedClips: [ClipItem]) {
+    var updatedByID: [UUID: ClipItem] = [:]
+    updatedByID.reserveCapacity(updatedClips.count)
+    for clip in updatedClips {
+      updatedByID[clip.id] = clip
+    }
+
+    clips = clips.map { existing in
+      guard let resolved = updatedByID[existing.id] else {
+        return existing
+      }
+
+      if resolved.isMuted != existing.isMuted {
+        return resolved.withMuted(existing.isMuted)
+      } else {
+        return resolved
+      }
+    }
+    allLoadedClips = allLoadedClips.map { existing in
+      guard let resolved = updatedByID[existing.id] else {
+        return existing
+      }
+
+      if resolved.isMuted != existing.isMuted {
+        return resolved.withMuted(existing.isMuted)
+      } else {
+        return resolved
+      }
+    }
   }
 
   public mutating func append(_ newClips: [ClipItem]) {
@@ -662,6 +759,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
   public let nominalFrameRate: Float?
   public let isMuted: Bool
   public let scaledSegments: [TimeScaledSegment]?
+  let hasAttemptedSloMoEnrichment: Bool
 
   public init(
     id: UUID = UUID(),
@@ -679,6 +777,44 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     nominalFrameRate: Float? = nil,
     isMuted: Bool = false,
     scaledSegments: [TimeScaledSegment]? = nil
+  ) {
+    self.init(
+      id: id,
+      fileURL: fileURL,
+      assetLocalIdentifier: assetLocalIdentifier,
+      hasResolvedPhotoAsset: hasResolvedPhotoAsset,
+      duration: duration,
+      mediaDuration: mediaDuration,
+      thumbnail: thumbnail,
+      naturalSize: naturalSize,
+      preferredTransform: preferredTransform,
+      creationDate: creationDate,
+      location: location,
+      filename: filename,
+      nominalFrameRate: nominalFrameRate,
+      isMuted: isMuted,
+      scaledSegments: scaledSegments,
+      hasAttemptedSloMoEnrichment: scaledSegments != nil
+    )
+  }
+
+  init(
+    id: UUID = UUID(),
+    fileURL: URL,
+    assetLocalIdentifier: String? = nil,
+    hasResolvedPhotoAsset: Bool = false,
+    duration: TimeInterval,
+    mediaDuration: CMTime? = nil,
+    thumbnail: UIImage? = nil,
+    naturalSize: CGSize,
+    preferredTransform: CGAffineTransform = .identity,
+    creationDate: Date? = nil,
+    location: CLLocation? = nil,
+    filename: String? = nil,
+    nominalFrameRate: Float? = nil,
+    isMuted: Bool = false,
+    scaledSegments: [TimeScaledSegment]? = nil,
+    hasAttemptedSloMoEnrichment: Bool
   ) {
     self.id = id
     self.fileURL = fileURL
@@ -703,6 +839,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     self.nominalFrameRate = nominalFrameRate
     self.isMuted = isMuted
     self.scaledSegments = scaledSegments
+    self.hasAttemptedSloMoEnrichment = hasAttemptedSloMoEnrichment
   }
 
   /// Display dimensions after applying a video track's `preferredTransform`.
@@ -789,7 +926,8 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       filename: filename,
       nominalFrameRate: nominalFrameRate,
       isMuted: isMuted,
-      scaledSegments: scaledSegments
+      scaledSegments: scaledSegments,
+      hasAttemptedSloMoEnrichment: hasAttemptedSloMoEnrichment
     )
   }
 
@@ -810,7 +948,8 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       filename: filename,
       nominalFrameRate: nominalFrameRate,
       isMuted: muted,
-      scaledSegments: scaledSegments
+      scaledSegments: scaledSegments,
+      hasAttemptedSloMoEnrichment: hasAttemptedSloMoEnrichment
     )
   }
 
@@ -818,7 +957,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
   /// playback duration.
   public func updatingScaledSegments(_ segments: [TimeScaledSegment]) -> ClipItem {
     guard !segments.isEmpty else {
-      return self
+      return markingSloMoEnrichmentAttempted()
     }
 
     var totalTarget = CMTime.zero
@@ -827,7 +966,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     }
 
     guard totalTarget.isValid, totalTarget.isNumeric, totalTarget.seconds > 0 else {
-      return self
+      return markingSloMoEnrichmentAttempted()
     }
 
     return ClipItem(
@@ -845,7 +984,33 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       filename: filename,
       nominalFrameRate: nominalFrameRate,
       isMuted: isMuted,
-      scaledSegments: segments
+      scaledSegments: segments,
+      hasAttemptedSloMoEnrichment: true
+    )
+  }
+
+  func markingSloMoEnrichmentAttempted() -> ClipItem {
+    if hasAttemptedSloMoEnrichment {
+      return self
+    }
+
+    return ClipItem(
+      id: id,
+      fileURL: fileURL,
+      assetLocalIdentifier: assetLocalIdentifier,
+      hasResolvedPhotoAsset: hasResolvedPhotoAsset,
+      duration: duration,
+      mediaDuration: mediaDuration,
+      thumbnail: thumbnail,
+      naturalSize: naturalSize,
+      preferredTransform: preferredTransform,
+      creationDate: creationDate,
+      location: location,
+      filename: filename,
+      nominalFrameRate: nominalFrameRate,
+      isMuted: isMuted,
+      scaledSegments: scaledSegments,
+      hasAttemptedSloMoEnrichment: true
     )
   }
 }

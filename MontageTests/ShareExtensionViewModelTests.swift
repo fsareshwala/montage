@@ -1,5 +1,7 @@
 import CoreGraphics
+import CoreMedia
 import Foundation
+import Photos
 import PhotosUI
 import Testing
 
@@ -1146,6 +1148,212 @@ struct ShareExtensionViewModelTests {
     let mergeStartedEvent = analyticsRecorder.snapshot().first { $0.name == "merge_started" }
     #expect(mergeStartedEvent?.typedParameters["duration_bucket"] == .string("15_30s"))
   }
+
+  @Test("Unbaked HFR Slo-Mo clips reconcile save-time PhotoKit durations, surface newly triggered Auto-Trim warnings, and unblock single-clip Trim and Save while authorization is .notDetermined")
+  func saveTimeSloMoReconciliationAndNotDeterminedSingleClipTrim() async {
+    let (settings, cleanup) = makeIsolatedSettings(
+      autoTrimEnabled: true,
+      autoTrimInterval: .fifteenSeconds
+    )
+    defer {
+      cleanup()
+    }
+
+    // 1. Single unbaked 120 fps clip (5s raw < 15s interval) while Photo Library is .notDetermined:
+    // Trim and Save stays enabled so the user can trigger the save-time permission prompt.
+    let singleRawHFR = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/session/slomo_single.mov"),
+      duration: 5.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      nominalFrameRate: 120
+    )
+    let slowedSingleSegments = [
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: .zero,
+          duration: CMTime(seconds: 0.5, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 0.5, preferredTimescale: 600)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(seconds: 0.5, preferredTimescale: 600),
+          duration: CMTime(seconds: 4.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 17.0, preferredTimescale: 600)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(seconds: 4.5, preferredTimescale: 600),
+          duration: CMTime(seconds: 0.5, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 0.5, preferredTimescale: 600)
+      ),
+    ]
+
+    let singleEngine = MockVideoMergeEngine(
+      initialClips: [singleRawHFR],
+      initialPhotoAuthorizationStatus: .notDetermined,
+      prepareClipsHandler: { clips in
+        let enriched = clips.map { clip in
+          clip
+            .updatingPhotoAsset(
+              localIdentifier: "ASSET-SLOMO-1",
+              creationDate: nil,
+              location: nil
+            )
+            .updatingScaledSegments(slowedSingleSegments)
+        }
+        return (.authorized, enriched)
+      }
+    )
+    let singleEvents = LockedRecorder<AnalyticsEvent>()
+    let singleAnalytics = ClosureAnalyticsLogger { event in
+      singleEvents.record(event)
+    }
+
+    var singleCompleted = 0
+    let singleVM = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: singleEngine,
+      analytics: singleAnalytics,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {
+        singleCompleted += 1
+      }
+    )
+
+    await singleVM.loadSharedClips()
+    #expect(singleVM.canSave == true)
+    #expect(singleVM.displayedErrorMessage == nil)
+    #expect(singleVM.clipState.actionButtonTitle(for: singleVM.configuration) == "Trim and Save")
+    #expect(singleVM.clipState.actionButtonSymbol(for: singleVM.configuration) == "scissors")
+
+    // First Save tap grants Photo Library access, resolves the 18s slowed duration, and pauses to
+    // display the newly unlocked Single Clip Trim warning (0:18 -> 0:15) before trimming.
+    await singleVM.startMerge()?.value
+    #expect(singleCompleted == 0)
+    #expect(singleVM.mergePhase == nil)
+    #expect(abs(singleVM.clipState.clips[0].duration - 18.0) < 0.01)
+    let singleWarnings = singleVM.clipState.warningBanners(for: singleVM.configuration)
+    #expect(singleWarnings.map(\.kind) == [.singleClipTrim])
+    #expect(singleEvents.snapshot().contains(where: { $0.name == "merge_started" }) == false)
+    #expect(singleEvents.snapshot().contains(where: { $0.name == "share_warning_shown" }) == true)
+
+    // Second Save tap confirms the previewed trim and completes the save.
+    await singleVM.startMerge()?.value
+    #expect(singleCompleted == 1)
+    #expect(singleVM.isCompleted == true)
+    #expect(singleEvents.snapshot().contains(where: { $0.name == "merge_completed" }) == true)
+
+    // 2. If save-time resolution reveals the HFR clip was left at 1x (5s < 15s interval), Save
+    // stops cleanly, disables Trim and Save, and shows the accurate shorter-than-interval notice.
+    let unstretchedEngine = MockVideoMergeEngine(
+      initialClips: [singleRawHFR],
+      initialPhotoAuthorizationStatus: .notDetermined,
+      prepareClipsHandler: { clips in
+        let resolved = clips.map { clip in
+          clip
+            .updatingPhotoAsset(
+              localIdentifier: "ASSET-HFR-1X",
+              creationDate: nil,
+              location: nil
+            )
+            .markingSloMoEnrichmentAttempted()
+        }
+        return (.authorized, resolved)
+      }
+    )
+    let unstretchedVM = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: unstretchedEngine,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+    await unstretchedVM.loadSharedClips()
+    #expect(unstretchedVM.canSave == true)
+
+    await unstretchedVM.startMerge()?.value
+    #expect(unstretchedVM.mergePhase == nil)
+    #expect(unstretchedVM.canSave == false)
+    #expect(
+      unstretchedVM.displayedErrorMessage?.contains("shorter than the 15 seconds trim interval")
+        == true
+    )
+
+    // 3. Multi-clip batch (7s raw HFR + 8s normal = 15s raw, no warning) where save-time Slo-Mo
+    // expansion stretches Clip 1 to 20s (28s total -> cuts out Clip 2 completely at 15s) pauses to
+    // surface the Clip Will Be Cut Out warning before exporting.
+    let multiRawHFR = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/session/slomo_multi.mov"),
+      duration: 7.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      nominalFrameRate: 240
+    )
+    let companionClip = makeClip(name: "companion", duration: 8.0)
+    let multiSloMoSegments = [
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: .zero,
+          duration: CMTime(seconds: 7.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 20.0, preferredTimescale: 600)
+      ),
+    ]
+    let multiEngine = MockVideoMergeEngine(
+      initialClips: [multiRawHFR, companionClip],
+      initialPhotoAuthorizationStatus: .notDetermined,
+      prepareClipsHandler: { clips in
+        let resolved = clips.map { clip in
+          if clip.id == multiRawHFR.id {
+            return clip
+              .updatingPhotoAsset(
+                localIdentifier: "ASSET-MULTI-SLOMO",
+                creationDate: nil,
+                location: nil
+              )
+              .updatingScaledSegments(multiSloMoSegments)
+          } else {
+            return clip.updatingPhotoAsset(
+              localIdentifier: "ASSET-COMPANION",
+              creationDate: nil,
+              location: nil
+            )
+          }
+        }
+        return (.authorized, resolved)
+      }
+    )
+
+    var multiCompleted = 0
+    let multiVM = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: multiEngine,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {
+        multiCompleted += 1
+      }
+    )
+    await multiVM.loadSharedClips()
+    #expect(multiVM.clipState.warningBanners(for: multiVM.configuration).isEmpty == true)
+
+    await multiVM.startMerge()?.value
+    #expect(multiCompleted == 0)
+    #expect(multiVM.mergePhase == nil)
+    let multiWarnings = multiVM.clipState.warningBanners(for: multiVM.configuration)
+    #expect(multiWarnings.map(\.kind) == [.heavyTrim])
+    #expect(multiWarnings.first?.title == "Clip Will Be Cut Out")
+
+    await multiVM.startMerge()?.value
+    #expect(multiCompleted == 1)
+    #expect(multiVM.isCompleted == true)
+  }
 }
 
 private nonisolated struct ClosureAnalyticsLogger: AnalyticsLogging {
@@ -1408,6 +1616,42 @@ struct ClipListSnapshotStateTests {
       previousRowIDs: Set(reordered.rowIdentifiers)
     )
     #expect(muteChanged == [.clip(lastClip.id)])
+
+    // Updating a clip's Slo-Mo duration in place marks ClipListSnapshotState unequal and
+    // reconfigures that clip row even when clip IDs and interaction flags stay unchanged.
+    let stretchedLast = lastClip.updatingScaledSegments([
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: .zero,
+          duration: CMTime(seconds: 14.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 22.0, preferredTimescale: 600)
+      ),
+    ])
+    clipState.updateResolvedClips([stretchedLast])
+    let afterSloMoUpdate = ClipListSnapshotState(
+      clipState: clipState,
+      configuration: trim30.withAutoTrimEnabled(false),
+      errorMessage: nil,
+      isInteractionDisabled: false,
+      isAddingClips: false,
+      canAddMoreClips: true
+    )
+    let preSloMoUntrimmed = ClipListSnapshotState(
+      clipState: ShareClipListState(clips: [lastClip.withMuted(true), firstClip]),
+      configuration: trim30.withAutoTrimEnabled(false),
+      errorMessage: nil,
+      isInteractionDisabled: false,
+      isAddingClips: false,
+      canAddMoreClips: true
+    )
+    #expect(afterSloMoUpdate != preSloMoUntrimmed)
+    #expect(
+      afterSloMoUpdate.reconfiguredRows(
+        comparedTo: preSloMoUntrimmed,
+        previousRowIDs: Set(preSloMoUntrimmed.rowIdentifiers)
+      ) == [.clip(lastClip.id)]
+    )
   }
 }
 
@@ -1438,6 +1682,9 @@ private actor MockVideoMergeEngine: VideoMerging {
 
   private let singleCleanupRecorder = LockedRecorder<UUID>()
   private let allCleanupRecorder = LockedRecorder<[UUID]>()
+  private let photoAuthStatusBox: LockedValue<PHAuthorizationStatus>
+  private let prepareClipsHandler:
+    (@Sendable ([ClipItem]) async throws -> (PHAuthorizationStatus, [ClipItem]))?
 
   private(set) var lastAddedProviderCount: Int?
   private(set) var lastAddedAssetIdentifiers: [String?]?
@@ -1451,13 +1698,18 @@ private actor MockVideoMergeEngine: VideoMerging {
     addedClips: [ClipItem] = [],
     initialLoadError: (any Error)? = nil,
     mergeError: (any Error)? = nil,
-    sourceCleanupOutcome: SourceCleanupExecutionResult? = nil
+    sourceCleanupOutcome: SourceCleanupExecutionResult? = nil,
+    initialPhotoAuthorizationStatus: PHAuthorizationStatus = .authorized,
+    prepareClipsHandler:
+      (@Sendable ([ClipItem]) async throws -> (PHAuthorizationStatus, [ClipItem]))? = nil
   ) {
     self.initialClips = initialClips
     self.addedClips = addedClips
     self.initialLoadError = initialLoadError
     self.mergeError = mergeError
     self.sourceCleanupOutcome = sourceCleanupOutcome
+    self.photoAuthStatusBox = LockedValue(initialPhotoAuthorizationStatus)
+    self.prepareClipsHandler = prepareClipsHandler
   }
 
   func setAddClipsError(_ error: (any Error)?) {
@@ -1615,6 +1867,20 @@ private actor MockVideoMergeEngine: VideoMerging {
     } else {
       return addedClips
     }
+  }
+
+  nonisolated func photoLibraryAuthorizationStatus() -> PHAuthorizationStatus {
+    return photoAuthStatusBox.value
+  }
+
+  func prepareClipsForMerge(clips: [ClipItem]) async throws -> [ClipItem] {
+    if let prepareClipsHandler {
+      let (nextStatus, prepared) = try await prepareClipsHandler(clips)
+      photoAuthStatusBox.value = nextStatus
+      return prepared
+    }
+
+    return clips
   }
 
   func mergeAndSave(

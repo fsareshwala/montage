@@ -410,7 +410,9 @@ public nonisolated enum ShareSessionMode: String, Sendable, Equatable, CaseItera
       return .multiClipMerge
     }
 
-    if clipState.singleClipTrimPlan(for: configuration) != nil {
+    if clipState.singleClipTrimPlan(for: configuration) != nil
+      || clipState.hasUnresolvedHighFrameRateSingleClipTrimCandidate(for: configuration)
+    {
       return .singleClipTrim
     }
 

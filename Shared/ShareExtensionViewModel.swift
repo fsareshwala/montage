@@ -1,6 +1,7 @@
 import AVFoundation
 import Combine
 import Foundation
+import Photos
 import PhotosUI
 import UICompatibility
 
@@ -20,6 +21,10 @@ public protocol VideoMerging: Actor {
     onProgress: (@Sendable (Int, Int) -> Void)?
   ) async throws -> [ClipItem]
 
+  func prepareClipsForMerge(
+    clips: [ClipItem]
+  ) async throws -> [ClipItem]
+
   func mergeAndSave(
     clips: [ClipItem],
     configuration: MergeConfiguration,
@@ -35,11 +40,21 @@ public protocol VideoMerging: Actor {
   func performSourceAssetCleanup(
     localIdentifiers: [String]
   ) async throws -> SourceCleanupExecutionResult
+  nonisolated func photoLibraryAuthorizationStatus() -> PHAuthorizationStatus
   nonisolated func cleanupTemporaryFile(for clip: ClipItem)
   nonisolated func cleanupTemporaryFiles(for clips: [ClipItem])
 }
 
 extension VideoMerging {
+  public nonisolated func photoLibraryAuthorizationStatus() -> PHAuthorizationStatus {
+    return .authorized
+  }
+
+  public func prepareClipsForMerge(
+    clips: [ClipItem]
+  ) async throws -> [ClipItem] {
+    return clips
+  }
   public func loadClips(
     from extensionItems: [NSExtensionItem],
     onProgress: (@Sendable (Int, Int) -> Void)?
@@ -188,6 +203,7 @@ final class ShareExtensionViewModel: ObservableObject {
     self.completionDismissDelayMilliseconds = completionDismissDelayMilliseconds
     self.onCancel = onCancel
     self.onComplete = onComplete
+    syncUnresolvedHighFrameRateSingleClipFlag()
   }
 
   init(
@@ -223,6 +239,7 @@ final class ShareExtensionViewModel: ObservableObject {
     self.completionDismissDelayMilliseconds = completionDismissDelayMilliseconds
     self.onCancel = onCancel
     self.onComplete = onComplete
+    syncUnresolvedHighFrameRateSingleClipFlag()
   }
 
   deinit {
@@ -330,6 +347,7 @@ final class ShareExtensionViewModel: ObservableObject {
       isAutoTrimEnabledForMerge = settings.autoTrimEnabled
     }
 
+    syncUnresolvedHighFrameRateSingleClipFlag()
     objectWillChange.send()
     if hasStartedInitialLoad, !isLoadingClips {
       analytics.syncSettingsProperties(from: settings.makeConfiguration())
@@ -404,6 +422,7 @@ final class ShareExtensionViewModel: ObservableObject {
       let loaded = clampLoadedClips(rawLoaded, limit: maxClipCount)
 
       let orderedClips = settings.defaultClipOrder.sorted(loaded)
+      syncUnresolvedHighFrameRateSingleClipFlag()
       clipState.load(orderedClips)
       initialLoadedClipCount = orderedClips.count
 
@@ -718,37 +737,32 @@ final class ShareExtensionViewModel: ObservableObject {
       return nil
     }
 
+    syncUnresolvedHighFrameRateSingleClipFlag()
     let config = makeEffectiveConfiguration()
     guard clipState.canSave(with: config) else {
       return nil
     }
 
-    let currentClips = clipState.clips
-    let allLoadedClips = clipState.allLoadedClips
-    let mergeMode = MergeAnalyticsMode.classify(clipCount: currentClips.count)
-    let isAutoTrimSkippedOverride = settings.autoTrimEnabled && !isAutoTrimEnabledForMerge
-    let hasOrientationMismatch = clipState.orientationAudit?.hasMismatches ?? false
-    let hasHeavyTrimWarning = clipState.trimAudit(for: config) != nil
-    let estimatedDuration = config.estimatedOutputDuration(
-      forMediaDurations: currentClips.map(\.mediaDuration)
+    let initialClips = clipState.clips
+    let requiresSaveTimeSloMoPreparation = needsSaveTimeSloMoPreparation(for: initialClips)
+    let preSingleClipTrimPlan = clipState.singleClipTrimPlan(for: config)
+    let preTrimAudit = clipState.trimAudit(for: config)
+    let preHeavyClipIDs = Set(preTrimAudit?.heavilyTrimmedClips.map(\.clipID) ?? [])
+    let preRemovedClipIDs = Set(
+      preTrimAudit?.heavilyTrimmedClips.filter(\.isCompletelyRemoved).map(\.clipID) ?? []
     )
+    let isAutoTrimSkippedOverride = settings.autoTrimEnabled && !isAutoTrimEnabledForMerge
 
     errorMessage = nil
     mergePhase = .preparing
 
-    analytics.log(
-      .mergeStarted(
-        MergeStartedPayload(
-          mode: mergeMode,
-          clipCount: currentClips.count,
-          estimatedOutputDuration: estimatedDuration,
-          configuration: config,
-          isAutoTrimSkippedOverride: isAutoTrimSkippedOverride,
-          hasOrientationMismatch: hasOrientationMismatch,
-          hasHeavyTrimWarning: hasHeavyTrimWarning
-        )
+    if !requiresSaveTimeSloMoPreparation {
+      logMergeStarted(
+        for: initialClips,
+        configuration: config,
+        isAutoTrimSkippedOverride: isAutoTrimSkippedOverride
       )
-    )
+    }
 
     activeMergeToken += 1
     let token = activeMergeToken
@@ -758,9 +772,104 @@ final class ShareExtensionViewModel: ObservableObject {
         return
       }
 
+      var mergeClips = initialClips
+      if requiresSaveTimeSloMoPreparation {
+        do {
+          let preparedClips = try await self.engine.prepareClipsForMerge(clips: initialClips)
+          guard
+            !Task.isCancelled,
+            !self.hasFinalizedSession,
+            self.activeMergeToken == token
+          else {
+            return
+          }
+
+          self.syncUnresolvedHighFrameRateSingleClipFlag()
+          self.clipState.updateResolvedClips(preparedClips)
+
+          let didUnlockSloMoScaling = zip(initialClips, preparedClips).contains { pair in
+            if !pair.0.hasTimeScaling, pair.1.hasTimeScaling {
+              return true
+            } else {
+              return false
+            }
+          }
+
+          if !self.clipState.canSave(with: config) {
+            self.activeMergeToken += 1
+            self.mergePhase = nil
+            self.recordActiveWarningsIfNeeded()
+            return
+          }
+
+          if didUnlockSloMoScaling, config.autoTrimEnabled {
+            let postSingleClipTrimPlan = self.clipState.singleClipTrimPlan(for: config)
+            let postTrimAudit = self.clipState.trimAudit(for: config)
+            let postHeavyClipIDs = Set(postTrimAudit?.heavilyTrimmedClips.map(\.clipID) ?? [])
+            let postRemovedClipIDs = Set(
+              postTrimAudit?.heavilyTrimmedClips.filter(\.isCompletelyRemoved).map(\.clipID) ?? []
+            )
+            let surfacedSingleClipWarning =
+              self.clipState.clips.count == 1
+              && preSingleClipTrimPlan == nil
+              && postSingleClipTrimPlan != nil
+            let surfacedMultiClipHeavyWarning =
+              !postHeavyClipIDs.subtracting(preHeavyClipIDs).isEmpty
+              || !postRemovedClipIDs.subtracting(preRemovedClipIDs).isEmpty
+
+            if surfacedSingleClipWarning || surfacedMultiClipHeavyWarning {
+              self.activeMergeToken += 1
+              self.mergePhase = nil
+              self.recordActiveWarningsIfNeeded()
+              return
+            }
+          }
+
+          mergeClips = self.clipState.clips
+          self.logMergeStarted(
+            for: mergeClips,
+            configuration: config,
+            isAutoTrimSkippedOverride: isAutoTrimSkippedOverride
+          )
+        } catch is CancellationError {
+          self.clearMergePhaseIfActive(for: token)
+          return
+        } catch VideoMergeError.cancelled {
+          self.clearMergePhaseIfActive(for: token)
+          return
+        } catch {
+          if self.activeMergeToken == token {
+            self.activeMergeToken += 1
+            self.syncUnresolvedHighFrameRateSingleClipFlag()
+            self.mergePhase = nil
+            self.errorMessage = error.localizedDescription
+            self.logMergeStarted(
+              for: initialClips,
+              configuration: config,
+              isAutoTrimSkippedOverride: isAutoTrimSkippedOverride
+            )
+            let failedMode = MergeAnalyticsMode.classify(clipCount: initialClips.count)
+            self.analytics.log(
+              .mergeFailed(
+                mode: failedMode,
+                clipCount: initialClips.count,
+                configuration: config,
+                errorCategory: AnalyticsErrorClassifier.category(for: error)
+              )
+            )
+          }
+
+          return
+        }
+      }
+
+      let allLoadedClips = self.clipState.allLoadedClips
+      let mergeMode = MergeAnalyticsMode.classify(clipCount: mergeClips.count)
+      let hasOrientationMismatch = self.clipState.orientationAudit?.hasMismatches ?? false
+
       do {
         let result = try await self.engine.mergeAndSave(
-          clips: currentClips,
+          clips: mergeClips,
           configuration: config
         ) { [weak self] phase in
           Task { @MainActor [weak self] in
@@ -843,7 +952,7 @@ final class ShareExtensionViewModel: ObservableObject {
           .mergeCompleted(
             MergeCompletedPayload(
               mode: mergeMode,
-              clipCount: currentClips.count,
+              clipCount: mergeClips.count,
               outputDuration: result.outputDuration,
               trimmedDuration: result.trimmedDuration,
               configuration: config,
@@ -898,7 +1007,7 @@ final class ShareExtensionViewModel: ObservableObject {
           self.analytics.log(
             .mergeFailed(
               mode: mergeMode,
-              clipCount: currentClips.count,
+              clipCount: mergeClips.count,
               configuration: config,
               errorCategory: AnalyticsErrorClassifier.category(for: error)
             )
@@ -944,6 +1053,53 @@ final class ShareExtensionViewModel: ObservableObject {
   }
 
   // MARK: - Private Helpers
+
+  private func syncUnresolvedHighFrameRateSingleClipFlag() {
+    let isNotDetermined = engine.photoLibraryAuthorizationStatus() == .notDetermined
+    if clipState.allowsUnresolvedHighFrameRateSingleClipTrim != isNotDetermined {
+      clipState.allowsUnresolvedHighFrameRateSingleClipTrim = isNotDetermined
+    }
+  }
+
+  private func needsSaveTimeSloMoPreparation(for clips: [ClipItem]) -> Bool {
+    guard !engine.photoLibraryAuthorizationStatus().allowsPhotoAccess else {
+      return false
+    }
+
+    return clips.contains { clip in
+      if clip.isHighFrameRateSource, clip.scaledSegments == nil, !clip.hasResolvedPhotoAsset {
+        return true
+      } else {
+        return false
+      }
+    }
+  }
+
+  private func logMergeStarted(
+    for clips: [ClipItem],
+    configuration: MergeConfiguration,
+    isAutoTrimSkippedOverride: Bool
+  ) {
+    let mergeMode = MergeAnalyticsMode.classify(clipCount: clips.count)
+    let hasOrientationMismatch = clipState.orientationAudit?.hasMismatches ?? false
+    let hasHeavyTrimWarning = clipState.trimAudit(for: configuration) != nil
+    let estimatedDuration = configuration.estimatedOutputDuration(
+      forMediaDurations: clips.map(\.mediaDuration)
+    )
+    analytics.log(
+      .mergeStarted(
+        MergeStartedPayload(
+          mode: mergeMode,
+          clipCount: clips.count,
+          estimatedOutputDuration: estimatedDuration,
+          configuration: configuration,
+          isAutoTrimSkippedOverride: isAutoTrimSkippedOverride,
+          hasOrientationMismatch: hasOrientationMismatch,
+          hasHeavyTrimWarning: hasHeavyTrimWarning
+        )
+      )
+    )
+  }
 
   @discardableResult
   private func finalizeDismissedSessionIfNeeded() -> Bool {
