@@ -118,15 +118,17 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
 - Copies Clip 1's `creationDate` and `location` onto `PHAssetCreationRequest`, matching `PHAsset`s
   within ±30s or via independent duration-scoped `.video` and `.photoLive` filename/dimension
   fallback queries (so large Live Photo libraries never evict short videos from the candidate cap,
-  stripping only audiovisual extensions, rejecting conflicting names, and reusing claimed assets
-  only for verified duplicates—handling dotted `suggestedName` stems like `trim.<UUID>`, Limited
-  Access siblings, Photos-adjusted dates, mixed timestamp/untimestamped batches, shared +
-  `PHPicker` duplicates, and save-time permission grants/retries); noted in the **Settings** footer
-  without a toggle.
+  stripping only audiovisual extensions, rejecting conflicting names while leaving unnamed Live
+  Photo resources eligible for timestamp/aspect matching, and reusing claimed assets only for
+  verified duplicates—handling dotted `suggestedName` stems like `trim.<UUID>`, Limited Access
+  siblings, Photos-adjusted dates, mixed timestamp/untimestamped batches, shared + `PHPicker`
+  duplicates, and save-time permission grants/retries); noted in the **Settings** footer without a
+  toggle.
 - **Rationale:** Merging days later would otherwise stamp "today" and drop GPS; Photos natively
   supports editing/stripping metadata afterward.
-- **Files:** `Shared/` (`ClipItem.swift`, `VideoMergeEngine.swift`), `Montage/ContentView.swift`,
-  `MontageTests/VideoMergeEngineTests.swift`.
+- **Files:** `Shared/` (`ClipItem.swift`, `MediaCompatibility.swift`, `VideoMergeEngine.swift`),
+  `Montage/ContentView.swift`, `MontageTests/` (`CompatibilityLayerTests.swift`,
+  `VideoMergeEngineTests.swift`).
 
 ### 5. Post-Merge Source Clip Cleanup with Favorites & Album Protection (Host App Setting — Default: OFF)
 

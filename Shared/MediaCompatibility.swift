@@ -614,7 +614,7 @@ public nonisolated protocol LivePhotoVideoExtracting: Sendable {
 /// `PHAssetResourceManager`.
 public nonisolated final class LivePhotoVideoExtractor: LivePhotoVideoExtracting {
   struct PairedVideoResourceHandle: Sendable {
-    let rawFilename: String
+    let rawFilename: String?
     let requestData:
       @Sendable (
         @escaping @Sendable (Data) -> Void,
@@ -749,8 +749,7 @@ public nonisolated final class LivePhotoVideoExtractor: LivePhotoVideoExtracting
   private static func makeResourceHandle(
     for resource: PHAssetResource
   ) -> PairedVideoResourceHandle {
-    let rawFilename =
-      PhotoAssetResourceCompatibility.shared.filename(for: resource) ?? "LivePhoto.mov"
+    let rawFilename = PhotoAssetResourceCompatibility.shared.filename(for: resource)
     let resourceBox = UncheckedSendableBox(resource)
     return PairedVideoResourceHandle(
       rawFilename: rawFilename,
@@ -833,24 +832,18 @@ public nonisolated final class LivePhotoVideoExtractor: LivePhotoVideoExtracting
     destinationDirectory: URL
   ) async throws -> (copiedURL: URL, originalFilename: String) {
     try Task.checkCancellation()
-    let rawFilename = resource.rawFilename
-    let rawURL = URL(fileURLWithPath: rawFilename)
-    let fileExtension: String
-    if rawURL.pathExtension.isEmpty {
-      fileExtension = "mov"
-    } else {
-      fileExtension = rawURL.pathExtension
-    }
-
-    let baseName: String
-    let rawStem = rawURL.deletingPathExtension().lastPathComponent
-    if rawStem.isEmpty {
-      baseName = "LivePhoto"
-    } else {
-      baseName = rawStem
-    }
-
-    let destinationFilename = String(format: "%02d_%@.%@", index, baseName, fileExtension)
+    let sanitizedFilename = PhotoAssetResourceCompatibility.sanitizedFilename(resource.rawFilename)
+    let originalFilename = sanitizedFilename ?? ""
+    let stagedComponents = PhotoAssetResourceCompatibility.stagedFileComponents(
+      for: sanitizedFilename,
+      fallbackBaseName: "LivePhoto"
+    )
+    let destinationFilename = String(
+      format: "%02d_%@.%@",
+      index,
+      stagedComponents.baseName,
+      stagedComponents.fileExtension
+    )
     let destinationURL = destinationDirectory.appendingPathComponent(destinationFilename)
     let stagingFilename = ".livephoto-tmp-\(UUID().uuidString)-\(destinationFilename)"
     let stagingURL = destinationDirectory.appendingPathComponent(stagingFilename)
@@ -940,7 +933,7 @@ public nonisolated final class LivePhotoVideoExtractor: LivePhotoVideoExtracting
       throw error
     }
 
-    return (copiedURL: destinationURL, originalFilename: rawFilename)
+    return (copiedURL: destinationURL, originalFilename: originalFilename)
   }
 }
 
@@ -1107,18 +1100,92 @@ private nonisolated final class ResourceDataFileSink: @unchecked Sendable {
   }
 }
 
-/// Single-API helper for reading `PHAssetResource` filenames across iOS 15–27+.
+/// Single-API helper for reading and sanitizing `PHAssetResource` filenames across iOS 15–27+.
 public nonisolated final class PhotoAssetResourceCompatibility: Sendable {
   public static let shared = PhotoAssetResourceCompatibility()
 
   public init() {}
 
   public func filename(for resource: PHAssetResource) -> String? {
+    let rawFilename: String?
     if #available(iOS 27, *) {
-      resource.filename
+      rawFilename = resource.filename
     } else {
-      resource.originalFilename
+      rawFilename = resource.originalFilename
     }
+
+    return Self.sanitizedFilename(rawFilename)
+  }
+
+  /// Strips leading directory components without calling `URL(fileURLWithPath:)` (which resolves
+  /// `""`, `"."`, and `".."` against the process working directory) and rejects empty, dot-only,
+  /// path-separator, or NUL-containing values.
+  public static func sanitizedFilename(_ rawFilename: String?) -> String? {
+    guard let rawFilename else {
+      return nil
+    }
+
+    if rawFilename.contains("\0") {
+      return nil
+    }
+
+    let trimmed = rawFilename.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty {
+      return nil
+    }
+
+    let component = (trimmed as NSString).lastPathComponent
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    if component.isEmpty
+      || component == "/"
+      || component == "."
+      || component == ".."
+      || component.contains("/")
+      || component.contains("\\")
+    {
+      return nil
+    }
+
+    let nonDotCharacters = component.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+    if nonDotCharacters.isEmpty {
+      return nil
+    }
+
+    return component
+  }
+
+  /// Extracts a safe local base name and extension for staging files inside a flat directory,
+  /// substituting `fallbackBaseName` when no real filename stem is present.
+  public static func stagedFileComponents(
+    for sanitizedFilename: String?,
+    fallbackBaseName: String,
+    defaultExtension: String = "mov"
+  ) -> (baseName: String, fileExtension: String) {
+    guard let sanitizedFilename else {
+      return (baseName: fallbackBaseName, fileExtension: defaultExtension)
+    }
+
+    let nsFilename = sanitizedFilename as NSString
+    let rawExtension = nsFilename.pathExtension
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let fileExtension: String
+    if rawExtension.isEmpty {
+      fileExtension = defaultExtension
+    } else {
+      fileExtension = rawExtension
+    }
+
+    let rawStem = nsFilename.deletingPathExtension
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let nonDotStem = rawStem.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+    let baseName: String
+    if rawStem.isEmpty || rawStem == "/" || nonDotStem.isEmpty {
+      baseName = fallbackBaseName
+    } else {
+      baseName = rawStem
+    }
+
+    return (baseName: baseName, fileExtension: fileExtension)
   }
 }
 
