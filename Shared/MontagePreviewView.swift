@@ -289,6 +289,7 @@ final class MontagePreviewViewModel: ObservableObject {
 /// transitions, orientation normalization, muted clips, loud-outlier leveling, Slo-Mo speed ramps,
 /// and Auto-Trim cut points).
 struct MontagePreviewView: View {
+  @Environment(\.colorScheme) private var systemColorScheme
   @StateObject private var previewModel: MontagePreviewViewModel
   private let inputs: PreviewInputs
   private let durationLabel: String
@@ -379,6 +380,14 @@ struct MontagePreviewView: View {
     }
   }
 
+  private var containerColorScheme: ColorScheme {
+    if isPreviewUnavailable {
+      return systemColorScheme
+    } else {
+      return .dark
+    }
+  }
+
   private var unavailableDescription: String {
     if let errorMessage = previewModel.errorMessage, !errorMessage.isEmpty {
       return errorMessage
@@ -414,6 +423,7 @@ struct MontagePreviewView: View {
           }
           .frame(maxWidth: .infinity, maxHeight: .infinity)
           .background(Color.black)
+          .environment(\.colorScheme, .dark)
         } else if isPreviewUnavailable {
           CompatibleContentUnavailableView(
             title: "Preview Unavailable",
@@ -437,6 +447,7 @@ struct MontagePreviewView: View {
         }
       }
     }
+    .environment(\.colorScheme, containerColorScheme)
     .task {
       await previewModel.loadPreviewIfNeeded(for: inputs)
     }
@@ -532,6 +543,12 @@ fileprivate final class PreviewPlayerViewController: AVPlayerViewController {
   weak var coordinator: MontagePlayerViewControllerRepresentable.Coordinator?
   var onContainerDismiss: (() -> Void)?
   private var isDismissingFullScreenPresentation = false
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    overrideUserInterfaceStyle = .dark
+    view.overrideUserInterfaceStyle = .dark
+  }
 
   override func viewDidDisappear(_ animated: Bool) {
     super.viewDidDisappear(animated)

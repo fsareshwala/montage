@@ -78,6 +78,7 @@ final class ClipPreviewViewController: UIViewController {
   init(clip: ClipItem, containerSize: CGSize) {
     self.clip = clip
     super.init(nibName: nil, bundle: nil)
+    self.overrideUserInterfaceStyle = .dark
     self.preferredContentSize = ClipPreviewLayout.preferredSize(
       forOrientedSize: clip.orientedSize,
       in: containerSize
@@ -100,6 +101,8 @@ final class ClipPreviewViewController: UIViewController {
   override func viewDidLoad() {
     super.viewDidLoad()
 
+    overrideUserInterfaceStyle = .dark
+    view.overrideUserInterfaceStyle = .dark
     view.backgroundColor = .black
     view.clipsToBounds = true
     view.isAccessibilityElement = true

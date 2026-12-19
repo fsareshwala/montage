@@ -2137,6 +2137,263 @@ extension MediaPipelineTests.CompatibilityLayerTests {
       }
     }
   }
+
+  @Test("ClipPreviewViewController and MontagePreviewView enforce dark high-contrast foreground traits over black canvases in Light Mode while keeping Preview Unavailable adaptive")
+  @MainActor
+  func lightModePreviewCanvasesResolveDarkHighContrastForegroundColors() async throws {
+    let dir = try TestVideoFixtureFactory.makeTempDirectory(
+      named: "LightModePreviewContrastTests"
+    )
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let videoURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "contrast_preview.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 1.5,
+      color: .blue
+    )
+    let noThumbClip = ClipItem(
+      fileURL: videoURL,
+      duration: 1.5,
+      thumbnail: nil,
+      naturalSize: CGSize(width: 160, height: 90)
+    )
+
+    let window: UIWindow
+    if let windowScene = UIApplication.shared.connectedScenes
+      .compactMap({ $0 as? UIWindowScene })
+      .first
+    {
+      window = UIWindow(windowScene: windowScene)
+    } else {
+      window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    }
+
+    window.overrideUserInterfaceStyle = .light
+    let rootController = UIViewController()
+    rootController.overrideUserInterfaceStyle = .light
+    window.rootViewController = rootController
+    window.makeKeyAndVisible()
+    rootController.loadViewIfNeeded()
+    defer {
+      window.isHidden = true
+      window.rootViewController = nil
+    }
+
+    #expect(rootController.traitCollection.userInterfaceStyle == .light)
+
+    // 1. ClipPreviewViewController hosted inside a Light Mode hierarchy resolves dark traits and
+    // >= 4.5:1 WCAG contrast for `placeholderIconView.tintColor` over its black canvas.
+    let clipPreview = ClipPreviewViewController(
+      clip: noThumbClip,
+      containerSize: CGSize(width: 390, height: 750)
+    )
+    rootController.addChild(clipPreview)
+    clipPreview.view.frame = CGRect(x: 0, y: 0, width: 320, height: 180)
+    rootController.view.addSubview(clipPreview.view)
+    clipPreview.didMove(toParent: rootController)
+    clipPreview.view.layoutIfNeeded()
+
+    #expect(clipPreview.overrideUserInterfaceStyle == .dark)
+    #expect(clipPreview.traitCollection.userInterfaceStyle == .dark)
+    #expect(clipPreview.view.traitCollection.userInterfaceStyle == .dark)
+    #expect(clipPreview.placeholderIconView.traitCollection.userInterfaceStyle == .dark)
+    #expect(clipPreview.placeholderIconView.isHidden == false)
+
+    let resolvedPlaceholderTint = clipPreview.placeholderIconView.tintColor.resolvedColor(
+      with: clipPreview.placeholderIconView.traitCollection
+    )
+    let resolvedClipCanvasBackground = try #require(
+      clipPreview.view.backgroundColor?.resolvedColor(with: clipPreview.view.traitCollection)
+    )
+    let placeholderContrast = wcagContrastRatio(
+      foreground: resolvedPlaceholderTint,
+      overOpaqueBackground: resolvedClipCanvasBackground
+    )
+    #expect(placeholderContrast >= 4.5)
+
+    clipPreview.stopAndReleasePlayer()
+    clipPreview.willMove(toParent: nil)
+    clipPreview.view.removeFromSuperview()
+    clipPreview.removeFromParent()
+
+    // 2. MontagePreviewView loading state inside a Light Mode hierarchy resolves dark traits on its
+    // spinner, navigation bar, and rendered "Preparing Preview…" text over `Color.black`, then
+    // switches cleanly back to Light Mode adaptive styling on "Preview Unavailable".
+    let (loadGateStream, loadGateContinuation) = AsyncStream<Bool>.makeStream()
+    let initialInputs = PreviewInputs(
+      clips: [noThumbClip],
+      configuration: MergeConfiguration(transitionStyle: .none)
+    )
+    let playingInputs = PreviewInputs(
+      clips: [noThumbClip],
+      configuration: MergeConfiguration(transitionStyle: .crossDissolve)
+    )
+
+    let previewModel = MontagePreviewViewModel(initialInputs: initialInputs) {
+      var iterator = loadGateStream.makeAsyncIterator()
+      let shouldSucceed = await iterator.next() ?? false
+      if !shouldSucceed {
+        throw VideoMergeError.unreadableVideo
+      }
+
+      return AVPlayerItem(url: videoURL)
+    }
+
+    var activeInputs = initialInputs
+    let makeHostedPreview = { () -> MontagePreviewView in
+      return MontagePreviewView(
+        previewModel: previewModel,
+        inputs: activeInputs,
+        durationLabel: "0:02",
+        onDismiss: {}
+      )
+    }
+
+    let previewHosting = UIHostingController(rootView: makeHostedPreview())
+    await withCheckedContinuation { continuation in
+      rootController.present(previewHosting, animated: false) {
+        continuation.resume()
+      }
+    }
+
+    _ = previewModel.updateInputs(initialInputs)
+    previewHosting.rootView = makeHostedPreview()
+    previewHosting.view.layoutIfNeeded()
+    for _ in 0..<20 {
+      if findFirstSubview(ofType: UIActivityIndicatorView.self, in: previewHosting.view) != nil {
+        break
+      }
+
+      await Task.yield()
+      previewHosting.view.layoutIfNeeded()
+    }
+
+    #expect(previewModel.isLoading == true)
+    #expect(previewHosting.traitCollection.userInterfaceStyle == .light)
+
+    let activityIndicator = try #require(
+      findFirstSubview(ofType: UIActivityIndicatorView.self, in: previewHosting.view)
+    )
+    #expect(activityIndicator.traitCollection.userInterfaceStyle == .dark)
+
+    let resolvedLoadingSecondary = UIColor.secondaryLabel.resolvedColor(
+      with: activityIndicator.traitCollection
+    )
+    let loadingSecondaryContrast = wcagContrastRatio(
+      foreground: resolvedLoadingSecondary,
+      overOpaqueBackground: .black
+    )
+    #expect(loadingSecondaryContrast >= 4.5)
+
+    let navBar = try #require(
+      findFirstSubview(ofType: UINavigationBar.self, in: previewHosting.view)
+    )
+    #expect(navBar.traitCollection.userInterfaceStyle == .dark)
+
+    // Render the live loading overlay hierarchy and confirm actual drawn foreground pixels (spinner,
+    // "Preparing Preview…" text, and navigation bar title) achieve >= 4.5:1 contrast over black.
+    let loadingCanvasBounds = previewHosting.view.bounds
+    let rendererFormat = UIGraphicsImageRendererFormat()
+    rendererFormat.scale = 1.0
+    let loadingSnapshot = UIGraphicsImageRenderer(
+      size: loadingCanvasBounds.size,
+      format: rendererFormat
+    ).image { _ in
+      previewHosting.view.drawHierarchy(in: loadingCanvasBounds, afterScreenUpdates: true)
+    }
+    let centerBandRect = CGRect(
+      x: 0,
+      y: (loadingCanvasBounds.height * 0.30).rounded(.down),
+      width: loadingCanvasBounds.width,
+      height: (loadingCanvasBounds.height * 0.45).rounded(.down)
+    )
+    let loadingBandExtremes = renderedLuminanceExtremes(
+      in: loadingSnapshot,
+      croppingTo: centerBandRect
+    )
+    let renderedLoadingContrast = (loadingBandExtremes.max + 0.05) / 0.05
+    #expect(renderedLoadingContrast >= 4.5)
+
+    let navBandRect = CGRect(
+      x: 0,
+      y: 0,
+      width: loadingCanvasBounds.width,
+      height: min(loadingCanvasBounds.height, 120)
+    )
+    let navBandExtremes = renderedLuminanceExtremes(in: loadingSnapshot, croppingTo: navBandRect)
+    let renderedNavContrast = (navBandExtremes.max + 0.05) / 0.05
+    #expect(renderedNavContrast >= 4.5)
+
+    // Fail the build to transition to "Preview Unavailable": verify the error state restores
+    // ambient Light Mode styling over opaque white `systemBackground` with >= 4.5:1 foreground
+    // contrast.
+    loadGateContinuation.yield(false)
+    for _ in 0..<40 {
+      if !previewModel.isLoading {
+        break
+      }
+
+      await Task.yield()
+    }
+
+    previewHosting.rootView = makeHostedPreview()
+    previewHosting.view.layoutIfNeeded()
+    await Task.yield()
+    previewHosting.view.layoutIfNeeded()
+
+    #expect(previewModel.isLoading == false)
+    #expect(previewModel.errorMessage != nil)
+    let unavailableNavBar = try #require(
+      findFirstSubview(ofType: UINavigationBar.self, in: previewHosting.view)
+    )
+    #expect(unavailableNavBar.traitCollection.userInterfaceStyle == .light)
+
+    let unavailableSnapshot = UIGraphicsImageRenderer(
+      size: loadingCanvasBounds.size,
+      format: rendererFormat
+    ).image { _ in
+      previewHosting.view.drawHierarchy(in: loadingCanvasBounds, afterScreenUpdates: true)
+    }
+    let unavailableExtremes = renderedLuminanceExtremes(
+      in: unavailableSnapshot,
+      croppingTo: centerBandRect
+    )
+    #expect(unavailableExtremes.max > 0.9)
+    let renderedUnavailableContrast =
+      (unavailableExtremes.max + 0.05) / (unavailableExtremes.min + 0.05)
+    #expect(renderedUnavailableContrast >= 4.5)
+
+    // Recover into active playback and confirm the player controller and navigation bar return to
+    // dark traits over the black playback canvas.
+    activeInputs = playingInputs
+    previewHosting.rootView = makeHostedPreview()
+    let playTask = previewModel.updateInputs(playingInputs)
+    loadGateContinuation.yield(true)
+    await playTask?.value
+    previewHosting.rootView = makeHostedPreview()
+    previewHosting.view.layoutIfNeeded()
+    await Task.yield()
+    previewHosting.view.layoutIfNeeded()
+
+    #expect(previewModel.player != nil)
+    let playerController = try #require(findAVPlayerViewController(in: previewHosting))
+    #expect(playerController.traitCollection.userInterfaceStyle == .dark)
+    let playingNavBar = try #require(
+      findFirstSubview(ofType: UINavigationBar.self, in: previewHosting.view)
+    )
+    #expect(playingNavBar.traitCollection.userInterfaceStyle == .dark)
+
+    previewModel.stopAndReleasePlayer()
+    await withCheckedContinuation { continuation in
+      previewHosting.dismiss(animated: false) {
+        continuation.resume()
+      }
+    }
+  }
 }
 
 private actor PreviewRebuildTestEngine: VideoMerging {
@@ -2355,4 +2612,120 @@ private final class MockFullScreenTransitionCoordinator:
       completion(self)
     }
   }
+}
+
+@MainActor
+private func findFirstSubview<TargetView: UIView>(
+  ofType type: TargetView.Type,
+  in rootView: UIView
+) -> TargetView? {
+  if let matched = rootView as? TargetView {
+    return matched
+  }
+
+  for subview in rootView.subviews {
+    if let matched = findFirstSubview(ofType: type, in: subview) {
+      return matched
+    }
+  }
+
+  return nil
+}
+
+private func srgbRelativeLuminance(red: CGFloat, green: CGFloat, blue: CGFloat) -> CGFloat {
+  let linearize = { (channel: CGFloat) -> CGFloat in
+    let clamped = min(1, max(0, channel))
+    if clamped <= 0.04045 {
+      return clamped / 12.92
+    } else {
+      return pow((clamped + 0.055) / 1.055, 2.4)
+    }
+  }
+
+  let linR = linearize(red)
+  let linG = linearize(green)
+  let linB = linearize(blue)
+  return 0.2126 * linR + 0.7152 * linG + 0.0722 * linB
+}
+
+private func wcagContrastRatio(
+  foreground: UIColor,
+  overOpaqueBackground background: UIColor
+) -> CGFloat {
+  var fgR: CGFloat = 0
+  var fgG: CGFloat = 0
+  var fgB: CGFloat = 0
+  var fgA: CGFloat = 0
+  _ = foreground.getRed(&fgR, green: &fgG, blue: &fgB, alpha: &fgA)
+
+  var bgR: CGFloat = 0
+  var bgG: CGFloat = 0
+  var bgB: CGFloat = 0
+  var bgA: CGFloat = 0
+  _ = background.getRed(&bgR, green: &bgG, blue: &bgB, alpha: &bgA)
+
+  let compositedR = fgR * fgA + bgR * (1 - fgA)
+  let compositedG = fgG * fgA + bgG * (1 - fgA)
+  let compositedB = fgB * fgA + bgB * (1 - fgA)
+
+  let fgLuminance = srgbRelativeLuminance(red: compositedR, green: compositedG, blue: compositedB)
+  let bgLuminance = srgbRelativeLuminance(red: bgR, green: bgG, blue: bgB)
+  let lighter = max(fgLuminance, bgLuminance)
+  let darker = min(fgLuminance, bgLuminance)
+  return (lighter + 0.05) / (darker + 0.05)
+}
+
+private func renderedLuminanceExtremes(
+  in image: UIImage,
+  croppingTo rect: CGRect
+) -> (min: CGFloat, max: CGFloat) {
+  guard let cgImage = image.cgImage?.cropping(to: rect) else {
+    return (min: 0, max: 0)
+  }
+
+  let width = cgImage.width
+  let height = cgImage.height
+  guard width > 0, height > 0 else {
+    return (min: 0, max: 0)
+  }
+
+  let bytesPerPixel = 4
+  let bytesPerRow = width * bytesPerPixel
+  var pixels = [UInt8](repeating: 0, count: height * bytesPerRow)
+  let colorSpace = CGColorSpaceCreateDeviceRGB()
+  let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+    | CGBitmapInfo.byteOrder32Big.rawValue
+  guard
+    let context = CGContext(
+      data: &pixels,
+      width: width,
+      height: height,
+      bitsPerComponent: 8,
+      bytesPerRow: bytesPerRow,
+      space: colorSpace,
+      bitmapInfo: bitmapInfo
+    )
+  else {
+    return (min: 0, max: 0)
+  }
+
+  context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+  var minLuminance: CGFloat = 1
+  var maxLuminance: CGFloat = 0
+  for pixelIndex in stride(from: 0, to: pixels.count, by: bytesPerPixel) {
+    let red = CGFloat(pixels[pixelIndex]) / 255.0
+    let green = CGFloat(pixels[pixelIndex + 1]) / 255.0
+    let blue = CGFloat(pixels[pixelIndex + 2]) / 255.0
+    let luminance = srgbRelativeLuminance(red: red, green: green, blue: blue)
+    if luminance < minLuminance {
+      minLuminance = luminance
+    }
+
+    if luminance > maxLuminance {
+      maxLuminance = luminance
+    }
+  }
+
+  return (min: minLuminance, max: maxLuminance)
 }
