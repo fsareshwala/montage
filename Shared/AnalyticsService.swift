@@ -1259,11 +1259,20 @@ public nonisolated enum AnalyticsBackgroundFlushScheduler {
   public static func scheduleFlushIfNeeded(
     for queue: AppGroupAnalyticsQueue = .shared
   ) {
+    scheduleFlushIfNeeded(for: queue) {
+      scheduleFlushIfSupported()
+    }
+  }
+
+  static func scheduleFlushIfNeeded(
+    for queue: AppGroupAnalyticsQueue = .shared,
+    submit: () -> Void
+  ) {
     guard shouldScheduleFlush(for: queue) else {
       return
     }
 
-    scheduleFlushIfSupported()
+    submit()
   }
 
   public static func scheduleFlushIfSupported() {
@@ -1278,19 +1287,36 @@ public nonisolated enum AnalyticsBackgroundFlushScheduler {
 }
 
 /// Share Extension `AnalyticsLogging` implementation that writes atomically to the shared
-/// App Group spool directory and requests a background refresh flush on the host app.
+/// App Group spool directory and requests a background refresh flush on the host app whenever
+/// background-flushable records are queued.
 public nonisolated struct ExtensionAnalyticsLogger: AnalyticsLogging {
   public static let shared = ExtensionAnalyticsLogger()
 
   private let queue: AppGroupAnalyticsQueue
   private let scheduleBackgroundFlush: Bool
+  private let submitBackgroundFlush: @Sendable () -> Void
 
   public init(
     queue: AppGroupAnalyticsQueue = .shared,
     scheduleBackgroundFlush: Bool = true
   ) {
+    self.init(
+      queue: queue,
+      scheduleBackgroundFlush: scheduleBackgroundFlush,
+      submitBackgroundFlush: {
+        AnalyticsBackgroundFlushScheduler.scheduleFlushIfSupported()
+      }
+    )
+  }
+
+  init(
+    queue: AppGroupAnalyticsQueue = .shared,
+    scheduleBackgroundFlush: Bool = true,
+    submitBackgroundFlush: @escaping @Sendable () -> Void
+  ) {
     self.queue = queue
     self.scheduleBackgroundFlush = scheduleBackgroundFlush
+    self.submitBackgroundFlush = submitBackgroundFlush
   }
 
   public func log(_ event: AnalyticsEvent) {
@@ -1300,7 +1326,10 @@ public nonisolated struct ExtensionAnalyticsLogger: AnalyticsLogging {
 
     queue.enqueue(event)
     if scheduleBackgroundFlush {
-      AnalyticsBackgroundFlushScheduler.scheduleFlushIfSupported()
+      AnalyticsBackgroundFlushScheduler.scheduleFlushIfNeeded(
+        for: queue,
+        submit: submitBackgroundFlush
+      )
     }
   }
 
