@@ -96,6 +96,8 @@ struct ShareExtensionConfigurationTests {
           "NSPrivacyCollectedDataTypeProductInteraction",
           "NSPrivacyCollectedDataTypeCoarseLocation",
           "NSPrivacyCollectedDataTypeDeviceID",
+          "NSPrivacyCollectedDataTypePerformanceData",
+          "NSPrivacyCollectedDataTypeOtherDiagnosticData",
         ]
       )
 

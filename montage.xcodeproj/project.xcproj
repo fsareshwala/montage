@@ -127,7 +127,7 @@
         "INFOPLIST_FILE": "Montage/Info.plist",
         "INFOPLIST_KEY_CFBundleDisplayName": "Montage",
         "INFOPLIST_KEY_ITSAppUsesNonExemptEncryption": "NO",
-        "INFOPLIST_KEY_NSPhotoLibraryUsageDescription": "Used to read original dates and locations, save merged videos, and optionally clean up source clips.",
+        "INFOPLIST_KEY_NSPhotoLibraryUsageDescription": "Used to match selected clips for original dates, locations, and Slo-Mo or Live Photo media, save merged videos, and optionally clean up unprotected source clips.",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]": "YES",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]": "YES",
         "INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]": "YES",
@@ -182,7 +182,7 @@
         "INFOPLIST_KEY_CFBundleDisplayName": "Montage",
         "INFOPLIST_KEY_ITSAppUsesNonExemptEncryption": "NO",
         "INFOPLIST_KEY_NSHumanReadableCopyright": "",
-        "INFOPLIST_KEY_NSPhotoLibraryUsageDescription": "Used to read original dates and locations, save merged videos, and optionally clean up source clips.",
+        "INFOPLIST_KEY_NSPhotoLibraryUsageDescription": "Used to match selected clips for original dates, locations, and Slo-Mo or Live Photo media, save merged videos, and optionally clean up unprotected source clips.",
         "IPHONEOS_DEPLOYMENT_TARGET": "15.0",
         "LD_RUNPATH_SEARCH_PATHS": [
           "$(inherited)",
