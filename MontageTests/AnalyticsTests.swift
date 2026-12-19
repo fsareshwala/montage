@@ -3,6 +3,7 @@ import CoreLocation
 import Foundation
 import Photos
 import PhotosUI
+import SwiftUI
 import Testing
 import UIKit
 
@@ -1397,5 +1398,78 @@ struct AnalyticsTests {
     #expect(cancelCount == 1)
     #expect(refreshCount == 2)
     #expect(recorder.eventsSnapshot().filter { $0.name == "share_dismissed" }.count == 1)
+  }
+
+  @Test("PrivacyPolicyView logs about_action_tapped and screen_view on repeat navigation visits even when SwiftUI retains @State")
+  @MainActor
+  func privacyPolicyViewLogsRepeatNavigationVisitsAcrossRetainedState() async {
+    let recorder = RecordingAnalyticsLogger()
+
+    let window: UIWindow
+    if let windowScene = UIApplication.shared.connectedScenes
+      .compactMap({ $0 as? UIWindowScene })
+      .first
+    {
+      window = UIWindow(windowScene: windowScene)
+    } else {
+      window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    }
+
+    let rootController = UIViewController()
+    window.rootViewController = rootController
+    window.makeKeyAndVisible()
+    rootController.loadViewIfNeeded()
+    rootController.view.layoutIfNeeded()
+    defer {
+      window.isHidden = true
+      window.rootViewController = nil
+    }
+
+    let policyHosting = UIHostingController(
+      rootView: PrivacyPolicyView(analytics: recorder)
+    )
+
+    await withCheckedContinuation { continuation in
+      rootController.present(policyHosting, animated: false) {
+        continuation.resume()
+      }
+    }
+    policyHosting.view.layoutIfNeeded()
+
+    #expect(
+      recorder.eventsSnapshot() == [
+        .aboutActionTapped(.privacyPolicy),
+        .screenView(screenName: "privacy_policy", screenClass: "PrivacyPolicyView"),
+      ]
+    )
+
+    await withCheckedContinuation { continuation in
+      policyHosting.dismiss(animated: false) {
+        continuation.resume()
+      }
+    }
+
+    // Re-presenting the same hosting controller preserves SwiftUI @State across disappearance.
+    await withCheckedContinuation { continuation in
+      rootController.present(policyHosting, animated: false) {
+        continuation.resume()
+      }
+    }
+    policyHosting.view.layoutIfNeeded()
+
+    #expect(
+      recorder.eventsSnapshot() == [
+        .aboutActionTapped(.privacyPolicy),
+        .screenView(screenName: "privacy_policy", screenClass: "PrivacyPolicyView"),
+        .aboutActionTapped(.privacyPolicy),
+        .screenView(screenName: "privacy_policy", screenClass: "PrivacyPolicyView"),
+      ]
+    )
+
+    await withCheckedContinuation { continuation in
+      policyHosting.dismiss(animated: false) {
+        continuation.resume()
+      }
+    }
   }
 }
