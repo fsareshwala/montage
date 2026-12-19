@@ -3850,6 +3850,103 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     }
   }
 
+  @Test("loadClips stages 255-byte ASCII, multi-byte CJK, and multi-scalar emoji filenames for regular videos and Live Photos without ENAMETOOLONG while preserving ClipItem.filename")
+  func loadClipsStagesMaxLengthUnicodeFilenamesWhilePreservingOriginalMetadata() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    // Construct valid APFS max-length filenames (253–255 UTF-8 bytes) that would overflow APFS
+    // NAME_MAX (255 bytes) as soon as "00_" or ".livephoto-tmp-<UUID>-00_" is prepended unless
+    // stagedFileComponents bounds on-disk stems safely on Character boundaries.
+    let ascii255Name = String(repeating: "v", count: 251) + ".mov"
+    let cjk253Name = String(repeating: "夏休み家族動画", count: 11) + "記録映像ABCD.mov"
+    let emoji253Name = String(repeating: "👨‍👩‍👧‍👦", count: 9) + String(repeating: "🎬", count: 6) + ".mov"
+
+    #expect(ascii255Name.utf8.count == 255)
+    #expect(cjk253Name.utf8.count <= 255)
+    #expect(cjk253Name.utf8.count >= 245)
+    #expect(emoji253Name.utf8.count == 253)
+
+    let asciiVideoURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: ascii255Name,
+      size: CGSize(width: 160, height: 120),
+      duration: 1.5,
+      color: .red,
+      includeAudio: true
+    )
+    let cjkVideoURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: cjk253Name,
+      size: CGSize(width: 160, height: 120),
+      duration: 1.5,
+      color: .green,
+      includeAudio: true
+    )
+    let emojiVideoURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: emoji253Name,
+      size: CGSize(width: 160, height: 120),
+      duration: 1.5,
+      color: .blue,
+      includeAudio: true
+    )
+    let liveVideoData = try Data(contentsOf: emojiVideoURL)
+
+    let asciiMovieProvider = makeMovieItemProvider(url: asciiVideoURL, suggestedName: nil)
+    let cjkMovieProvider = makeMovieItemProvider(url: cjkVideoURL, suggestedName: nil)
+    let emojiMovieProvider = makeMovieItemProvider(url: emojiVideoURL, suggestedName: nil)
+
+    let liveEmojiProvider = NSItemProvider()
+    liveEmojiProvider.suggestedName = nil
+    liveEmojiProvider.registerDataRepresentation(
+      forTypeIdentifier: UTType.livePhoto.identifier,
+      visibility: .all
+    ) { completion in
+      completion(Data(), nil)
+      return nil
+    }
+
+    let liveExtractor = LivePhotoVideoExtractor(
+      providerResourceResolver: { _ in
+        return LivePhotoVideoExtractor.PairedVideoResourceHandle(
+          rawFilename: emoji253Name,
+          requestData: { dataHandler, completion in
+            dataHandler(liveVideoData)
+            completion(nil)
+            return 77
+          }
+        )
+      },
+      cancelDataRequestHandler: { _ in }
+    )
+
+    let engine = VideoMergeEngine(livePhotoExtractor: liveExtractor)
+    let loaded = try await engine.loadClips(
+      from: [asciiMovieProvider, cjkMovieProvider, emojiMovieProvider, liveEmojiProvider]
+    )
+    defer {
+      engine.cleanupTemporaryFiles(for: loaded)
+    }
+
+    #expect(loaded.count == 4)
+    #expect(loaded[0].filename == ascii255Name)
+    #expect(loaded[1].filename == cjk253Name)
+    #expect(loaded[2].filename == emoji253Name)
+    #expect(loaded[3].filename == emoji253Name)
+
+    for clip in loaded {
+      let stagedComponent = clip.fileURL.lastPathComponent
+      #expect(stagedComponent.utf16.count <= 90)
+      #expect(stagedComponent.utf8.count <= 150)
+      #expect(clip.fileURL.path.utf8.count < Int(PATH_MAX))
+      #expect(stagedComponent.contains("\u{FFFD}") == false)
+      #expect(FileManager.default.fileExists(atPath: clip.fileURL.path) == true)
+    }
+  }
+
   @Test("computeOutlierAttenuationGains preserves passthrough within 6 dB and caps loud outlier reduction at 6 dB")
   func computeOutlierAttenuationGainsMath() {
     // Spread <= 6 dB -> untouched unity gains so lossless Passthrough stays eligible.

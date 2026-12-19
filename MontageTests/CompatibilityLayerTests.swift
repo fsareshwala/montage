@@ -1626,6 +1626,104 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     #expect(leftoverStagingFiles.isEmpty == true)
   }
 
+  @Test("stagedFileComponents and LivePhotoVideoExtractor bound 255-char ASCII, multi-byte CJK, and multi-scalar emoji filenames on grapheme boundaries without truncating originalFilename")
+  func stagedFileComponentsBoundsLongUnicodeFilenamesSafely() async throws {
+    let stagingDir = try TestVideoFixtureFactory.makeTempDirectory(
+      named: "BoundedStagedFilenameTests"
+    )
+    defer {
+      try? FileManager.default.removeItem(at: stagingDir)
+    }
+
+    let payloadBytes = Data([0x00, 0x00, 0x00, 0x14, 0x66, 0x74, 0x79, 0x70])
+
+    let longASCIIFilename = String(repeating: "A", count: 251) + ".mov"
+    let longCJKFilename = String(repeating: "家族旅行の思い出ビデオ", count: 8) + ".mp4"
+    let longEmojiFilename = String(repeating: "👨‍👩‍👧‍👦🎬🏽", count: 12) + ".MOV"
+    let overlongExtensionFilename = "clip_with_huge_ext." + String(repeating: "x", count: 80)
+    let dotPrefixOverflowFilename = String(repeating: ".", count: 70) + "trailing.mov"
+
+    let cases: [(raw: String, expectedExtension: String)] = [
+      (longASCIIFilename, "mov"),
+      (longCJKFilename, "mp4"),
+      (longEmojiFilename, "MOV"),
+      (overlongExtensionFilename, "mov"),
+      (dotPrefixOverflowFilename, "mov"),
+    ]
+
+    for (index, testCase) in cases.enumerated() {
+      let sanitized = try #require(PhotoAssetResourceCompatibility.sanitizedFilename(testCase.raw))
+      #expect(sanitized == testCase.raw)
+
+      let components = PhotoAssetResourceCompatibility.stagedFileComponents(
+        for: sanitized,
+        fallbackBaseName: "LivePhoto"
+      )
+      #expect(components.fileExtension == testCase.expectedExtension)
+      #expect(
+        components.baseName.utf16.count
+          <= PhotoAssetResourceCompatibility.maxStagedBaseNameUTF16Count
+      )
+      #expect(
+        components.baseName.utf8.count
+          <= PhotoAssetResourceCompatibility.maxStagedBaseNameUTF8Count
+      )
+
+      // Verify UTF-16 code units contain zero orphaned surrogates and round-trip cleanly.
+      let utf16Units = Array(components.baseName.utf16)
+      let roundTrippedUTF16 = String(utf16CodeUnits: utf16Units, count: utf16Units.count)
+      #expect(roundTrippedUTF16 == components.baseName)
+      #expect(components.baseName.contains("\u{FFFD}") == false)
+
+      if testCase.raw == longEmojiFilename {
+        // Each "👨‍👩‍👧‍👦🎬🏽" group is 2 Character clusters (11 + 4 = 15 UTF-16 units, 25 + 8 = 33 UTF-8 bytes),
+        // so truncation must preserve whole multi-scalar clusters without splitting ZWJ or skin tones.
+        for character in components.baseName {
+          let isFamilyCluster = character == "👨‍👩‍👧‍👦"
+          let isClapperCluster = character == "🎬🏽" || character == "🎬" || character == "🏽"
+          #expect(isFamilyCluster || isClapperCluster)
+        }
+      }
+
+      if testCase.raw == dotPrefixOverflowFilename {
+        #expect(components.baseName == "LivePhoto")
+      }
+
+      let extractor = LivePhotoVideoExtractor(
+        providerResourceResolver: { _ in
+          return LivePhotoVideoExtractor.PairedVideoResourceHandle(
+            rawFilename: testCase.raw,
+            requestData: { dataHandler, completion in
+              dataHandler(payloadBytes)
+              completion(nil)
+              return PHAssetResourceDataRequestID(200 + index)
+            }
+          )
+        },
+        cancelDataRequestHandler: { _ in }
+      )
+
+      let extracted = try await extractor.extractPairedVideo(
+        from: NSItemProvider(),
+        assetLocalIdentifier: nil,
+        allowPhotoLibraryFallback: false,
+        index: index,
+        destinationDirectory: stagingDir
+      )
+      #expect(extracted.originalFilename == testCase.raw)
+      #expect(extracted.copiedURL.lastPathComponent.utf16.count < 100)
+      #expect(extracted.copiedURL.lastPathComponent.utf8.count < 160)
+      #expect(FileManager.default.fileExists(atPath: extracted.copiedURL.path) == true)
+      #expect(try Data(contentsOf: extracted.copiedURL) == payloadBytes)
+    }
+
+    let remainingTemps = try FileManager.default.contentsOfDirectory(atPath: stagingDir.path)
+      .filter { entry in
+        return entry.hasPrefix(".livephoto-tmp-")
+      }
+    #expect(remainingTemps.isEmpty == true)
+  }
+
   @Test("MontagePreviewView preserves active player on unchanged foreground refresh, tears down before rebuilding on setting or Slo-Mo changes, and cancels superseded rapid builds")
   @MainActor
   func montagePreviewLiveRebuildOnForegroundInputChanges() async throws {
