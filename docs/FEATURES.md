@@ -8,8 +8,9 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
 
 - Runs as the Photos Share Extension (`AGENTS.md §3`) and in-app via **Select Videos to Merge**
   (**How It Works** -> `VideoLibraryPickerView` -> `ShareExtensionView`, `origin = host_app`).
-  `ShareExtensionViewModel` token-guards progress callbacks, reloads `AppSettings` on foreground
-  return (preserving per-merge Auto-Trim overrides) so preview matches Save, disables
+  `ShareExtensionViewModel` token-guards progress callbacks, reloads `AppSettings` and resolves
+  newly authorized PhotoKit / Slo-Mo metadata on foreground return (preserving per-merge Auto-Trim
+  overrides and clearing stale photo-access-denied banners) so preview matches Save, disables
   mutations/Save during picker, preview, clip-add, or merge/completion phases, and blocks
   pull-to-dismiss while merging/saving.
 - Accepts 1–30 videos and **Live Photos** (`NSExtensionActivationSupportsMovieWithMaxCount` /
@@ -63,9 +64,10 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
 - **Slo-Mo speed ramps:** Resolves unbaked PhotoKit `.videoHighFrameRate` `AVComposition` segments
   (`TimeScaledSegment`)—including shared HFR files without a `PHPicker` ID whose raw capture is
   shorter than slowed `PHAsset.duration`—and applies per-segment `scaleTimeRange` to video and audio
-  to preserve 1x -> slow-mo -> 1x ramps in sync. First-time Save photo-access grants reconcile
-  unlocked Slo-Mo durations into `ShareClipListState` before export so newly triggered `§6`
-  Auto-Trim warnings or single-clip boundary notices surface instead of exporting unpreviewed cuts.
+  to preserve 1x -> slow-mo -> 1x ramps in sync. First-time Save or mid-session Settings
+  photo-access grants reconcile unlocked Slo-Mo durations into `ShareClipListState` before export so
+  newly triggered `§6` Auto-Trim warnings or single-clip boundary notices surface instead of
+  exporting unpreviewed cuts.
 - **HDR/SDR color:** `VideoColorProfile` classifies `HLG` / `PQ` HDR vs. `SDR` via
   `CMFormatDescription` transfer extensions, blocking mixed HDR+SDR passthrough; re-encodes with HDR
   export Rec. 2020 HLG via `AVAssetExportPresetHEVCHighestQuality`
@@ -148,9 +150,10 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   overlaps), stating trimmed, before/after, and extra footage needed for the next interval while
   pointing to header **+ Add** or the Auto-Trim toggle.
 - **Single-clip trim:** Enables **Trim and Save** when 1 clip exceeds an interval with Auto-Trim
-  ON—or is an unbaked HFR source under `.notDetermined` photo access whose potential Slo-Mo stretch
-  reaches the interval (`§2`)—showing **Single Clip Trim** (trimmed + before/after lengths once
-  resolved); otherwise disables Save with an explanatory notice.
+  ON—or is an unbaked HFR source awaiting PhotoKit Slo-Mo resolution (under `.notDetermined` or
+  newly granted mid-session photo access) whose potential Slo-Mo stretch reaches the interval
+  (`§2`)—showing **Single Clip Trim** (trimmed + before/after lengths once resolved); otherwise
+  disables Save with an explanatory notice.
 - **Per-merge toggle:** Docked **Auto-Trim** toggle (`§1`, showing configured interval) initializes
   from `AppSettings` and overrides it per merge without persisting.
 - **Rationale:** Produces uniform clip lengths without silent tail cuts or mental math while keeping

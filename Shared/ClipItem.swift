@@ -532,6 +532,7 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
       clip.isHighFrameRateSource,
       clip.scaledSegments == nil,
       !clip.hasResolvedPhotoAsset,
+      !clip.hasAttemptedSloMoEnrichment,
       clip.duration > 0
     else {
       return false

@@ -1354,6 +1354,229 @@ struct ShareExtensionViewModelTests {
     #expect(multiCompleted == 1)
     #expect(multiVM.isCompleted == true)
   }
+
+  @Test("Mid-session Photo Library authorization in Settings recovers single-clip Slo-Mo save state, clears stale access-denied errors, and reconciles multi-clip Auto-Trim warnings")
+  func midSessionPhotoAuthorizationForegroundRecoveryAndSaveReconciliation() async {
+    let (settings, cleanup) = makeIsolatedSettings(
+      autoTrimEnabled: true,
+      autoTrimInterval: .fifteenSeconds
+    )
+    defer {
+      cleanup()
+    }
+
+    let singleRawHFR = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/session/slomo_settings_single.mov"),
+      duration: 5.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      nominalFrameRate: 120
+    )
+    let slowedSingleSegments = [
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: .zero,
+          duration: CMTime(seconds: 5.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 18.0, preferredTimescale: 600)
+      ),
+    ]
+
+    // 1. Single unbaked HFR clip where the user initially denies the save-time prompt (surfacing
+    // photoLibraryAccessDenied and disabling Trim and Save), then grants access in iOS Settings
+    // and returns to foreground: stale error clears, Trim and Save stays active during async
+    // resolution, and the resolved 18s Slo-Mo Single Clip Trim warning surfaces.
+    let allowResolutionGate = LockedValue(false)
+    let singleEngineRef = LockedValue<MockVideoMergeEngine?>(nil)
+    let singleEngine = MockVideoMergeEngine(
+      initialClips: [singleRawHFR],
+      initialPhotoAuthorizationStatus: .notDetermined,
+      prepareClipsHandler: { clips in
+        if !allowResolutionGate.value {
+          singleEngineRef.value?.setPhotoLibraryAuthorizationStatus(.denied)
+          throw VideoMergeError.photoLibraryAccessDenied
+        }
+
+        let enriched = clips.map { clip in
+          clip
+            .updatingPhotoAsset(
+              localIdentifier: "ASSET-SETTINGS-SLOMO-1",
+              creationDate: nil,
+              location: nil
+            )
+            .updatingScaledSegments(slowedSingleSegments)
+        }
+        return (.authorized, enriched)
+      }
+    )
+    singleEngineRef.value = singleEngine
+
+    var singleCompleted = 0
+    let singleVM = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: singleEngine,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {
+        singleCompleted += 1
+      }
+    )
+
+    await singleVM.loadSharedClips()
+    #expect(singleVM.canSave == true)
+
+    // User denies the prompt on Save.
+    await singleVM.startMerge()?.value
+    #expect(singleVM.canSave == false)
+    #expect(
+      singleVM.errorMessage == VideoMergeError.photoLibraryAccessDenied.localizedDescription
+    )
+
+    // User opens iOS Settings, enables Full Access, and returns to Montage.
+    allowResolutionGate.value = true
+    singleEngine.setPhotoLibraryAuthorizationStatus(.authorized)
+    let foregroundTask = singleVM.refreshSettingsFromForeground()
+    #expect(singleVM.errorMessage == nil)
+    #expect(singleVM.canSave == true)
+
+    await foregroundTask?.value
+    #expect(singleVM.canSave == true)
+    #expect(abs(singleVM.clipState.clips[0].duration - 18.0) < 0.01)
+    #expect(
+      singleVM.clipState.warningBanners(for: singleVM.configuration).map(\.kind)
+        == [.singleClipTrim]
+    )
+
+    // Confirming Trim and Save now exports immediately since the warning is already previewed.
+    await singleVM.startMerge()?.value
+    #expect(singleCompleted == 1)
+    #expect(singleVM.isCompleted == true)
+
+    // 2. Multi-clip batch loaded under .limited (outside limited selection) where the user grants
+    // Full Access in Settings:
+    // (a) Tapping Merge and Save before foreground resolution finishes still runs save-time
+    //     Slo-Mo reconciliation and pauses to display Clip Will Be Cut Out instead of exporting.
+    // (b) Returning to foreground resolves Slo-Mo durations and surfaces Heavy Auto-Trim live.
+    let multiRawHFR = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/session/slomo_settings_multi.mov"),
+      duration: 7.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      nominalFrameRate: 240
+    )
+    let companionClip = makeClip(name: "settings_companion", duration: 8.0)
+    let multiSloMoSegments = [
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: .zero,
+          duration: CMTime(seconds: 7.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 20.0, preferredTimescale: 600)
+      ),
+    ]
+    let multiEngine = MockVideoMergeEngine(
+      initialClips: [multiRawHFR, companionClip],
+      initialPhotoAuthorizationStatus: .limited,
+      prepareClipsHandler: { clips in
+        let resolved = clips.map { clip in
+          if clip.id == multiRawHFR.id {
+            return clip
+              .updatingPhotoAsset(
+                localIdentifier: "ASSET-SETTINGS-MULTI",
+                creationDate: nil,
+                location: nil
+              )
+              .updatingScaledSegments(multiSloMoSegments)
+          } else {
+            return clip.updatingPhotoAsset(
+              localIdentifier: "ASSET-SETTINGS-COMPANION",
+              creationDate: nil,
+              location: nil
+            )
+          }
+        }
+        return (.authorized, resolved)
+      }
+    )
+
+    var multiCompleted = 0
+    let multiVM = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: multiEngine,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {
+        multiCompleted += 1
+      }
+    )
+
+    await multiVM.loadSharedClips()
+    #expect(multiVM.clipState.warningBanners(for: multiVM.configuration).isEmpty == true)
+
+    // Authorization flips to .authorized in Settings and Save is tapped before foreground refresh
+    // completes: startMerge must still reconcile Slo-Mo segments and pause on the new warning.
+    multiEngine.setPhotoLibraryAuthorizationStatus(.authorized)
+    await multiVM.startMerge()?.value
+    #expect(multiCompleted == 0)
+    #expect(multiVM.mergePhase == nil)
+    let reconciledWarnings = multiVM.clipState.warningBanners(for: multiVM.configuration)
+    #expect(reconciledWarnings.map(\.kind) == [.heavyTrim])
+    #expect(reconciledWarnings.first?.title == "Clip Will Be Cut Out")
+
+    // Second Save tap confirms and exports.
+    await multiVM.startMerge()?.value
+    #expect(multiCompleted == 1)
+    #expect(multiVM.isCompleted == true)
+
+    // 3. Multi-clip batch returning to foreground after mid-session Settings authorization
+    // immediately resolves Slo-Mo durations and surfaces the Auto-Trim warning on screen.
+    let foregroundMultiEngine = MockVideoMergeEngine(
+      initialClips: [multiRawHFR, companionClip],
+      initialPhotoAuthorizationStatus: .limited,
+      prepareClipsHandler: { clips in
+        let resolved = clips.map { clip in
+          if clip.id == multiRawHFR.id {
+            return clip
+              .updatingPhotoAsset(
+                localIdentifier: "ASSET-FG-MULTI",
+                creationDate: nil,
+                location: nil
+              )
+              .updatingScaledSegments(multiSloMoSegments)
+          } else {
+            return clip.updatingPhotoAsset(
+              localIdentifier: "ASSET-FG-COMPANION",
+              creationDate: nil,
+              location: nil
+            )
+          }
+        }
+        return (.authorized, resolved)
+      }
+    )
+    let foregroundMultiVM = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: foregroundMultiEngine,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+    await foregroundMultiVM.loadSharedClips()
+    #expect(
+      foregroundMultiVM.clipState.warningBanners(for: foregroundMultiVM.configuration).isEmpty
+        == true
+    )
+
+    foregroundMultiEngine.setPhotoLibraryAuthorizationStatus(.authorized)
+    await foregroundMultiVM.refreshSettingsFromForeground()?.value
+    #expect(abs(foregroundMultiVM.clipState.clips[0].duration - 20.0) < 0.01)
+    let foregroundWarnings = foregroundMultiVM.clipState.warningBanners(
+      for: foregroundMultiVM.configuration
+    )
+    #expect(foregroundWarnings.map(\.kind) == [.heavyTrim])
+    #expect(foregroundWarnings.first?.title == "Clip Will Be Cut Out")
+  }
 }
 
 private nonisolated struct ClosureAnalyticsLogger: AnalyticsLogging {
@@ -1871,6 +2094,10 @@ private actor MockVideoMergeEngine: VideoMerging {
 
   nonisolated func photoLibraryAuthorizationStatus() -> PHAuthorizationStatus {
     return photoAuthStatusBox.value
+  }
+
+  nonisolated func setPhotoLibraryAuthorizationStatus(_ status: PHAuthorizationStatus) {
+    photoAuthStatusBox.value = status
   }
 
   func prepareClipsForMerge(clips: [ClipItem]) async throws -> [ClipItem] {

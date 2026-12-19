@@ -157,12 +157,21 @@ final class ShareExtensionViewModel: ObservableObject {
       addClipsTaskBox.value = addClipsTask
     }
   }
+  private var foregroundResolutionTask: Task<Void, Never>? {
+    didSet {
+      foregroundResolutionTaskBox.value = foregroundResolutionTask
+    }
+  }
   nonisolated private let activeTaskBox = LockedValue<Task<Void, Never>?>(nil)
   nonisolated private let addClipsTaskBox = LockedValue<Task<Void, Never>?>(nil)
+  nonisolated private let foregroundResolutionTaskBox = LockedValue<Task<Void, Never>?>(nil)
   nonisolated private let pendingCleanupClipsBox = LockedValue<[ClipItem]>([])
   private var activeLoadToken = 0
   private var activeMergeToken = 0
   private var activeAddClipsToken = 0
+  private var activeForegroundResolutionToken = 0
+  private var fullAccessCheckedClipIDs: Set<UUID> = []
+  private var limitedAccessCheckedClipIDs: Set<UUID> = []
   private var hasUserOverriddenAutoTrim = false
 
   private var initialLoadedClipCount = 0
@@ -245,6 +254,7 @@ final class ShareExtensionViewModel: ObservableObject {
   deinit {
     activeTaskBox.value?.cancel()
     addClipsTaskBox.value?.cancel()
+    foregroundResolutionTaskBox.value?.cancel()
     let remainingClips = pendingCleanupClipsBox.value
     if !remainingClips.isEmpty {
       engine.cleanupTemporaryFiles(for: remainingClips)
@@ -337,14 +347,31 @@ final class ShareExtensionViewModel: ObservableObject {
 
   // MARK: - Lifecycle Actions
 
-  func refreshSettingsFromForeground() {
+  @discardableResult
+  func refreshSettingsFromForeground() -> Task<Void, Never>? {
     guard !isMerging, !isCompleted, !hasFinalizedSession else {
-      return
+      return nil
     }
 
     settings.reload()
     if !hasUserOverriddenAutoTrim {
       isAutoTrimEnabledForMerge = settings.autoTrimEnabled
+    }
+
+    let currentAuthStatus = engine.photoLibraryAuthorizationStatus()
+    if currentAuthStatus.allowsPhotoAccess,
+      errorMessage == VideoMergeError.photoLibraryAccessDenied.localizedDescription
+    {
+      errorMessage = nil
+    }
+
+    if currentAuthStatus == .limited {
+      limitedAccessCheckedClipIDs.removeAll()
+    }
+
+    var resolutionTask: Task<Void, Never>?
+    if hasStartedInitialLoad, !isLoadingClips {
+      resolutionTask = scheduleForegroundPhotoResolutionIfNeeded()
     }
 
     syncUnresolvedHighFrameRateSingleClipFlag()
@@ -353,6 +380,8 @@ final class ShareExtensionViewModel: ObservableObject {
       analytics.syncSettingsProperties(from: settings.makeConfiguration())
       recordActiveWarningsIfNeeded()
     }
+
+    return resolutionTask
   }
 
   func loadSharedClips() async {
@@ -396,6 +425,7 @@ final class ShareExtensionViewModel: ObservableObject {
         }
       }
 
+      let authBeforeLoad = engine.photoLibraryAuthorizationStatus()
       let rawLoaded: [ClipItem]
       switch initialInputSource {
       case .extensionItems(let extensionItems):
@@ -422,8 +452,10 @@ final class ShareExtensionViewModel: ObservableObject {
       let loaded = clampLoadedClips(rawLoaded, limit: maxClipCount)
 
       let orderedClips = settings.defaultClipOrder.sorted(loaded)
-      syncUnresolvedHighFrameRateSingleClipFlag()
+      recordCheckedClips(orderedClips, under: authBeforeLoad)
       clipState.load(orderedClips)
+      _ = scheduleForegroundPhotoResolutionIfNeeded()
+      syncUnresolvedHighFrameRateSingleClipFlag()
       initialLoadedClipCount = orderedClips.count
 
       let elapsedMilliseconds = max(
@@ -580,6 +612,7 @@ final class ShareExtensionViewModel: ObservableObject {
     errorMessage = nil
 
     let engine = self.engine
+    let authBeforeAdd = engine.photoLibraryAuthorizationStatus()
     let task = Task { @MainActor [weak self] in
       do {
         let rawLoaded = try await engine.loadClips(
@@ -604,7 +637,10 @@ final class ShareExtensionViewModel: ObservableObject {
 
         if !loaded.isEmpty {
           let hadHeavyTrimBefore = self.clipState.trimAudit(for: self.configuration) != nil
+          self.recordCheckedClips(loaded, under: authBeforeAdd)
           self.clipState.append(loaded)
+          _ = self.scheduleForegroundPhotoResolutionIfNeeded()
+          self.syncUnresolvedHighFrameRateSingleClipFlag()
           self.addedClipsTotalCount += loaded.count
           self.selectionFeedbackTrigger += 1
 
@@ -743,6 +779,7 @@ final class ShareExtensionViewModel: ObservableObject {
       return nil
     }
 
+    cancelForegroundPhotoResolution()
     let initialClips = clipState.clips
     let requiresSaveTimeSloMoPreparation = needsSaveTimeSloMoPreparation(for: initialClips)
     let preSingleClipTrimPlan = clipState.singleClipTrimPlan(for: config)
@@ -784,8 +821,10 @@ final class ShareExtensionViewModel: ObservableObject {
             return
           }
 
-          self.syncUnresolvedHighFrameRateSingleClipFlag()
+          let postAuthStatus = self.engine.photoLibraryAuthorizationStatus()
+          self.recordCheckedClips(preparedClips, under: postAuthStatus)
           self.clipState.updateResolvedClips(preparedClips)
+          self.syncUnresolvedHighFrameRateSingleClipFlag()
 
           let didUnlockSloMoScaling = zip(initialClips, preparedClips).contains { pair in
             if !pair.0.hasTimeScaling, pair.1.hasTimeScaling {
@@ -1047,6 +1086,7 @@ final class ShareExtensionViewModel: ObservableObject {
     activeLoadToken += 1
     activeMergeToken += 1
     activeAddClipsToken += 1
+    cancelForegroundPhotoResolution()
     activeTask?.cancel()
     addClipsTask?.cancel()
     isAddingClips = false
@@ -1054,24 +1094,182 @@ final class ShareExtensionViewModel: ObservableObject {
 
   // MARK: - Private Helpers
 
-  private func syncUnresolvedHighFrameRateSingleClipFlag() {
-    let isNotDetermined = engine.photoLibraryAuthorizationStatus() == .notDetermined
-    if clipState.allowsUnresolvedHighFrameRateSingleClipTrim != isNotDetermined {
-      clipState.allowsUnresolvedHighFrameRateSingleClipTrim = isNotDetermined
+  private func cancelForegroundPhotoResolution() {
+    activeForegroundResolutionToken += 1
+    foregroundResolutionTask?.cancel()
+    foregroundResolutionTask = nil
+  }
+
+  private func recordCheckedClips(_ clips: [ClipItem], under status: PHAuthorizationStatus) {
+    switch status {
+    case .authorized:
+      for clip in clips {
+        fullAccessCheckedClipIDs.insert(clip.id)
+      }
+
+    case .limited:
+      for clip in clips {
+        limitedAccessCheckedClipIDs.insert(clip.id)
+      }
+
+    case .notDetermined, .denied, .restricted:
+      break
+
+    @unknown default:
+      break
     }
   }
 
-  private func needsSaveTimeSloMoPreparation(for clips: [ClipItem]) -> Bool {
-    guard !engine.photoLibraryAuthorizationStatus().allowsPhotoAccess else {
-      return false
-    }
-
-    return clips.contains { clip in
-      if clip.isHighFrameRateSource, clip.scaledSegments == nil, !clip.hasResolvedPhotoAsset {
+  private func needsPhotoResolution(
+    for clip: ClipItem,
+    under status: PHAuthorizationStatus
+  ) -> Bool {
+    if clip.hasResolvedPhotoAsset {
+      if clip.isHighFrameRateSource,
+        clip.scaledSegments == nil,
+        !clip.hasAttemptedSloMoEnrichment
+      {
         return true
       } else {
         return false
       }
+    }
+
+    switch status {
+    case .authorized:
+      if fullAccessCheckedClipIDs.contains(clip.id) {
+        return false
+      } else {
+        return true
+      }
+
+    case .limited:
+      if limitedAccessCheckedClipIDs.contains(clip.id) {
+        return false
+      } else {
+        return true
+      }
+
+    case .notDetermined, .denied, .restricted:
+      return false
+
+    @unknown default:
+      return false
+    }
+  }
+
+  private func scheduleForegroundPhotoResolutionIfNeeded() -> Task<Void, Never>? {
+    guard !isMerging, !isCompleted, !hasFinalizedSession else {
+      return nil
+    }
+
+    let authStatus = engine.photoLibraryAuthorizationStatus()
+    guard authStatus.allowsPhotoAccess else {
+      cancelForegroundPhotoResolution()
+      return nil
+    }
+
+    let currentClips = clipState.clips
+    let requiresResolution = currentClips.contains { clip in
+      return needsPhotoResolution(for: clip, under: authStatus)
+    }
+    guard requiresResolution else {
+      return foregroundResolutionTask
+    }
+
+    cancelForegroundPhotoResolution()
+    activeForegroundResolutionToken += 1
+    let token = activeForegroundResolutionToken
+    let engine = self.engine
+
+    let task = Task { @MainActor [weak self] in
+      do {
+        let preparedClips = try await engine.prepareClipsForMerge(clips: currentClips)
+        guard
+          let self,
+          !Task.isCancelled,
+          !self.hasFinalizedSession,
+          !self.isMerging,
+          !self.isCompleted,
+          self.activeForegroundResolutionToken == token
+        else {
+          return
+        }
+
+        self.foregroundResolutionTask = nil
+        let postAuthStatus = self.engine.photoLibraryAuthorizationStatus()
+        self.recordCheckedClips(preparedClips, under: postAuthStatus)
+        self.clipState.updateResolvedClips(preparedClips)
+        self.syncUnresolvedHighFrameRateSingleClipFlag()
+        self.recordActiveWarningsIfNeeded()
+      } catch {
+        guard let self, self.activeForegroundResolutionToken == token else {
+          return
+        }
+
+        self.foregroundResolutionTask = nil
+        self.syncUnresolvedHighFrameRateSingleClipFlag()
+      }
+    }
+    foregroundResolutionTask = task
+    return task
+  }
+
+  private func syncUnresolvedHighFrameRateSingleClipFlag() {
+    let authStatus = engine.photoLibraryAuthorizationStatus()
+    let allowsPendingSingleClip: Bool
+    switch authStatus {
+    case .notDetermined:
+      allowsPendingSingleClip = true
+
+    case .authorized, .limited:
+      if foregroundResolutionTask != nil {
+        allowsPendingSingleClip = true
+      } else {
+        allowsPendingSingleClip = clipState.clips.contains { clip in
+          return needsPhotoResolution(for: clip, under: authStatus)
+        }
+      }
+
+    case .denied, .restricted:
+      allowsPendingSingleClip = false
+
+    @unknown default:
+      allowsPendingSingleClip = false
+    }
+
+    if clipState.allowsUnresolvedHighFrameRateSingleClipTrim != allowsPendingSingleClip {
+      clipState.allowsUnresolvedHighFrameRateSingleClipTrim = allowsPendingSingleClip
+    }
+  }
+
+  private func needsSaveTimeSloMoPreparation(for clips: [ClipItem]) -> Bool {
+    let authStatus = engine.photoLibraryAuthorizationStatus()
+    let canResolveAtSaveTime: Bool
+    if authStatus == .notDetermined || authStatus.allowsPhotoAccess {
+      canResolveAtSaveTime = true
+    } else {
+      canResolveAtSaveTime = false
+    }
+
+    guard canResolveAtSaveTime else {
+      return false
+    }
+
+    return clips.contains { clip in
+      guard
+        clip.isHighFrameRateSource,
+        clip.scaledSegments == nil,
+        !clip.hasAttemptedSloMoEnrichment
+      else {
+        return false
+      }
+
+      if authStatus == .notDetermined {
+        return true
+      }
+
+      return needsPhotoResolution(for: clip, under: authStatus)
     }
   }
 
