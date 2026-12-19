@@ -2,6 +2,7 @@ import AVFoundation
 import CoreGraphics
 import CoreMedia
 import Foundation
+import Photos
 import SwiftUI
 import Testing
 import UICompatibility
@@ -1199,6 +1200,150 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     try await Task.sleep(nanoseconds: 50_000_000)
     #expect(weakController == nil)
     #expect(weakThumbnail == nil)
+  }
+
+  @Test("LivePhotoVideoExtractor streams paired video chunks and cancels PHAssetResourceDataRequestID in post-bind and pre-bind races while cleaning partial files")
+  func livePhotoVideoExtractorCancelsResourceDataRequestAndCleansPartialFiles() async throws {
+    let dir = try TestVideoFixtureFactory.makeTempDirectory(
+      named: "LivePhotoResourceCancelTests"
+    )
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    // 1. Multi-chunk streaming write concatenates chunks directly to disk without retaining buffers.
+    let streamExtractor = LivePhotoVideoExtractor(
+      providerResourceResolver: { _ in
+        return LivePhotoVideoExtractor.PairedVideoResourceHandle(
+          rawFilename: "IMG_1111.MOV",
+          requestData: { dataHandler, completion in
+            dataHandler(Data([0x01, 0x02]))
+            dataHandler(Data([0x03, 0x04]))
+            completion(nil)
+            return 11
+          }
+        )
+      },
+      cancelDataRequestHandler: { _ in }
+    )
+    let streamed = try await streamExtractor.extractPairedVideo(
+      from: NSItemProvider(),
+      assetLocalIdentifier: nil,
+      allowPhotoLibraryFallback: false,
+      index: 0,
+      destinationDirectory: dir
+    )
+    #expect(streamed.copiedURL.lastPathComponent == "00_IMG_1111.MOV")
+    #expect(streamed.originalFilename == "IMG_1111.MOV")
+    #expect(try Data(contentsOf: streamed.copiedURL) == Data([0x01, 0x02, 0x03, 0x04]))
+
+    // 2. Post-bind cancellation during `extractPairedVideo`: cancelling while PhotoKit
+    // `requestData` is mid-stream invokes `cancelDataRequest` with the returned request ID and
+    // deletes the partial destination file (ignoring late chunk and completion callbacks).
+    let postBindCancelledIDs = LockedValue<[PHAssetResourceDataRequestID]>([])
+    let lateChunkHandler = LockedValue<(@Sendable (Data) -> Void)?>(nil)
+    let lateCompletion = LockedValue<(@Sendable ((any Error)?) -> Void)?>(nil)
+    let (writeStartedStream, writeStartedContinuation) = AsyncStream<Void>.makeStream()
+
+    let postBindExtractor = LivePhotoVideoExtractor(
+      providerResourceResolver: { _ in
+        return LivePhotoVideoExtractor.PairedVideoResourceHandle(
+          rawFilename: "IMG_4567.MOV",
+          requestData: { dataHandler, completion in
+            dataHandler(Data([0x01, 0x02, 0x03]))
+            lateChunkHandler.value = dataHandler
+            lateCompletion.value = completion
+            writeStartedContinuation.yield()
+            return 77
+          }
+        )
+      },
+      cancelDataRequestHandler: { requestID in
+        postBindCancelledIDs.withLock { ids in
+          ids.append(requestID)
+        }
+      }
+    )
+
+    let expectedPartialURL = dir.appendingPathComponent("00_IMG_4567.MOV")
+    let extractTask = Task {
+      try await postBindExtractor.extractPairedVideo(
+        from: NSItemProvider(),
+        assetLocalIdentifier: "ASSET-LIVE-77",
+        allowPhotoLibraryFallback: true,
+        index: 0,
+        destinationDirectory: dir
+      )
+    }
+    var writeStartedIterator = writeStartedStream.makeAsyncIterator()
+    _ = await writeStartedIterator.next()
+
+    #expect(FileManager.default.fileExists(atPath: expectedPartialURL.path) == true)
+
+    extractTask.cancel()
+    await #expect(throws: CancellationError.self) {
+      _ = try await extractTask.value
+    }
+    #expect(postBindCancelledIDs.value == [77])
+    #expect(FileManager.default.fileExists(atPath: expectedPartialURL.path) == false)
+
+    // Late PhotoKit chunk or completion callbacks after cancellation must not recreate the file or
+    // double-resume the continuation.
+    lateChunkHandler.value?(Data([0xFF]))
+    lateCompletion.value?(nil)
+    #expect(FileManager.default.fileExists(atPath: expectedPartialURL.path) == false)
+
+    // 3. Pre-bind race via PhotoKit asset fallback: task cancels inside `requestData` before it
+    // returns request ID 88; `bind` cancels request 88 immediately and removes the partial file.
+    let preBindCancelledIDs = LockedValue<[PHAssetResourceDataRequestID]>([])
+    let preBindTaskRef = LockedValue<Task<(copiedURL: URL, originalFilename: String), Error>?>(nil)
+    let (preBindProceedStream, preBindProceedContinuation) = AsyncStream<Void>.makeStream()
+    let (preBindReadyStream, preBindReadyContinuation) = AsyncStream<Void>.makeStream()
+
+    let preBindExtractor = LivePhotoVideoExtractor(
+      providerResourceResolver: { _ in
+        throw VideoMergeError.unreadableVideo
+      },
+      fallbackAssetResourceResolver: { _ in
+        return LivePhotoVideoExtractor.PairedVideoResourceHandle(
+          rawFilename: "IMG_8899.MOV",
+          requestData: { dataHandler, _ in
+            dataHandler(Data([0xAA, 0xBB]))
+            preBindTaskRef.value?.cancel()
+            preBindReadyContinuation.yield()
+            return 88
+          }
+        )
+      },
+      cancelDataRequestHandler: { requestID in
+        preBindCancelledIDs.withLock { ids in
+          ids.append(requestID)
+        }
+      }
+    )
+
+    let fallbackPartialURL = dir.appendingPathComponent("01_IMG_8899.MOV")
+    let preBindTask = Task {
+      var proceedIterator = preBindProceedStream.makeAsyncIterator()
+      _ = await proceedIterator.next()
+      return try await preBindExtractor.extractPairedVideo(
+        from: NSItemProvider(),
+        assetLocalIdentifier: "ASSET-LIVE-88",
+        allowPhotoLibraryFallback: true,
+        index: 1,
+        destinationDirectory: dir
+      )
+    }
+    preBindTaskRef.value = preBindTask
+    preBindProceedContinuation.yield()
+
+    var preBindReadyIterator = preBindReadyStream.makeAsyncIterator()
+    _ = await preBindReadyIterator.next()
+    await #expect(throws: CancellationError.self) {
+      _ = try await preBindTask.value
+    }
+    #expect(preBindCancelledIDs.value == [88])
+    #expect(FileManager.default.fileExists(atPath: fallbackPartialURL.path) == false)
   }
 }
 
