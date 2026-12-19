@@ -33,7 +33,7 @@ struct PrivacyPolicyView: View {
     If you have questions about this Privacy Policy or Montage's privacy practices, please open an issue at https://github.com/fsareshwala/montage/issues.
     """
 
-  @State private var hasLoggedAppearance = false
+  @State private var isCurrentlyVisible = false
 
   private let analytics: any AnalyticsLogging
 
@@ -56,11 +56,14 @@ struct PrivacyPolicyView: View {
     .navigationTitle(Self.title)
     .navigationBarTitleDisplayMode(.inline)
     .onAppear {
-      if !hasLoggedAppearance {
-        hasLoggedAppearance = true
+      if !isCurrentlyVisible {
+        isCurrentlyVisible = true
         analytics.log(.aboutActionTapped(.privacyPolicy))
         analytics.log(.screenView(screenName: "privacy_policy", screenClass: "PrivacyPolicyView"))
       }
+    }
+    .onDisappear {
+      isCurrentlyVisible = false
     }
   }
 }
