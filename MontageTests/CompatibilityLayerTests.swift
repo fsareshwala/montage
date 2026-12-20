@@ -3193,6 +3193,318 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     #expect(videoTracks.count == 1)
     #expect(audioTracks.count == 1)
   }
+
+  @Test("VideoAssetExporter recovers from a wedged export attempt, resets inactivity timers on progress, and unblocks wedged cancellations")
+  func videoAssetExporterRecoversFromStalledSessionAndUnblocksCancellation() async throws {
+    let tempDir = try TestVideoFixtureFactory.makeTempDirectory(
+      named: "VideoAssetExporterWatchdogTests"
+    )
+    defer {
+      try? FileManager.default.removeItem(at: tempDir)
+    }
+
+    let heldContinuations = LockedValue<[CheckedContinuation<Void, Never>]>([])
+    defer {
+      let continuations = heldContinuations.withLock { stored -> [CheckedContinuation<Void, Never>] in
+        let copy = stored
+        stored.removeAll()
+        return copy
+      }
+      for continuation in continuations {
+        continuation.resume()
+      }
+    }
+
+    let hangForever: @Sendable () async -> Void = {
+      await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        heldContinuations.withLock { stored in
+          stored.append(continuation)
+        }
+      }
+    }
+
+    let composition = AVMutableComposition()
+
+    // 1. First attempt stalls after 25% progress; watchdog abandons it, cleans partial output,
+    //    retries on a fresh session whose active progress resets the timer, and succeeds.
+    let attemptCounter = LockedValue<Int>(0)
+    let staleProgressCallbackBox = LockedValue<(@Sendable (Double) -> Void)?>(nil)
+    let cleanedBeforeRetry = LockedValue<Bool>(false)
+    let recordedProgress = LockedRecorder<Double>()
+
+    let recoveringExporter = VideoAssetExporter(
+      inactivityTimeoutSeconds: 0.08,
+      maxStallRetries: 1,
+      cancelGraceSeconds: 0.05,
+      retryBackoffMilliseconds: 5
+    ) { request, onProgress in
+      let attempt = attemptCounter.withLock { count -> Int in
+        count += 1
+        return count
+      }
+
+      if attempt == 1 {
+        try Data("partial".utf8).write(to: request.outputURL)
+        onProgress(0.25)
+        staleProgressCallbackBox.value = onProgress
+        await hangForever()
+        return
+      }
+
+      let partialStillPresent = FileManager.default.fileExists(atPath: request.outputURL.path)
+      if partialStillPresent {
+        cleanedBeforeRetry.value = false
+      } else {
+        cleanedBeforeRetry.value = true
+      }
+
+      for step in [0.3, 0.6, 0.9] {
+        try await TaskSleepCompatibility.shared.sleep(milliseconds: 35)
+        onProgress(step)
+      }
+
+      try Data("completed".utf8).write(to: request.outputURL)
+      onProgress(1.0)
+    }
+
+    let recoveredURL = tempDir.appendingPathComponent("recovered.mov")
+    try await recoveringExporter.export(
+      composition: composition,
+      presetName: AVAssetExportPresetHighestQuality,
+      videoComposition: nil,
+      audioMix: nil,
+      timeRange: nil,
+      outputURL: recoveredURL,
+      fileType: .mov,
+      onProgress: { fraction in
+        recordedProgress.record(fraction)
+      }
+    )
+
+    // Late progress emitted by the abandoned first session must be ignored.
+    staleProgressCallbackBox.value?(0.99)
+
+    #expect(attemptCounter.value == 2)
+    #expect(cleanedBeforeRetry.value == true)
+    #expect(try Data(contentsOf: recoveredURL) == Data("completed".utf8))
+    let snapshots = recordedProgress.snapshot()
+    #expect(snapshots.contains(0.99) == false)
+    #expect(snapshots.last == 1.0)
+
+    // 2. When every retry attempt remains wedged, exporter fails fast with VideoMergeError.exportFailed.
+    let exhaustedAttempts = LockedValue<Int>(0)
+    let failingExporter = VideoAssetExporter(
+      inactivityTimeoutSeconds: 0.05,
+      maxStallRetries: 1,
+      cancelGraceSeconds: 0.05,
+      retryBackoffMilliseconds: 5
+    ) { request, _ in
+      exhaustedAttempts.withLock { count in
+        count += 1
+      }
+      try Data("wedged".utf8).write(to: request.outputURL)
+      await hangForever()
+    }
+
+    let failedURL = tempDir.appendingPathComponent("failed.mov")
+    do {
+      try await failingExporter.export(
+        composition: composition,
+        presetName: AVAssetExportPresetHighestQuality,
+        videoComposition: nil,
+        audioMix: nil,
+        timeRange: nil,
+        outputURL: failedURL,
+        fileType: .mov,
+        onProgress: { _ in }
+      )
+      Issue.record("Expected permanently wedged exporter to throw VideoMergeError.exportFailed")
+    } catch let error as VideoMergeError {
+      if case .exportFailed(let reason) = error {
+        #expect(reason.contains("timed out"))
+      } else {
+        Issue.record("Expected VideoMergeError.exportFailed, got \(error)")
+      }
+    }
+
+    #expect(exhaustedAttempts.value == 2)
+    #expect(FileManager.default.fileExists(atPath: failedURL.path) == false)
+
+    // 3. Cancelling the caller Task while a session is wedged unblocks via cancelGraceSeconds.
+    let (startedStream, startedContinuation) = AsyncStream<Void>.makeStream()
+    let wedgedCancelExporter = VideoAssetExporter(
+      inactivityTimeoutSeconds: 10.0,
+      maxStallRetries: 1,
+      cancelGraceSeconds: 0.05,
+      retryBackoffMilliseconds: 5
+    ) { _, _ in
+      startedContinuation.yield(())
+      await hangForever()
+    }
+
+    let cancelledURL = tempDir.appendingPathComponent("cancelled.mov")
+    let cancelTask = Task<Void, any Error> {
+      try await wedgedCancelExporter.export(
+        composition: composition,
+        presetName: AVAssetExportPresetHighestQuality,
+        videoComposition: nil,
+        audioMix: nil,
+        timeRange: nil,
+        outputURL: cancelledURL,
+        fileType: .mov,
+        onProgress: { _ in }
+      )
+    }
+
+    _ = await awaitStreamSignalForTesting(
+      from: startedStream,
+      description: "wedged export attempt start"
+    )
+    cancelTask.cancel()
+
+    let cancelOutcome = await cancelTask.result
+    switch cancelOutcome {
+    case .success:
+      Issue.record("Expected cancelled wedged export to throw CancellationError")
+    case .failure(let error):
+      #expect(error is CancellationError)
+    }
+  }
+
+  @Test("SerialWriterCoordinator unblocks when finishWriting wedges and cleans up on pre-bind cancellation")
+  func serialWriterCoordinatorUnblocksOnWedgedFinishWritingAndPreBindCancellation() async throws {
+    let tempDir = try TestVideoFixtureFactory.makeTempDirectory(
+      named: "SerialWriterCoordinatorWatchdogTests"
+    )
+    defer {
+      try? FileManager.default.removeItem(at: tempDir)
+    }
+
+    var pixelBufferOut: CVPixelBuffer?
+    let attrs: [CFString: Any] = [
+      kCVPixelBufferCGImageCompatibilityKey: true,
+      kCVPixelBufferCGBitmapContextCompatibilityKey: true,
+      kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+    ]
+    let status = CVPixelBufferCreate(
+      kCFAllocatorDefault,
+      64,
+      64,
+      kCVPixelFormatType_32BGRA,
+      attrs as CFDictionary,
+      &pixelBufferOut
+    )
+    #expect(status == kCVReturnSuccess)
+    let pixelBuffer = try #require(pixelBufferOut)
+
+    let videoSettings: [String: Any] = [
+      AVVideoCodecKey: AVVideoCodecType.h264,
+      AVVideoWidthKey: 64,
+      AVVideoHeightKey: 64,
+      AVVideoCompressionPropertiesKey: [
+        AVVideoAllowFrameReorderingKey: false,
+      ],
+    ]
+
+    // 1. Pre-bind cancellation before start(with:) resumes immediately with CancellationError.
+    let preBindURL = tempDir.appendingPathComponent("prebind_staging.mov")
+    let preBindWriter = try AVAssetWriter(outputURL: preBindURL, fileType: .mov)
+    let preBindInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+    let preBindAdaptor = AVAssetWriterInputPixelBufferAdaptor(
+      assetWriterInput: preBindInput,
+      sourcePixelBufferAttributes: nil
+    )
+    preBindWriter.add(preBindInput)
+    #expect(preBindWriter.startWriting() == true)
+    preBindWriter.startSession(atSourceTime: .zero)
+
+    let preBindCoordinator = TestVideoFixtureFactory.SerialWriterCoordinator(
+      writer: preBindWriter,
+      stagingURL: preBindURL,
+      videoInput: preBindInput,
+      adaptor: preBindAdaptor,
+      audioInput: nil,
+      pixelBuffer: pixelBuffer,
+      totalFrames: 2,
+      frameStep: 1,
+      videoTimescale: 15,
+      audioSampleRate: 44_100,
+      totalAudioSamples: 0,
+      audioStartOffsetSamples: 0,
+      audioSineAmplitude: 0.0,
+      audioFormatDescription: nil,
+      watchdogSeconds: 5.0,
+      cancelGraceSeconds: 0.5
+    )
+
+    preBindCoordinator.cancelFromTaskCancellation()
+    do {
+      try await withCheckedThrowingContinuation {
+        (continuation: CheckedContinuation<Void, any Error>) in
+        preBindCoordinator.start(with: continuation)
+      }
+      Issue.record("Expected pre-bind cancelled SerialWriterCoordinator to throw CancellationError")
+    } catch {
+      #expect(error is CancellationError)
+    }
+
+    #expect(FileManager.default.fileExists(atPath: preBindURL.path) == false)
+
+    // 2. Wedged finishWriting completion handler unblocks on the independent watchdog queue.
+    let wedgedURL = tempDir.appendingPathComponent("wedged_finish.mov")
+    let wedgedWriter = try AVAssetWriter(outputURL: wedgedURL, fileType: .mov)
+    let wedgedInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+    let wedgedAdaptor = AVAssetWriterInputPixelBufferAdaptor(
+      assetWriterInput: wedgedInput,
+      sourcePixelBufferAttributes: nil
+    )
+    wedgedWriter.add(wedgedInput)
+    #expect(wedgedWriter.startWriting() == true)
+    wedgedWriter.startSession(atSourceTime: .zero)
+
+    let finishHookInvoked = LockedValue<Bool>(false)
+    let wedgedCoordinator = TestVideoFixtureFactory.SerialWriterCoordinator(
+      writer: wedgedWriter,
+      stagingURL: wedgedURL,
+      videoInput: wedgedInput,
+      adaptor: wedgedAdaptor,
+      audioInput: nil,
+      pixelBuffer: pixelBuffer,
+      totalFrames: 2,
+      frameStep: 1,
+      videoTimescale: 15,
+      audioSampleRate: 44_100,
+      totalAudioSamples: 0,
+      audioStartOffsetSamples: 0,
+      audioSineAmplitude: 0.0,
+      audioFormatDescription: nil,
+      watchdogSeconds: 0.08,
+      cancelGraceSeconds: 0.05,
+      finishWritingHook: { _ in
+        finishHookInvoked.value = true
+      }
+    )
+
+    do {
+      try await withCheckedThrowingContinuation {
+        (continuation: CheckedContinuation<Void, any Error>) in
+        wedgedCoordinator.start(with: continuation)
+      }
+      Issue.record("Expected wedged finishWriting coordinator to throw writerTimedOut")
+    } catch TestVideoFixtureFactory.FixtureError.writerTimedOut {
+      #expect(finishHookInvoked.value == true)
+    } catch {
+      Issue.record("Expected FixtureError.writerTimedOut, got \(error)")
+    }
+
+    await pollUntilForTesting(description: "aborted staging file cleanup") {
+      if FileManager.default.fileExists(atPath: wedgedURL.path) {
+        return false
+      } else {
+        return true
+      }
+    }
+  }
 }
 
 private actor PreviewRebuildTestEngine: VideoMerging {
