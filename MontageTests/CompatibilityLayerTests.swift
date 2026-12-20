@@ -1744,11 +1744,40 @@ extension MediaPipelineTests.CompatibilityLayerTests {
         ("..AVI", "Video", "Video", "AVI"),
         (".ts", "Video", "Video", "ts"),
         (".MP4", "LivePhoto", "LivePhoto", "MP4"),
+        (".hidden", "Video", "hidden", "mov"),
+        ("..hidden", "Video", "hidden", "mov"),
+        (".clip", "LivePhoto", "clip", "mov"),
+        (".IMG1234", "Video", "IMG1234", "mov"),
+        ("2026.12.19", "Video", "2026.12.19", "mov"),
+        ("clip.v1", "Video", "clip.v1", "mov"),
+        ("family.1", "Video", "family.1", "mov"),
+        ("video.bak", "Video", "video.bak", "mov"),
+        (".hidden.v1", "Video", "hidden.v1", "mov"),
         (".hidden_clip.mp4", "Video", "hidden_clip", "mp4"),
         ("..hidden.family.video.MOV", "Video", "hidden.family.video", "MOV"),
-        (".overlonginvalidextensiontoken12345", "Video", "Video", "mov"),
+        (
+          ".overlonginvalidextensiontoken12345",
+          "Video",
+          "overlonginvalidextensiontoken12345",
+          "mov"
+        ),
         (oversizedSingleCluster, "LivePhoto", "LivePhoto", "mov"),
       ]
+
+    for recognizedExt in ["mov", "MOV", "mp4", "MP4", "m4v", "3gp", "3g2", "avi", "AVI", "ts", "mts", "m2ts"] {
+      #expect(PhotoAssetResourceCompatibility.isRecognizedAudiovisualExtension(recognizedExt))
+      #expect(PhotoAssetResourceCompatibility.isRecognizedMediaStemExtension(recognizedExt))
+    }
+
+    for nonAudiovisualExt in ["hidden", "clip", "IMG1234", "19", "v1", "1", "bak", "heic", "jpg", "png", ""] {
+      #expect(
+        PhotoAssetResourceCompatibility.isRecognizedAudiovisualExtension(nonAudiovisualExt) == false
+      )
+    }
+
+    for stillImageExt in ["heic", "HEIC", "heif", "jpg", "JPG", "jpeg", "png"] {
+      #expect(PhotoAssetResourceCompatibility.isRecognizedMediaStemExtension(stillImageExt))
+    }
 
     for (index, item) in expectedCases.enumerated() {
       let sanitized = try #require(PhotoAssetResourceCompatibility.sanitizedFilename(item.raw))
@@ -1793,6 +1822,91 @@ extension MediaPipelineTests.CompatibilityLayerTests {
       #expect(extracted.copiedURL.lastPathComponent == expectedStagedName)
       #expect(extracted.copiedURL.lastPathComponent.hasPrefix(".") == false)
       #expect(FileManager.default.fileExists(atPath: extracted.copiedURL.path) == true)
+    }
+  }
+
+  @Test("LivePhotoVideoExtractor stages hidden extensionless, dotted non-media, and container-only (.avi, .ts) resources so AVURLAsset loads video tracks without -11828")
+  func livePhotoVideoExtractorStagesHiddenDottedAndContainerResourcesReadableByAVURLAsset()
+    async throws
+  {
+    let dir = try TestVideoFixtureFactory.makeTempDirectory(
+      named: "LivePhotoExtractorAVURLAssetTests"
+    )
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let sourceDir = dir.appendingPathComponent("sources", isDirectory: true)
+    let stageDir = dir.appendingPathComponent("staged", isDirectory: true)
+    try FileManager.default.createDirectory(at: sourceDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
+
+    let movFixtureURL = try await TestVideoFixtureFactory.makeVideo(
+      in: sourceDir,
+      filename: "base_live_paired.mov",
+      size: CGSize(width: 96, height: 64),
+      duration: 1.0,
+      color: .blue
+    )
+    let movBytes = try Data(contentsOf: movFixtureURL)
+
+    let aviFixtureURL = try await TestVideoFixtureFactory.makeMJPEGAVIVideo(
+      in: sourceDir,
+      filename: "base_live_paired.avi",
+      size: CGSize(width: 96, height: 64),
+      duration: 1.0,
+      color: .red
+    )
+    let aviBytes = try Data(contentsOf: aviFixtureURL)
+    let tsPacketBytes = Data([0x47, 0x40, 0x00, 0x10]) + Data(repeating: 0xFF, count: 184)
+
+    let extractionCases:
+      [(rawFilename: String, payload: Data, expectedStagedSuffix: String, loadsLocalTracks: Bool)] =
+        [
+          (".hidden", movBytes, "_hidden.mov", true),
+          (".clip", movBytes, "_clip.mov", true),
+          ("..hidden", movBytes, "_hidden.mov", true),
+          (".IMG1234", movBytes, "_IMG1234.mov", true),
+          ("2026.12.19", movBytes, "_2026.12.19.mov", true),
+          ("clip.v1", movBytes, "_clip.v1.mov", true),
+          ("family.1", movBytes, "_family.1.mov", true),
+          ("video.bak", movBytes, "_video.bak.mov", true),
+          (".hidden.v1", movBytes, "_hidden.v1.mov", true),
+          (".avi", aviBytes, "_LivePhoto.avi", true),
+          (".ts", tsPacketBytes, "_LivePhoto.ts", false),
+        ]
+
+    for (index, item) in extractionCases.enumerated() {
+      let extractor = LivePhotoVideoExtractor(
+        providerResourceResolver: { _ in
+          return LivePhotoVideoExtractor.PairedVideoResourceHandle(
+            rawFilename: item.rawFilename,
+            requestData: { dataHandler, completion in
+              dataHandler(item.payload)
+              completion(nil)
+              return PHAssetResourceDataRequestID(500 + index)
+            }
+          )
+        },
+        cancelDataRequestHandler: { _ in }
+      )
+
+      let extracted = try await extractor.extractPairedVideo(
+        from: NSItemProvider(),
+        assetLocalIdentifier: nil,
+        allowPhotoLibraryFallback: false,
+        index: index,
+        destinationDirectory: stageDir
+      )
+      let expectedStagedName = String(format: "%02d%@", index, item.expectedStagedSuffix)
+      #expect(extracted.copiedURL.lastPathComponent == expectedStagedName)
+      #expect(extracted.originalFilename == item.rawFilename)
+
+      if item.loadsLocalTracks {
+        let asset = AVURLAsset(url: extracted.copiedURL)
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        #expect(videoTracks.isEmpty == false)
+      }
     }
   }
 
