@@ -11,8 +11,9 @@ import UniformTypeIdentifiers
 /// so video merging, transitions, orientation normalization, auto-trim, and Share Extension
 /// loading can be verified end-to-end without external binary assets.
 enum TestVideoFixtureFactory {
-  private static let audioSampleRate: Double = 44_100
+  private static let defaultAudioSampleRate: Double = 44_100
   private static let audioChunkSize = 4_410  // 0.1s chunks at 44.1 kHz
+  private static let writeWatchdogSeconds: TimeInterval = 30.0
 
   struct RGBAColor: Sendable {
     let r: UInt8
@@ -57,6 +58,93 @@ enum TestVideoFixtureFactory {
     creationDate: Date? = nil,
     locationISO6709: String? = nil
   ) async throws -> URL {
+    let totalFrames = max(1, Int((duration * Double(fps)).rounded()))
+    let effectiveAudioDuration = audioDuration ?? duration
+    let totalAudioSamples: Int
+    if includeAudio {
+      totalAudioSamples = max(0, Int((effectiveAudioDuration * defaultAudioSampleRate).rounded()))
+    } else {
+      totalAudioSamples = 0
+    }
+
+    return try await writeVideoFile(
+      in: directory,
+      filename: filename,
+      size: size,
+      totalFrames: totalFrames,
+      frameStep: 1,
+      videoTimescale: fps,
+      assignExplicitMediaTimeScale: false,
+      color: color,
+      transform: transform,
+      includeAudio: includeAudio,
+      audioSampleRate: defaultAudioSampleRate,
+      totalAudioSamples: totalAudioSamples,
+      audioStartOffsetSamples: max(0, audioStartOffsetSamples),
+      audioSineAmplitude: audioSineAmplitude,
+      isHDRHLG: isHDRHLG,
+      creationDate: creationDate,
+      locationISO6709: locationISO6709
+    )
+  }
+
+  /// Generates a QuickTime `.mov` fixture with explicit video timescale, per-frame step ticks,
+  /// and exact audio sample count for testing sub-tick NTSC quantization boundaries.
+  @concurrent
+  static func makeCustomTimescaleVideo(
+    in directory: URL,
+    filename: String,
+    size: CGSize = CGSize(width: 160, height: 90),
+    frameCount: Int,
+    frameStep: CMTimeValue,
+    videoTimescale: CMTimeScale,
+    color: RGBAColor = .blue,
+    transform: CGAffineTransform = .identity,
+    audioSampleRate: Int,
+    audioSampleCount: Int
+  ) async throws -> URL {
+    let includeAudio = audioSampleCount > 0
+    return try await writeVideoFile(
+      in: directory,
+      filename: filename,
+      size: size,
+      totalFrames: max(1, frameCount),
+      frameStep: max(1, frameStep),
+      videoTimescale: max(1, videoTimescale),
+      assignExplicitMediaTimeScale: true,
+      color: color,
+      transform: transform,
+      includeAudio: includeAudio,
+      audioSampleRate: Double(max(8_000, audioSampleRate)),
+      totalAudioSamples: max(0, audioSampleCount),
+      audioStartOffsetSamples: 0,
+      audioSineAmplitude: 0.0,
+      isHDRHLG: false,
+      creationDate: nil,
+      locationISO6709: nil
+    )
+  }
+
+  @concurrent
+  private static func writeVideoFile(
+    in directory: URL,
+    filename: String,
+    size: CGSize,
+    totalFrames: Int,
+    frameStep: CMTimeValue,
+    videoTimescale: CMTimeScale,
+    assignExplicitMediaTimeScale: Bool,
+    color: RGBAColor,
+    transform: CGAffineTransform,
+    includeAudio: Bool,
+    audioSampleRate: Double,
+    totalAudioSamples: Int,
+    audioStartOffsetSamples: Int,
+    audioSineAmplitude: Double,
+    isHDRHLG: Bool,
+    creationDate: Date?,
+    locationISO6709: String?
+  ) async throws -> URL {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let outputURL = directory.appendingPathComponent(filename)
     try? FileManager.default.removeItem(at: outputURL)
@@ -88,6 +176,9 @@ enum TestVideoFixtureFactory {
     var videoSettings: [String: Any] = [
       AVVideoWidthKey: width,
       AVVideoHeightKey: height,
+      AVVideoCompressionPropertiesKey: [
+        AVVideoAllowFrameReorderingKey: false,
+      ],
     ]
     if isHDRHLG {
       videoSettings[AVVideoCodecKey] = AVVideoCodecType.hevc
@@ -101,6 +192,10 @@ enum TestVideoFixtureFactory {
     }
 
     let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+    if assignExplicitMediaTimeScale {
+      videoInput.mediaTimeScale = videoTimescale
+    }
+
     videoInput.transform = transform
 
     let audioInput: AVAssetWriterInput?
@@ -108,7 +203,7 @@ enum TestVideoFixtureFactory {
       let audioSettings: [String: Any] = [
         AVFormatIDKey: kAudioFormatMPEG4AAC,
         AVNumberOfChannelsKey: 1,
-        AVSampleRateKey: Int(audioSampleRate),
+        AVSampleRateKey: Int(audioSampleRate.rounded()),
         AVEncoderBitRateKey: 64_000,
       ]
       audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
@@ -117,34 +212,20 @@ enum TestVideoFixtureFactory {
     }
 
     let pixelBuffer = try makeSolidPixelBuffer(width: width, height: height, color: color)
-    let totalFrames = max(1, Int((duration * Double(fps)).rounded()))
-    let effectiveAudioDuration = audioDuration ?? duration
 
-    if #available(iOS 27, *) {
-      try await writeModern(
-        writer: writer,
-        videoInput: videoInput,
-        audioInput: audioInput,
-        pixelBuffer: pixelBuffer,
-        totalFrames: totalFrames,
-        fps: fps,
-        duration: effectiveAudioDuration,
-        audioStartOffsetSamples: max(0, audioStartOffsetSamples),
-        audioSineAmplitude: audioSineAmplitude
-      )
-    } else {
-      try await writeLegacy(
-        writer: writer,
-        videoInput: videoInput,
-        audioInput: audioInput,
-        pixelBuffer: pixelBuffer,
-        totalFrames: totalFrames,
-        fps: fps,
-        duration: effectiveAudioDuration,
-        audioStartOffsetSamples: max(0, audioStartOffsetSamples),
-        audioSineAmplitude: audioSineAmplitude
-      )
-    }
+    try await writeInterleavedOnSerialQueue(
+      writer: writer,
+      videoInput: videoInput,
+      audioInput: audioInput,
+      pixelBuffer: pixelBuffer,
+      totalFrames: totalFrames,
+      frameStep: frameStep,
+      videoTimescale: videoTimescale,
+      audioSampleRate: audioSampleRate,
+      totalAudioSamples: totalAudioSamples,
+      audioStartOffsetSamples: audioStartOffsetSamples,
+      audioSineAmplitude: audioSineAmplitude
+    )
 
     await writer.finishWriting()
     if writer.status != .completed {
@@ -154,96 +235,28 @@ enum TestVideoFixtureFactory {
     return outputURL
   }
 
-  @available(iOS 27, *)
-  private static func writeModern(
+  private static func writeInterleavedOnSerialQueue(
     writer: AVAssetWriter,
     videoInput: AVAssetWriterInput,
     audioInput: AVAssetWriterInput?,
     pixelBuffer: CVPixelBuffer,
     totalFrames: Int,
-    fps: Int32,
-    duration: TimeInterval,
+    frameStep: CMTimeValue,
+    videoTimescale: CMTimeScale,
+    audioSampleRate: Double,
+    totalAudioSamples: Int,
     audioStartOffsetSamples: Int,
     audioSineAmplitude: Double
   ) async throws {
-    let videoReceiver = writer.inputPixelBufferReceiver(
-      for: videoInput,
-      pixelBufferAttributes: nil
-    )
-    let audioReceiver = audioInput.map { writer.inputReceiver(for: $0) }
-
-    try writer.start()
-    writer.startSession(atSourceTime: .zero)
-
-    let readOnlyFrame = CVReadOnlyPixelBuffer(unsafeBuffer: pixelBuffer)
-
-    if let audioReceiver {
-      let totalSamples = Int((duration * audioSampleRate).rounded())
-      let formatDescription = try makePCMFormatDescription(sampleRate: audioSampleRate)
-      var frameIndex = 0
-      var audioOffset = 0
-
-      // Interleave video frames and audio chunks in presentation-time order on one task so
-      // neither receiver outruns AVAssetWriter's interleave buffer or races on readiness wakeups.
-      while frameIndex < totalFrames || audioOffset < totalSamples {
-        let nextVideoSeconds: Double
-        if frameIndex < totalFrames {
-          nextVideoSeconds = Double(frameIndex) / Double(fps)
-        } else {
-          nextVideoSeconds = .infinity
-        }
-
-        let nextAudioSeconds: Double
-        if audioOffset < totalSamples {
-          nextAudioSeconds = Double(audioStartOffsetSamples + audioOffset) / audioSampleRate
-        } else {
-          nextAudioSeconds = .infinity
-        }
-
-        if nextVideoSeconds <= nextAudioSeconds {
-          let pts = CMTime(value: CMTimeValue(frameIndex), timescale: fps)
-          try await videoReceiver.append(readOnlyFrame, with: pts)
-          frameIndex += 1
-        } else {
-          let (sampleBuffer, sampleCount) = try makeAudioChunk(
-            formatDescription: formatDescription,
-            offset: audioOffset,
-            startOffsetSamples: audioStartOffsetSamples,
-            totalSamples: totalSamples,
-            sineAmplitude: audioSineAmplitude
-          )
-          let readySample = CMReadySampleBuffer(unsafeBuffer: sampleBuffer)
-          try await audioReceiver.append(readySample)
-          audioOffset += sampleCount
-        }
-      }
-
-      videoReceiver.finish()
-      audioReceiver.finish()
-    } else {
-      for frameIndex in 0..<totalFrames {
-        let pts = CMTime(value: CMTimeValue(frameIndex), timescale: fps)
-        try await videoReceiver.append(readOnlyFrame, with: pts)
-      }
-
-      videoReceiver.finish()
-    }
-  }
-
-  private static func writeLegacy(
-    writer: AVAssetWriter,
-    videoInput: AVAssetWriterInput,
-    audioInput: AVAssetWriterInput?,
-    pixelBuffer: CVPixelBuffer,
-    totalFrames: Int,
-    fps: Int32,
-    duration: TimeInterval,
-    audioStartOffsetSamples: Int,
-    audioSineAmplitude: Double
-  ) async throws {
+    let pixelBufferAttributes: [String: Any] = [
+      kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA),
+      kCVPixelBufferWidthKey as String: CVPixelBufferGetWidth(pixelBuffer),
+      kCVPixelBufferHeightKey as String: CVPixelBufferGetHeight(pixelBuffer),
+      kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
+    ]
     let adaptor = AVAssetWriterInputPixelBufferAdaptor(
       assetWriterInput: videoInput,
-      sourcePixelBufferAttributes: nil
+      sourcePixelBufferAttributes: pixelBufferAttributes
     )
     writer.add(videoInput)
     if let audioInput {
@@ -256,80 +269,43 @@ enum TestVideoFixtureFactory {
 
     writer.startSession(atSourceTime: .zero)
 
-    let videoBox = LegacySendableBox(videoInput)
-    let adaptorBox = LegacySendableBox(adaptor)
-    let bufferBox = LegacySendableBox(pixelBuffer)
+    let audioFormatDescription: CMAudioFormatDescription?
+    if audioInput != nil, totalAudioSamples > 0 {
+      audioFormatDescription = try makePCMFormatDescription(sampleRate: audioSampleRate)
+    } else {
+      audioFormatDescription = nil
+    }
 
-    try await withThrowingTaskGroup(of: Void.self) { group in
-      group.addTask {
-        let queue = DispatchQueue(label: "TestVideoFixtureFactory.video")
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-          var frameIndex = 0
-          var finished = false
-          videoBox.value.requestMediaDataWhenReady(on: queue) {
-            while videoBox.value.isReadyForMoreMediaData && frameIndex < totalFrames {
-              let pts = CMTime(value: CMTimeValue(frameIndex), timescale: fps)
-              _ = adaptorBox.value.append(bufferBox.value, withPresentationTime: pts)
-              frameIndex += 1
-            }
+    let coordinator = SerialWriterCoordinator(
+      writer: writer,
+      videoInput: videoInput,
+      adaptor: adaptor,
+      audioInput: audioInput,
+      pixelBuffer: pixelBuffer,
+      totalFrames: totalFrames,
+      frameStep: frameStep,
+      videoTimescale: videoTimescale,
+      audioSampleRate: audioSampleRate,
+      totalAudioSamples: totalAudioSamples,
+      audioStartOffsetSamples: audioStartOffsetSamples,
+      audioSineAmplitude: audioSineAmplitude,
+      audioFormatDescription: audioFormatDescription,
+      watchdogSeconds: writeWatchdogSeconds
+    )
 
-            if frameIndex >= totalFrames, !finished {
-              finished = true
-              videoBox.value.markAsFinished()
-              continuation.resume()
-            }
-          }
-        }
+    try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation {
+        (continuation: CheckedContinuation<Void, any Error>) in
+        coordinator.start(with: continuation)
       }
-
-      if let audioInput {
-        let audioBox = LegacySendableBox(audioInput)
-        group.addTask {
-          let totalSamples = Int((duration * audioSampleRate).rounded())
-          let formatDescription = try makePCMFormatDescription(sampleRate: audioSampleRate)
-          let queue = DispatchQueue(label: "TestVideoFixtureFactory.audio")
-
-          try await withCheckedThrowingContinuation {
-            (continuation: CheckedContinuation<Void, Error>) in
-            var offset = 0
-            var finished = false
-            audioBox.value.requestMediaDataWhenReady(on: queue) {
-              do {
-                while audioBox.value.isReadyForMoreMediaData && offset < totalSamples {
-                  let (sampleBuffer, sampleCount) = try makeAudioChunk(
-                    formatDescription: formatDescription,
-                    offset: offset,
-                    startOffsetSamples: audioStartOffsetSamples,
-                    totalSamples: totalSamples,
-                    sineAmplitude: audioSineAmplitude
-                  )
-                  _ = audioBox.value.append(sampleBuffer)
-                  offset += sampleCount
-                }
-
-                if offset >= totalSamples, !finished {
-                  finished = true
-                  audioBox.value.markAsFinished()
-                  continuation.resume()
-                }
-              } catch {
-                if !finished {
-                  finished = true
-                  audioBox.value.markAsFinished()
-                  continuation.resume(throwing: error)
-                }
-              }
-            }
-          }
-        }
-      }
-
-      try await group.waitForAll()
+    } onCancel: {
+      coordinator.cancelFromTaskCancellation()
     }
   }
 
-  private static func makeAudioChunk(
+  fileprivate static func makeAudioChunk(
     formatDescription: CMAudioFormatDescription,
+    sampleRate: Double,
     offset: Int,
     startOffsetSamples: Int,
     totalSamples: Int,
@@ -338,10 +314,11 @@ enum TestVideoFixtureFactory {
     let sampleCount = min(audioChunkSize, totalSamples - offset)
     let pts = CMTime(
       value: CMTimeValue(startOffsetSamples + offset),
-      timescale: CMTimeScale(audioSampleRate)
+      timescale: CMTimeScale(sampleRate.rounded())
     )
     let sampleBuffer = try makeAudioSampleBuffer(
       formatDescription: formatDescription,
+      sampleRate: sampleRate,
       sampleCount: sampleCount,
       sampleOffset: offset,
       sineAmplitude: sineAmplitude,
@@ -350,11 +327,286 @@ enum TestVideoFixtureFactory {
     return (sampleBuffer, sampleCount)
   }
 
-  private final class LegacySendableBox<Value>: @unchecked Sendable {
-    let value: Value
+  /// Coordinates `AVAssetWriter` multi-track writing on a single serial dispatch queue using
+  /// non-blocking `isReadyForMoreMediaData` checks, presentation-time interleaving when both tracks
+  /// are ready, KVO terminal-status fail-fast handling, task-cancellation propagation, and a
+  /// bounded watchdog so software H.264/HEVC lookahead buffers and `FigFormatWriter` interleave
+  /// queues never deadlock across single-task or multi-task encoders.
+  private nonisolated final class SerialWriterCoordinator: @unchecked Sendable {
+    private let writer: AVAssetWriter
+    private let videoInput: AVAssetWriterInput
+    private let adaptor: AVAssetWriterInputPixelBufferAdaptor
+    private let audioInput: AVAssetWriterInput?
+    private let pixelBuffer: CVPixelBuffer
+    private let totalFrames: Int
+    private let frameStep: CMTimeValue
+    private let videoTimescale: CMTimeScale
+    private let audioSampleRate: Double
+    private let totalAudioSamples: Int
+    private let audioStartOffsetSamples: Int
+    private let audioSineAmplitude: Double
+    private let audioFormatDescription: CMAudioFormatDescription?
+    private let watchdogSeconds: TimeInterval
+    private let queue = DispatchQueue(label: "TestVideoFixtureFactory.writer")
 
-    init(_ value: Value) {
-      self.value = value
+    private let continuationLock = NSLock()
+    private var continuation: CheckedContinuation<Void, any Error>?
+    private var statusObservation: NSKeyValueObservation?
+    private var watchdogItem: DispatchWorkItem?
+
+    // Mutated exclusively on `queue`.
+    private var frameIndex = 0
+    private var audioOffset = 0
+    private var videoMarkedFinished = false
+    private var audioMarkedFinished: Bool
+    private var pumpStopped = false
+
+    init(
+      writer: AVAssetWriter,
+      videoInput: AVAssetWriterInput,
+      adaptor: AVAssetWriterInputPixelBufferAdaptor,
+      audioInput: AVAssetWriterInput?,
+      pixelBuffer: CVPixelBuffer,
+      totalFrames: Int,
+      frameStep: CMTimeValue,
+      videoTimescale: CMTimeScale,
+      audioSampleRate: Double,
+      totalAudioSamples: Int,
+      audioStartOffsetSamples: Int,
+      audioSineAmplitude: Double,
+      audioFormatDescription: CMAudioFormatDescription?,
+      watchdogSeconds: TimeInterval
+    ) {
+      self.writer = writer
+      self.videoInput = videoInput
+      self.adaptor = adaptor
+      self.audioInput = audioInput
+      self.pixelBuffer = pixelBuffer
+      self.totalFrames = totalFrames
+      self.frameStep = frameStep
+      self.videoTimescale = videoTimescale
+      self.audioSampleRate = audioSampleRate
+      self.totalAudioSamples = totalAudioSamples
+      self.audioStartOffsetSamples = audioStartOffsetSamples
+      self.audioSineAmplitude = audioSineAmplitude
+      self.audioFormatDescription = audioFormatDescription
+      self.watchdogSeconds = watchdogSeconds
+      if audioInput == nil || totalAudioSamples <= 0 {
+        self.audioMarkedFinished = true
+      } else {
+        self.audioMarkedFinished = false
+      }
+    }
+
+    func start(with continuation: CheckedContinuation<Void, any Error>) {
+      continuationLock.lock()
+      self.continuation = continuation
+      let observation = writer.observe(\.status, options: [.new]) { [weak self] observedWriter, _ in
+        let observedStatus = observedWriter.status
+        if observedStatus == .failed || observedStatus == .cancelled {
+          self?.handleTerminalWriterStatus()
+        }
+      }
+      self.statusObservation = observation
+
+      let timeoutWork = DispatchWorkItem { [weak self] in
+        guard let self else {
+          return
+        }
+
+        self.stopAndFailOnQueue(
+          FixtureError.writerFailed(
+            "Timed out after \(self.watchdogSeconds)s waiting for AVAssetWriter readiness"
+          )
+        )
+      }
+      self.watchdogItem = timeoutWork
+      continuationLock.unlock()
+
+      queue.asyncAfter(deadline: .now() + watchdogSeconds, execute: timeoutWork)
+
+      videoInput.requestMediaDataWhenReady(on: queue) { [weak self] in
+        self?.pumpOnQueue()
+      }
+
+      if let audioInput, !audioMarkedFinished {
+        audioInput.requestMediaDataWhenReady(on: queue) { [weak self] in
+          self?.pumpOnQueue()
+        }
+      }
+    }
+
+    func cancelFromTaskCancellation() {
+      queue.async { [weak self] in
+        self?.stopAndFailOnQueue(CancellationError())
+      }
+    }
+
+    private func handleTerminalWriterStatus() {
+      queue.async { [weak self] in
+        guard let self else {
+          return
+        }
+
+        let failure =
+          self.writer.error
+          ?? FixtureError.writerFailed(
+            "AVAssetWriter terminated early with status \(self.writer.status.rawValue)"
+          )
+        self.stopAndFailOnQueue(failure)
+      }
+    }
+
+    private func pumpOnQueue() {
+      if pumpStopped {
+        return
+      }
+
+      while !pumpStopped {
+        let currentStatus = writer.status
+        if currentStatus != .writing {
+          let failure =
+            writer.error
+            ?? FixtureError.writerFailed(
+              "AVAssetWriter left writing state with status \(currentStatus.rawValue)"
+            )
+          stopAndFailOnQueue(failure)
+          return
+        }
+
+        if frameIndex >= totalFrames, !videoMarkedFinished {
+          videoMarkedFinished = true
+          videoInput.markAsFinished()
+        }
+
+        if audioOffset >= totalAudioSamples, !audioMarkedFinished {
+          audioMarkedFinished = true
+          audioInput?.markAsFinished()
+        }
+
+        if videoMarkedFinished, audioMarkedFinished {
+          pumpStopped = true
+          resumeOnce(with: .success(()))
+          return
+        }
+
+        let canAppendVideo: Bool
+        if !videoMarkedFinished {
+          canAppendVideo = videoInput.isReadyForMoreMediaData
+        } else {
+          canAppendVideo = false
+        }
+
+        let canAppendAudio: Bool
+        if !audioMarkedFinished, let audioInput {
+          canAppendAudio = audioInput.isReadyForMoreMediaData
+        } else {
+          canAppendAudio = false
+        }
+
+        if !canAppendVideo, !canAppendAudio {
+          return
+        }
+
+        let shouldAppendVideo: Bool
+        if canAppendVideo, canAppendAudio {
+          let nextVideoSeconds =
+            Double(CMTimeValue(frameIndex) * frameStep) / Double(videoTimescale)
+          let nextAudioSeconds =
+            Double(audioStartOffsetSamples + audioOffset) / audioSampleRate
+          shouldAppendVideo = nextVideoSeconds <= nextAudioSeconds
+        } else {
+          shouldAppendVideo = canAppendVideo
+        }
+
+        if shouldAppendVideo {
+          let pts = CMTime(
+            value: CMTimeValue(frameIndex) * frameStep,
+            timescale: videoTimescale
+          )
+          let appended = adaptor.append(pixelBuffer, withPresentationTime: pts)
+          if !appended {
+            if writer.status != .writing {
+              stopAndFailOnQueue(
+                writer.error ?? FixtureError.writerFailed("Video frame append failed")
+              )
+            }
+
+            return
+          }
+
+          frameIndex += 1
+        } else {
+          guard let audioInput, let audioFormatDescription else {
+            audioMarkedFinished = true
+            continue
+          }
+
+          do {
+            let (sampleBuffer, sampleCount) = try TestVideoFixtureFactory.makeAudioChunk(
+              formatDescription: audioFormatDescription,
+              sampleRate: audioSampleRate,
+              offset: audioOffset,
+              startOffsetSamples: audioStartOffsetSamples,
+              totalSamples: totalAudioSamples,
+              sineAmplitude: audioSineAmplitude
+            )
+            let appended = audioInput.append(sampleBuffer)
+            if !appended {
+              if writer.status != .writing {
+                stopAndFailOnQueue(
+                  writer.error ?? FixtureError.writerFailed("Audio sample append failed")
+                )
+              }
+
+              return
+            }
+
+            audioOffset += sampleCount
+          } catch {
+            stopAndFailOnQueue(error)
+            return
+          }
+        }
+      }
+    }
+
+    private func stopAndFailOnQueue(_ error: any Error) {
+      guard !pumpStopped else {
+        return
+      }
+
+      pumpStopped = true
+      if writer.status == .writing {
+        if !videoMarkedFinished {
+          videoMarkedFinished = true
+          videoInput.markAsFinished()
+        }
+
+        if !audioMarkedFinished {
+          audioMarkedFinished = true
+          audioInput?.markAsFinished()
+        }
+
+        writer.cancelWriting()
+      }
+
+      resumeOnce(with: .failure(error))
+    }
+
+    private func resumeOnce(with result: Result<Void, any Error>) {
+      continuationLock.lock()
+      let pending = continuation
+      continuation = nil
+      let observation = statusObservation
+      statusObservation = nil
+      let timeoutWork = watchdogItem
+      watchdogItem = nil
+      continuationLock.unlock()
+
+      observation?.invalidate()
+      timeoutWork?.cancel()
+      pending?.resume(with: result)
     }
   }
 
@@ -367,6 +619,7 @@ enum TestVideoFixtureFactory {
     let attrs: [CFString: Any] = [
       kCVPixelBufferCGImageCompatibilityKey: true,
       kCVPixelBufferCGBitmapContextCompatibilityKey: true,
+      kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
     ]
     let status = CVPixelBufferCreate(
       kCFAllocatorDefault,
@@ -381,7 +634,9 @@ enum TestVideoFixtureFactory {
     }
 
     CVPixelBufferLockBaseAddress(buffer, [])
-    defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+    defer {
+      CVPixelBufferUnlockBaseAddress(buffer, [])
+    }
 
     if let baseAddress = CVPixelBufferGetBaseAddress(buffer) {
       let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
@@ -435,6 +690,7 @@ enum TestVideoFixtureFactory {
 
   private static func makeAudioSampleBuffer(
     formatDescription: CMAudioFormatDescription,
+    sampleRate: Double,
     sampleCount: Int,
     sampleOffset: Int,
     sineAmplitude: Double,
@@ -461,7 +717,7 @@ enum TestVideoFixtureFactory {
     if clampedAmplitude > 0 {
       var samples = [Int16](repeating: 0, count: sampleCount)
       let frequency = 440.0
-      let angularStep = (2.0 * Double.pi * frequency) / audioSampleRate
+      let angularStep = (2.0 * Double.pi * frequency) / sampleRate
       let scale = Double(Int16.max) * clampedAmplitude
       for index in 0..<sampleCount {
         let phase = Double(sampleOffset + index) * angularStep

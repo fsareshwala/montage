@@ -75,6 +75,14 @@ final class ClipPreviewViewController: UIViewController {
     }
   }
 
+  var hasPreparedLooper: Bool {
+    if playerLooper != nil {
+      return true
+    } else {
+      return false
+    }
+  }
+
   init(clip: ClipItem, containerSize: CGSize) {
     self.clip = clip
     super.init(nibName: nil, bundle: nil)
@@ -93,8 +101,8 @@ final class ClipPreviewViewController: UIViewController {
   deinit {
     preparationTask?.cancel()
     readyForDisplayObservation?.invalidate()
-    playerLooper?.disableLooping()
     queuePlayer?.pause()
+    playerLooper?.disableLooping()
     queuePlayer?.removeAllItems()
   }
 
@@ -126,6 +134,7 @@ final class ClipPreviewViewController: UIViewController {
     view.addSubview(placeholderIconView)
 
     playerView.translatesAutoresizingMaskIntoConstraints = false
+    playerView.backgroundColor = .black
     playerView.alpha = 0
     playerView.playerLayer.videoGravity = .resizeAspectFill
     view.addSubview(playerView)
@@ -176,15 +185,16 @@ final class ClipPreviewViewController: UIViewController {
     readyForDisplayObservation?.invalidate()
     readyForDisplayObservation = nil
 
+    playerView.layer.removeAllAnimations()
+    playerView.alpha = 0
+    playerView.playerLayer.player = nil
+
+    queuePlayer?.pause()
     playerLooper?.disableLooping()
     playerLooper = nil
 
-    queuePlayer?.pause()
     queuePlayer?.removeAllItems()
     queuePlayer = nil
-
-    playerView.playerLayer.player = nil
-    playerView.alpha = 0
   }
 
   /// Builds a playable `AVAsset` for `clip`, preserving PhotoKit Slo-Mo speed ramps via a
@@ -196,8 +206,16 @@ final class ClipPreviewViewController: UIViewController {
       return sourceAsset
     }
 
+    if Task.isCancelled {
+      return sourceAsset
+    }
+
     guard let sourceVideoTrack = try? await sourceAsset.loadTracks(withMediaType: .video).first
     else {
+      return sourceAsset
+    }
+
+    if Task.isCancelled {
       return sourceAsset
     }
 
@@ -227,12 +245,15 @@ final class ClipPreviewViewController: UIViewController {
     let hasScaledSegment = clampedSegments.contains { segment in
       return segment.isTimeScaled
     }
-    guard hasScaledSegment else {
+    guard hasScaledSegment, !Task.isCancelled else {
       return sourceAsset
     }
 
     let preferredTransform =
       (try? await sourceVideoTrack.load(.preferredTransform)) ?? clip.preferredTransform
+    if Task.isCancelled {
+      return sourceAsset
+    }
 
     let sourceAudioTrack: AVAssetTrack?
     let audioTrackRange: CMTimeRange?
@@ -257,6 +278,10 @@ final class ClipPreviewViewController: UIViewController {
       } else {
         audioTrackRange = nil
       }
+    }
+
+    if Task.isCancelled {
+      return sourceAsset
     }
 
     let composition = AVMutableComposition()
@@ -381,14 +406,9 @@ final class ClipPreviewViewController: UIViewController {
     self.queuePlayer = player
     playerView.playerLayer.player = player
 
-    readyForDisplayObservation = playerView.playerLayer.observe(
-      \.isReadyForDisplay,
-      options: [.initial, .new]
-    ) { [weak self] _, change in
-      let isReady = change.newValue ?? false
-      Task { @MainActor [weak self] in
-        self?.handleReadyForDisplayChange(isReady)
-      }
+    readyForDisplayObservation = Self.observeReadyForDisplay(on: playerView.playerLayer) {
+      [weak self] in
+      self?.handleReadyForDisplay()
     }
 
     if clip.hasTimeScaling {
@@ -414,8 +434,8 @@ final class ClipPreviewViewController: UIViewController {
     }
   }
 
-  private func handleReadyForDisplayChange(_ isReady: Bool) {
-    guard isReady, queuePlayer != nil else {
+  private func handleReadyForDisplay() {
+    guard queuePlayer != nil, playerView.playerLayer.isReadyForDisplay else {
       return
     }
 
@@ -425,16 +445,37 @@ final class ClipPreviewViewController: UIViewController {
       }
     }
   }
+
+  /// Registers KVO on `AVPlayerLayer.isReadyForDisplay` from a `nonisolated` context so CoreMedia /
+  /// CoreAnimation background-queue KVO notifications never trip `@MainActor` closure assertions
+  /// and only hop to `@MainActor` once a frame is actually ready for display.
+  private nonisolated static func observeReadyForDisplay(
+    on playerLayer: AVPlayerLayer,
+    onReady: @escaping @MainActor @Sendable () -> Void
+  ) -> NSKeyValueObservation {
+    return playerLayer.observe(
+      \.isReadyForDisplay,
+      options: [.initial, .new]
+    ) { _, change in
+      guard change.newValue == true else {
+        return
+      }
+
+      Task { @MainActor in
+        onReady()
+      }
+    }
+  }
 }
 
 /// `UIView` backed directly by an `AVPlayerLayer` so video bounds stay synchronized with
 /// Auto Layout without manual layer-frame updates.
 private final class PlayerLayerView: UIView {
   override class var layerClass: AnyClass {
-    AVPlayerLayer.self
+    return AVPlayerLayer.self
   }
 
   var playerLayer: AVPlayerLayer {
-    layer as! AVPlayerLayer
+    return layer as! AVPlayerLayer
   }
 }

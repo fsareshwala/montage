@@ -715,9 +715,10 @@ struct ShareExtensionViewModelTests {
 
     await delayViewModel.loadSharedClips()
     let delayTask = delayViewModel.startMerge()
-    while delayViewModel.mergePhase != .completed {
-      await Task.yield()
+    await pollUntilForTesting(description: "delayViewModel mergePhase == .completed") {
+      return delayViewModel.mergePhase == .completed
     }
+    #expect(delayViewModel.mergePhase == .completed)
 
     delayViewModel.cancelActiveTasks()
     await delayTask?.value
@@ -1782,8 +1783,10 @@ struct ShareExtensionViewModelTests {
     // Wait for the post-add foreground resolution task to enter `prepareClipsForMerge`, then tap
     // Merge and Save immediately (cancelling foreground resolution) to verify save-time Slo-Mo
     // warning reconciliation still pauses export and surfaces `Heavy Auto-Trim`.
-    var fgStartedIterator = fgStartedStream.makeAsyncIterator()
-    _ = await fgStartedIterator.next()
+    await awaitStreamSignalForTesting(
+      from: fgStartedStream,
+      description: "post-add foreground prepareClipsForMerge entry"
+    )
 
     let firstSaveTask = multiVM.startMerge()
     fgReleaseContinuation.yield()
@@ -1861,415 +1864,379 @@ struct ShareExtensionViewModelTests {
 
   @Test("Outer Share Extension container dismissal over open PHPicker or MontagePreviewView sheets cleans staged files and cancels request without false triggers on child or full-screen presentations")
   func outerShareExtensionContainerDismissalOverOpenChildSheetsFinalizesCleanly() async {
-    let (settings, cleanup) = makeIsolatedSettings()
-    defer {
-      cleanup()
-    }
-
-    let clip1 = ClipItem(
-      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/ext-root-1/00_c1.mov"),
-      duration: 6.0,
-      naturalSize: CGSize(width: 1080, height: 1920)
-    )
-    let clip2 = ClipItem(
-      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/ext-root-1/01_c2.mov"),
-      duration: 8.0,
-      naturalSize: CGSize(width: 1080, height: 1920)
-    )
-
-    let makeTestWindow = { () -> UIWindow in
-      if let windowScene = UIApplication.shared.connectedScenes
-        .compactMap({ $0 as? UIWindowScene })
-        .first
-      {
-        return UIWindow(windowScene: windowScene)
-      } else {
-        return UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+    await TestWindowSceneCoordinator.withExclusiveAccess {
+      let (settings, cleanup) = makeIsolatedSettings()
+      defer {
+        cleanup()
       }
-    }
 
-    // 1. Presenting/dismissing child .pageSheet modals and .fullScreen overlays never falsely
-    // finalizes the session, whereas XPC remote container disappearance over an open picker sheet
-    // (parent == nil, isBeingDismissed == false) immediately cleans staged files and logs once.
-    let pickerEngine = MockVideoMergeEngine(initialClips: [clip1, clip2])
-    let pickerEvents = LockedRecorder<AnalyticsEvent>()
-    let pickerAnalytics = ClosureAnalyticsLogger { event in
-      pickerEvents.record(event)
-    }
-    var pickerCancelCount = 0
-    let pickerVM = ShareExtensionViewModel(
-      extensionItems: [NSExtensionItem()],
-      settings: settings,
-      engine: pickerEngine,
-      analytics: pickerAnalytics,
-      completionDismissDelayMilliseconds: 0,
-      onCancel: {
-        pickerCancelCount += 1
-      },
-      onComplete: {}
-    )
-    await pickerVM.loadSharedClips()
+      let clip1 = ClipItem(
+        fileURL: URL(fileURLWithPath: "/tmp/MontageInput/ext-root-1/00_c1.mov"),
+        duration: 6.0,
+        naturalSize: CGSize(width: 1080, height: 1920)
+      )
+      let clip2 = ClipItem(
+        fileURL: URL(fileURLWithPath: "/tmp/MontageInput/ext-root-1/01_c2.mov"),
+        duration: 8.0,
+        naturalSize: CGSize(width: 1080, height: 1920)
+      )
 
-    let window1 = makeTestWindow()
-    let rootVC1 = TestShareExtensionRootViewController(viewModel: pickerVM)
-    window1.rootViewController = rootVC1
-    window1.makeKeyAndVisible()
-    rootVC1.loadViewIfNeeded()
-    rootVC1.view.layoutIfNeeded()
-    defer {
-      window1.isHidden = true
-      window1.rootViewController = nil
-    }
-
-    // Present a child .pageSheet (matching SwiftUI .sheet for PHPicker / MontagePreviewView).
-    pickerVM.presentVideoPicker()
-    #expect(pickerVM.isShowingVideoPicker == true)
-    let childSheet = UIViewController()
-    childSheet.modalPresentationStyle = .pageSheet
-    await withCheckedContinuation { continuation in
-      rootVC1.hostingController.present(childSheet, animated: false) {
-        continuation.resume()
+      let makeTestWindow = { () -> UIWindow in
+        if let windowScene = UIApplication.shared.connectedScenes
+          .compactMap({ $0 as? UIWindowScene })
+          .first
+        {
+          return UIWindow(windowScene: windowScene)
+        } else {
+          return UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        }
       }
-    }
-    #expect(pickerCancelCount == 0)
-    #expect(pickerEngine.cleanedAllClipIDs.isEmpty == true)
 
-    // Stack a .fullScreen overlay above the child sheet (matching AVPlayerViewController full-
-    // screen video playback): rootVC1.viewDidDisappear fires, but the session must stay alive.
-    let fullScreenChild = UIViewController()
-    fullScreenChild.modalPresentationStyle = .fullScreen
-    await withCheckedContinuation { continuation in
-      childSheet.present(fullScreenChild, animated: false) {
-        continuation.resume()
+      // 1. Presenting/dismissing child .pageSheet modals and .fullScreen overlays never falsely
+      // finalizes the session, whereas XPC remote container disappearance over an open picker sheet
+      // (parent == nil, isBeingDismissed == false) immediately cleans staged files and logs once.
+      let pickerEngine = MockVideoMergeEngine(initialClips: [clip1, clip2])
+      let pickerEvents = LockedRecorder<AnalyticsEvent>()
+      let pickerAnalytics = ClosureAnalyticsLogger { event in
+        pickerEvents.record(event)
       }
-    }
-    #expect(pickerCancelCount == 0)
-    #expect(pickerEngine.cleanedAllClipIDs.isEmpty == true)
+      var pickerCancelCount = 0
+      let pickerVM = ShareExtensionViewModel(
+        extensionItems: [NSExtensionItem()],
+        settings: settings,
+        engine: pickerEngine,
+        analytics: pickerAnalytics,
+        completionDismissDelayMilliseconds: 0,
+        onCancel: {
+          pickerCancelCount += 1
+        },
+        onComplete: {}
+      )
+      await pickerVM.loadSharedClips()
 
-    await withCheckedContinuation { continuation in
-      fullScreenChild.dismiss(animated: false) {
-        continuation.resume()
+      let window1 = makeTestWindow()
+      let rootVC1 = TestShareExtensionRootViewController(viewModel: pickerVM)
+      window1.rootViewController = rootVC1
+      window1.makeKeyAndVisible()
+      rootVC1.loadViewIfNeeded()
+      rootVC1.view.layoutIfNeeded()
+      defer {
+        window1.isHidden = true
+        window1.rootViewController = nil
       }
-    }
-    #expect(pickerCancelCount == 0)
-    #expect(pickerEngine.cleanedAllClipIDs.isEmpty == true)
 
-    // Simulate the host app (Photos.app) dismissing the outer Share Extension container over XPC
-    // while the child picker sheet is still open (`parent == nil`, `isBeingDismissed == false`).
-    pickerVM.handleExtensionDisappear()
-    #expect(pickerCancelCount == 0)
+      // Present a child .pageSheet (matching SwiftUI .sheet for PHPicker / MontagePreviewView).
+      pickerVM.presentVideoPicker()
+      #expect(pickerVM.isShowingVideoPicker == true)
+      let childSheet = UIViewController()
+      childSheet.modalPresentationStyle = .pageSheet
+      await presentForTesting(childSheet, from: rootVC1.hostingController)
+      #expect(pickerCancelCount == 0)
+      #expect(pickerEngine.cleanedAllClipIDs.isEmpty == true)
 
-    rootVC1.beginAppearanceTransition(false, animated: false)
-    rootVC1.endAppearanceTransition()
+      // Stack a .fullScreen overlay above the child sheet (matching AVPlayerViewController full-
+      // screen video playback): rootVC1.viewDidDisappear fires, but the session must stay alive.
+      let fullScreenChild = UIViewController()
+      fullScreenChild.modalPresentationStyle = .fullScreen
+      await presentForTesting(fullScreenChild, from: childSheet)
+      #expect(pickerCancelCount == 0)
+      #expect(pickerEngine.cleanedAllClipIDs.isEmpty == true)
 
-    #expect(pickerCancelCount == 1)
-    #expect(pickerVM.isShowingVideoPicker == false)
-    #expect(pickerEngine.cleanedAllClipIDs == [clip1.id, clip2.id])
-    #expect(
-      pickerEvents.snapshot().filter { $0.name == "share_dismissed" }.count == 1
-    )
+      await dismissForTesting(fullScreenChild)
+      #expect(pickerCancelCount == 0)
+      #expect(pickerEngine.cleanedAllClipIDs.isEmpty == true)
 
-    // 2. Tearing down `_UIHostedWindow` (`window.rootViewController = nil`) while
-    // `MontagePreviewView` (.pageSheet) is open also finalizes and cleans staged files once.
-    let previewEngine = MockVideoMergeEngine(initialClips: [clip1, clip2])
-    let previewEvents = LockedRecorder<AnalyticsEvent>()
-    let previewAnalytics = ClosureAnalyticsLogger { event in
-      previewEvents.record(event)
-    }
-    var previewCancelCount = 0
-    let previewVM = ShareExtensionViewModel(
-      extensionItems: [NSExtensionItem()],
-      settings: settings,
-      engine: previewEngine,
-      analytics: previewAnalytics,
-      completionDismissDelayMilliseconds: 0,
-      onCancel: {
-        previewCancelCount += 1
-      },
-      onComplete: {}
-    )
-    await previewVM.loadSharedClips()
+      // Simulate the host app (Photos.app) dismissing the outer Share Extension container over XPC
+      // while the child picker sheet is still open (`parent == nil`, `isBeingDismissed == false`).
+      pickerVM.handleExtensionDisappear()
+      #expect(pickerCancelCount == 0)
 
-    let window2 = makeTestWindow()
-    let rootVC2 = TestShareExtensionRootViewController(viewModel: previewVM)
-    window2.rootViewController = rootVC2
-    window2.makeKeyAndVisible()
-    rootVC2.loadViewIfNeeded()
-    rootVC2.view.layoutIfNeeded()
-    defer {
-      window2.isHidden = true
+      rootVC1.beginAppearanceTransition(false, animated: false)
+      rootVC1.endAppearanceTransition()
+
+      #expect(pickerCancelCount == 1)
+      #expect(pickerVM.isShowingVideoPicker == false)
+      #expect(pickerEngine.cleanedAllClipIDs == [clip1.id, clip2.id])
+      #expect(
+        pickerEvents.snapshot().filter {
+          return $0.name == "share_dismissed"
+        }.count == 1
+      )
+
+      // 2. Tearing down `_UIHostedWindow` (`window.rootViewController = nil`) while
+      // `MontagePreviewView` (.pageSheet) is open also finalizes and cleans staged files once.
+      let previewEngine = MockVideoMergeEngine(initialClips: [clip1, clip2])
+      let previewEvents = LockedRecorder<AnalyticsEvent>()
+      let previewAnalytics = ClosureAnalyticsLogger { event in
+        previewEvents.record(event)
+      }
+      var previewCancelCount = 0
+      let previewVM = ShareExtensionViewModel(
+        extensionItems: [NSExtensionItem()],
+        settings: settings,
+        engine: previewEngine,
+        analytics: previewAnalytics,
+        completionDismissDelayMilliseconds: 0,
+        onCancel: {
+          previewCancelCount += 1
+        },
+        onComplete: {}
+      )
+      await previewVM.loadSharedClips()
+
+      let window2 = makeTestWindow()
+      let rootVC2 = TestShareExtensionRootViewController(viewModel: previewVM)
+      window2.rootViewController = rootVC2
+      window2.makeKeyAndVisible()
+      rootVC2.loadViewIfNeeded()
+      rootVC2.view.layoutIfNeeded()
+      defer {
+        window2.isHidden = true
+        window2.rootViewController = nil
+      }
+
+      previewVM.presentMontagePreview()
+      #expect(previewVM.isShowingMontagePreview == true)
+      let previewSheet = UIViewController()
+      previewSheet.modalPresentationStyle = .pageSheet
+      await presentForTesting(previewSheet, from: rootVC2.hostingController)
+      #expect(previewCancelCount == 0)
+
+      // Tear down the hosted window hierarchy while the preview sheet is presented.
       window2.rootViewController = nil
+
+      #expect(previewCancelCount == 1)
+      #expect(previewVM.isShowingMontagePreview == false)
+      #expect(previewEngine.cleanedAllClipIDs == [clip1.id, clip2.id])
+      #expect(
+        previewEvents.snapshot().filter {
+          return $0.name == "share_dismissed"
+        }.count == 1
+      )
     }
-
-    previewVM.presentMontagePreview()
-    #expect(previewVM.isShowingMontagePreview == true)
-    let previewSheet = UIViewController()
-    previewSheet.modalPresentationStyle = .pageSheet
-    await withCheckedContinuation { continuation in
-      rootVC2.hostingController.present(previewSheet, animated: false) {
-        continuation.resume()
-      }
-    }
-    #expect(previewCancelCount == 0)
-
-    // Tear down the hosted window hierarchy while the preview sheet is presented.
-    window2.rootViewController = nil
-
-    #expect(previewCancelCount == 1)
-    #expect(previewVM.isShowingMontagePreview == false)
-    #expect(previewEngine.cleanedAllClipIDs == [clip1.id, clip2.id])
-    #expect(
-      previewEvents.snapshot().filter { $0.name == "share_dismissed" }.count == 1
-    )
   }
 
   @Test("Operator-hosted ShareViewController child hierarchy ignores view-removing full-screen modals and finalizes once on host teardown")
   func operatorHostedShareRootIgnoresFullScreenModalsAndFinalizesOnTeardown() async {
-    let (settings, cleanup) = makeIsolatedSettings()
-    defer {
-      cleanup()
-    }
-
-    let clip1 = ClipItem(
-      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/operator-host/00_c1.mov"),
-      duration: 6.0,
-      naturalSize: CGSize(width: 1080, height: 1920)
-    )
-    let clip2 = ClipItem(
-      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/operator-host/01_c2.mov"),
-      duration: 8.0,
-      naturalSize: CGSize(width: 1080, height: 1920)
-    )
-
-    let makeTestWindow = { () -> UIWindow in
-      if let windowScene = UIApplication.shared.connectedScenes
-        .compactMap({ $0 as? UIWindowScene })
-        .first
-      {
-        return UIWindow(windowScene: windowScene)
-      } else {
-        return UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+    await TestWindowSceneCoordinator.withExclusiveAccess {
+      let (settings, cleanup) = makeIsolatedSettings()
+      defer {
+        cleanup()
       }
-    }
 
-    let mountUnderOperator = {
-      (window: UIWindow, shareRoot: TestShareExtensionRootViewController) -> UIViewController in
-      let operatorVC = UIViewController()
-      window.rootViewController = operatorVC
-      window.makeKeyAndVisible()
-      operatorVC.loadViewIfNeeded()
+      let clip1 = ClipItem(
+        fileURL: URL(fileURLWithPath: "/tmp/MontageInput/operator-host/00_c1.mov"),
+        duration: 6.0,
+        naturalSize: CGSize(width: 1080, height: 1920)
+      )
+      let clip2 = ClipItem(
+        fileURL: URL(fileURLWithPath: "/tmp/MontageInput/operator-host/01_c2.mov"),
+        duration: 8.0,
+        naturalSize: CGSize(width: 1080, height: 1920)
+      )
 
-      shareRoot.view.translatesAutoresizingMaskIntoConstraints = false
-      operatorVC.addChild(shareRoot)
-      operatorVC.view.addSubview(shareRoot.view)
-      NSLayoutConstraint.activate([
-        shareRoot.view.topAnchor.constraint(equalTo: operatorVC.view.topAnchor),
-        shareRoot.view.bottomAnchor.constraint(equalTo: operatorVC.view.bottomAnchor),
-        shareRoot.view.leadingAnchor.constraint(equalTo: operatorVC.view.leadingAnchor),
-        shareRoot.view.trailingAnchor.constraint(equalTo: operatorVC.view.trailingAnchor),
-      ])
-      shareRoot.didMove(toParent: operatorVC)
-      operatorVC.view.layoutIfNeeded()
-      return operatorVC
-    }
+      let makeTestWindow = { () -> UIWindow in
+        if let windowScene = UIApplication.shared.connectedScenes
+          .compactMap({ $0 as? UIWindowScene })
+          .first
+        {
+          return UIWindow(windowScene: windowScene)
+        } else {
+          return UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        }
+      }
 
-    // 1. Hosting ShareViewController as a child of an intermediate operator root view controller
-    // (matching UIKit's `_UIViewServiceViewControllerOperator` inside `_UIHostedWindow`) must
-    // NOT finalize when a view-removing `.fullScreen` modal detaches the presenter hierarchy,
-    // and MUST finalize once when the outer operator container tears down.
-    let engine1 = MockVideoMergeEngine(initialClips: [clip1, clip2])
-    let events1 = LockedRecorder<AnalyticsEvent>()
-    let analytics1 = ClosureAnalyticsLogger { event in
-      events1.record(event)
-    }
-    var cancelCount1 = 0
-    let vm1 = ShareExtensionViewModel(
-      extensionItems: [NSExtensionItem()],
-      settings: settings,
-      engine: engine1,
-      analytics: analytics1,
-      completionDismissDelayMilliseconds: 0,
-      onCancel: {
-        cancelCount1 += 1
-      },
-      onComplete: {}
-    )
-    await vm1.loadSharedClips()
+      let mountUnderOperator = {
+        (window: UIWindow, shareRoot: TestShareExtensionRootViewController) -> UIViewController in
+        let operatorVC = UIViewController()
+        window.rootViewController = operatorVC
+        window.makeKeyAndVisible()
+        operatorVC.loadViewIfNeeded()
 
-    let window1 = makeTestWindow()
-    let shareRoot1 = TestShareExtensionRootViewController(viewModel: vm1)
-    let operator1 = mountUnderOperator(window1, shareRoot1)
-    defer {
-      window1.isHidden = true
+        shareRoot.view.translatesAutoresizingMaskIntoConstraints = false
+        operatorVC.addChild(shareRoot)
+        operatorVC.view.addSubview(shareRoot.view)
+        NSLayoutConstraint.activate([
+          shareRoot.view.topAnchor.constraint(equalTo: operatorVC.view.topAnchor),
+          shareRoot.view.bottomAnchor.constraint(equalTo: operatorVC.view.bottomAnchor),
+          shareRoot.view.leadingAnchor.constraint(equalTo: operatorVC.view.leadingAnchor),
+          shareRoot.view.trailingAnchor.constraint(equalTo: operatorVC.view.trailingAnchor),
+        ])
+        shareRoot.didMove(toParent: operatorVC)
+        operatorVC.view.layoutIfNeeded()
+        return operatorVC
+      }
+
+      // 1. Hosting ShareViewController as a child of an intermediate operator root view controller
+      // (matching UIKit's `_UIViewServiceViewControllerOperator` inside `_UIHostedWindow`) must
+      // NOT finalize when a view-removing `.fullScreen` modal detaches the presenter hierarchy,
+      // and MUST finalize once when the outer operator container tears down.
+      let engine1 = MockVideoMergeEngine(initialClips: [clip1, clip2])
+      let events1 = LockedRecorder<AnalyticsEvent>()
+      let analytics1 = ClosureAnalyticsLogger { event in
+        events1.record(event)
+      }
+      var cancelCount1 = 0
+      let vm1 = ShareExtensionViewModel(
+        extensionItems: [NSExtensionItem()],
+        settings: settings,
+        engine: engine1,
+        analytics: analytics1,
+        completionDismissDelayMilliseconds: 0,
+        onCancel: {
+          cancelCount1 += 1
+        },
+        onComplete: {}
+      )
+      await vm1.loadSharedClips()
+
+      let window1 = makeTestWindow()
+      let shareRoot1 = TestShareExtensionRootViewController(viewModel: vm1)
+      let operator1 = mountUnderOperator(window1, shareRoot1)
+      defer {
+        window1.isHidden = true
+        window1.rootViewController = nil
+      }
+
+      #expect(window1.rootViewController === operator1)
+      #expect(shareRoot1.parent === operator1)
+
+      // Present a direct `.fullScreen` modal from the child hosting controller: UIKit detaches
+      // `operator1.view` (and `shareRoot1.view`) from `window1`, firing both `didMoveToWindow`
+      // and `viewDidDisappear` on `shareRoot1`.
+      let directFullScreen = UIViewController()
+      directFullScreen.modalPresentationStyle = .fullScreen
+      await presentForTesting(directFullScreen, from: shareRoot1.hostingController)
+      #expect(shareRoot1.view.window == nil)
+      #expect(cancelCount1 == 0)
+      #expect(engine1.cleanedAllClipIDs.isEmpty == true)
+
+      await dismissForTesting(directFullScreen)
+      #expect(shareRoot1.view.window === window1)
+      #expect(cancelCount1 == 0)
+
+      // Present a `.pageSheet` preview sheet and stack a `.fullScreen` video player modal above it.
+      vm1.presentMontagePreview()
+      let previewSheet = UIViewController()
+      previewSheet.modalPresentationStyle = .pageSheet
+      await presentForTesting(previewSheet, from: shareRoot1.hostingController)
+
+      let stackedFullScreen = UIViewController()
+      stackedFullScreen.modalPresentationStyle = .fullScreen
+      await presentForTesting(stackedFullScreen, from: previewSheet)
+      #expect(previewSheet.view.window == nil)
+      #expect(stackedFullScreen.view.window === window1)
+      #expect(cancelCount1 == 0)
+      #expect(engine1.cleanedAllClipIDs.isEmpty == true)
+
+      await dismissForTesting(stackedFullScreen)
+      #expect(cancelCount1 == 0)
+
+      // Now tear down the outer `_UIHostedWindow` hierarchy while `previewSheet` is still open.
       window1.rootViewController = nil
-    }
 
-    #expect(window1.rootViewController === operator1)
-    #expect(shareRoot1.parent === operator1)
+      #expect(cancelCount1 == 1)
+      #expect(vm1.isShowingMontagePreview == false)
+      #expect(engine1.cleanedAllClipIDs == [clip1.id, clip2.id])
+      #expect(
+        events1.snapshot().filter {
+          return $0.name == "share_dismissed"
+        }.count == 1
+      )
 
-    // Present a direct `.fullScreen` modal from the child hosting controller: UIKit detaches
-    // `operator1.view` (and `shareRoot1.view`) from `window1`, firing both `didMoveToWindow`
-    // and `viewDidDisappear` on `shareRoot1`.
-    let directFullScreen = UIViewController()
-    directFullScreen.modalPresentationStyle = .fullScreen
-    await withCheckedContinuation { continuation in
-      shareRoot1.hostingController.present(directFullScreen, animated: false) {
-        continuation.resume()
+      // 2. Operator removing the child ShareViewController directly (even while a `.fullScreen`
+      // modal has already detached the root view from the window) also finalizes once.
+      let engine2 = MockVideoMergeEngine(initialClips: [clip1, clip2])
+      let events2 = LockedRecorder<AnalyticsEvent>()
+      let analytics2 = ClosureAnalyticsLogger { event in
+        events2.record(event)
       }
-    }
-    #expect(shareRoot1.view.window == nil)
-    #expect(cancelCount1 == 0)
-    #expect(engine1.cleanedAllClipIDs.isEmpty == true)
+      var cancelCount2 = 0
+      let vm2 = ShareExtensionViewModel(
+        extensionItems: [NSExtensionItem()],
+        settings: settings,
+        engine: engine2,
+        analytics: analytics2,
+        completionDismissDelayMilliseconds: 0,
+        onCancel: {
+          cancelCount2 += 1
+        },
+        onComplete: {}
+      )
+      await vm2.loadSharedClips()
 
-    await withCheckedContinuation { continuation in
-      directFullScreen.dismiss(animated: false) {
-        continuation.resume()
+      let window2 = makeTestWindow()
+      let shareRoot2 = TestShareExtensionRootViewController(viewModel: vm2)
+      _ = mountUnderOperator(window2, shareRoot2)
+      defer {
+        window2.isHidden = true
+        window2.rootViewController = nil
       }
-    }
-    #expect(shareRoot1.view.window === window1)
-    #expect(cancelCount1 == 0)
 
-    // Present a `.pageSheet` preview sheet and stack a `.fullScreen` video player modal above it.
-    vm1.presentMontagePreview()
-    let previewSheet = UIViewController()
-    previewSheet.modalPresentationStyle = .pageSheet
-    await withCheckedContinuation { continuation in
-      shareRoot1.hostingController.present(previewSheet, animated: false) {
-        continuation.resume()
+      let coveringFullScreen = UIViewController()
+      coveringFullScreen.modalPresentationStyle = .fullScreen
+      await presentForTesting(coveringFullScreen, from: shareRoot2.hostingController)
+      #expect(cancelCount2 == 0)
+
+      shareRoot2.willMove(toParent: nil)
+      shareRoot2.view.removeFromSuperview()
+      shareRoot2.removeFromParent()
+
+      #expect(cancelCount2 == 1)
+      #expect(engine2.cleanedAllClipIDs == [clip1.id, clip2.id])
+      #expect(
+        events2.snapshot().filter {
+          return $0.name == "share_dismissed"
+        }.count == 1
+      )
+
+      // 3. XPC remote operator appearance disappearance over an open `.pageSheet` picker also
+      // finalizes once when ShareViewController is hosted as an operator child.
+      let engine3 = MockVideoMergeEngine(initialClips: [clip1, clip2])
+      let events3 = LockedRecorder<AnalyticsEvent>()
+      let analytics3 = ClosureAnalyticsLogger { event in
+        events3.record(event)
       }
-    }
+      var cancelCount3 = 0
+      let vm3 = ShareExtensionViewModel(
+        extensionItems: [NSExtensionItem()],
+        settings: settings,
+        engine: engine3,
+        analytics: analytics3,
+        completionDismissDelayMilliseconds: 0,
+        onCancel: {
+          cancelCount3 += 1
+        },
+        onComplete: {}
+      )
+      await vm3.loadSharedClips()
 
-    let stackedFullScreen = UIViewController()
-    stackedFullScreen.modalPresentationStyle = .fullScreen
-    await withCheckedContinuation { continuation in
-      previewSheet.present(stackedFullScreen, animated: false) {
-        continuation.resume()
+      let window3 = makeTestWindow()
+      let shareRoot3 = TestShareExtensionRootViewController(viewModel: vm3)
+      let operator3 = mountUnderOperator(window3, shareRoot3)
+      defer {
+        window3.isHidden = true
+        window3.rootViewController = nil
       }
+
+      vm3.presentVideoPicker()
+      let pickerSheet = UIViewController()
+      pickerSheet.modalPresentationStyle = .pageSheet
+      await presentForTesting(pickerSheet, from: shareRoot3.hostingController)
+      #expect(cancelCount3 == 0)
+
+      operator3.beginAppearanceTransition(false, animated: false)
+      operator3.endAppearanceTransition()
+
+      #expect(cancelCount3 == 1)
+      #expect(vm3.isShowingVideoPicker == false)
+      #expect(engine3.cleanedAllClipIDs == [clip1.id, clip2.id])
+      #expect(
+        events3.snapshot().filter {
+          return $0.name == "share_dismissed"
+        }.count == 1
+      )
     }
-    #expect(previewSheet.view.window == nil)
-    #expect(stackedFullScreen.view.window === window1)
-    #expect(cancelCount1 == 0)
-    #expect(engine1.cleanedAllClipIDs.isEmpty == true)
-
-    await withCheckedContinuation { continuation in
-      stackedFullScreen.dismiss(animated: false) {
-        continuation.resume()
-      }
-    }
-    #expect(cancelCount1 == 0)
-
-    // Now tear down the outer `_UIHostedWindow` hierarchy while `previewSheet` is still open.
-    window1.rootViewController = nil
-
-    #expect(cancelCount1 == 1)
-    #expect(vm1.isShowingMontagePreview == false)
-    #expect(engine1.cleanedAllClipIDs == [clip1.id, clip2.id])
-    #expect(
-      events1.snapshot().filter {
-        return $0.name == "share_dismissed"
-      }.count == 1
-    )
-
-    // 2. Operator removing the child ShareViewController directly (even while a `.fullScreen`
-    // modal has already detached the root view from the window) also finalizes once.
-    let engine2 = MockVideoMergeEngine(initialClips: [clip1, clip2])
-    let events2 = LockedRecorder<AnalyticsEvent>()
-    let analytics2 = ClosureAnalyticsLogger { event in
-      events2.record(event)
-    }
-    var cancelCount2 = 0
-    let vm2 = ShareExtensionViewModel(
-      extensionItems: [NSExtensionItem()],
-      settings: settings,
-      engine: engine2,
-      analytics: analytics2,
-      completionDismissDelayMilliseconds: 0,
-      onCancel: {
-        cancelCount2 += 1
-      },
-      onComplete: {}
-    )
-    await vm2.loadSharedClips()
-
-    let window2 = makeTestWindow()
-    let shareRoot2 = TestShareExtensionRootViewController(viewModel: vm2)
-    _ = mountUnderOperator(window2, shareRoot2)
-    defer {
-      window2.isHidden = true
-      window2.rootViewController = nil
-    }
-
-    let coveringFullScreen = UIViewController()
-    coveringFullScreen.modalPresentationStyle = .fullScreen
-    await withCheckedContinuation { continuation in
-      shareRoot2.hostingController.present(coveringFullScreen, animated: false) {
-        continuation.resume()
-      }
-    }
-    #expect(cancelCount2 == 0)
-
-    shareRoot2.willMove(toParent: nil)
-    shareRoot2.view.removeFromSuperview()
-    shareRoot2.removeFromParent()
-
-    #expect(cancelCount2 == 1)
-    #expect(engine2.cleanedAllClipIDs == [clip1.id, clip2.id])
-    #expect(
-      events2.snapshot().filter {
-        return $0.name == "share_dismissed"
-      }.count == 1
-    )
-
-    // 3. XPC remote operator appearance disappearance over an open `.pageSheet` picker also
-    // finalizes once when ShareViewController is hosted as an operator child.
-    let engine3 = MockVideoMergeEngine(initialClips: [clip1, clip2])
-    let events3 = LockedRecorder<AnalyticsEvent>()
-    let analytics3 = ClosureAnalyticsLogger { event in
-      events3.record(event)
-    }
-    var cancelCount3 = 0
-    let vm3 = ShareExtensionViewModel(
-      extensionItems: [NSExtensionItem()],
-      settings: settings,
-      engine: engine3,
-      analytics: analytics3,
-      completionDismissDelayMilliseconds: 0,
-      onCancel: {
-        cancelCount3 += 1
-      },
-      onComplete: {}
-    )
-    await vm3.loadSharedClips()
-
-    let window3 = makeTestWindow()
-    let shareRoot3 = TestShareExtensionRootViewController(viewModel: vm3)
-    let operator3 = mountUnderOperator(window3, shareRoot3)
-    defer {
-      window3.isHidden = true
-      window3.rootViewController = nil
-    }
-
-    vm3.presentVideoPicker()
-    let pickerSheet = UIViewController()
-    pickerSheet.modalPresentationStyle = .pageSheet
-    await withCheckedContinuation { continuation in
-      shareRoot3.hostingController.present(pickerSheet, animated: false) {
-        continuation.resume()
-      }
-    }
-    #expect(cancelCount3 == 0)
-
-    operator3.beginAppearanceTransition(false, animated: false)
-    operator3.endAppearanceTransition()
-
-    #expect(cancelCount3 == 1)
-    #expect(vm3.isShowingVideoPicker == false)
-    #expect(engine3.cleanedAllClipIDs == [clip1.id, clip2.id])
-    #expect(
-      events3.snapshot().filter {
-        return $0.name == "share_dismissed"
-      }.count == 1
-    )
   }
 }
 
@@ -2647,15 +2614,14 @@ private actor MockVideoMergeEngine: VideoMerging {
 
   private var queuedAddSteps: [AddClipsStep] = []
   private var suspendedAddContinuations: [CheckedContinuation<Void, Never>] = []
-  private var suspendedAddWaiters: [(target: Int, continuation: CheckedContinuation<Void, Never>)] =
-    []
+  private var suspendedAddWaiters: [(target: Int, gate: OnceTestResumeGate)] = []
   private var totalSuspendedAdds = 0
   private var shouldSuspendInitialLoad = false
   private var suspendedInitialLoadContinuation: CheckedContinuation<Void, Never>?
-  private var initialLoadWaiters: [CheckedContinuation<Void, Never>] = []
+  private var initialLoadWaiters: [OnceTestResumeGate] = []
   private var shouldSuspendSourceDelete = false
   private var suspendedSourceDeleteContinuation: CheckedContinuation<Void, Never>?
-  private var sourceDeleteWaiters: [CheckedContinuation<Void, Never>] = []
+  private var sourceDeleteWaiters: [OnceTestResumeGate] = []
 
   private let singleCleanupRecorder = LockedRecorder<UUID>()
   private let allCleanupRecorder = LockedRecorder<[UUID]>()
@@ -2702,13 +2668,31 @@ private actor MockVideoMergeEngine: VideoMerging {
     queuedAddSteps.append(step)
   }
 
-  func waitForSuspendedAddCount(_ count: Int) async {
+  func waitForSuspendedAddCount(
+    _ count: Int,
+    timeoutSeconds: TimeInterval = 5.0,
+    sourceLocation: SourceLocation = #_sourceLocation
+  ) async {
     if totalSuspendedAdds >= count {
       return
     }
 
-    await withCheckedContinuation { continuation in
-      suspendedAddWaiters.append((count, continuation))
+    let gate = OnceTestResumeGate()
+    suspendedAddWaiters.append((count, gate))
+    let timeoutTask = Task {
+      try? await Task.sleep(for: .seconds(timeoutSeconds))
+      _ = gate.tryResume(didSucceed: false)
+    }
+    let completed = await withCheckedContinuation { continuation in
+      gate.install(continuation)
+    }
+    timeoutTask.cancel()
+
+    if !completed {
+      Issue.record(
+        "Timed out after \(timeoutSeconds)s waiting for \(count) suspended addClips call(s)",
+        sourceLocation: sourceLocation
+      )
     }
   }
 
@@ -2725,13 +2709,30 @@ private actor MockVideoMergeEngine: VideoMerging {
     shouldSuspendInitialLoad = suspend
   }
 
-  func waitForSuspendedInitialLoad() async {
+  func waitForSuspendedInitialLoad(
+    timeoutSeconds: TimeInterval = 5.0,
+    sourceLocation: SourceLocation = #_sourceLocation
+  ) async {
     if suspendedInitialLoadContinuation != nil {
       return
     }
 
-    await withCheckedContinuation { continuation in
-      initialLoadWaiters.append(continuation)
+    let gate = OnceTestResumeGate()
+    initialLoadWaiters.append(gate)
+    let timeoutTask = Task {
+      try? await Task.sleep(for: .seconds(timeoutSeconds))
+      _ = gate.tryResume(didSucceed: false)
+    }
+    let completed = await withCheckedContinuation { continuation in
+      gate.install(continuation)
+    }
+    timeoutTask.cancel()
+
+    if !completed {
+      Issue.record(
+        "Timed out after \(timeoutSeconds)s waiting for suspended initial loadClips call",
+        sourceLocation: sourceLocation
+      )
     }
   }
 
@@ -2745,13 +2746,30 @@ private actor MockVideoMergeEngine: VideoMerging {
     shouldSuspendSourceDelete = suspend
   }
 
-  func waitForSuspendedSourceDelete() async {
+  func waitForSuspendedSourceDelete(
+    timeoutSeconds: TimeInterval = 5.0,
+    sourceLocation: SourceLocation = #_sourceLocation
+  ) async {
     if suspendedSourceDeleteContinuation != nil {
       return
     }
 
-    await withCheckedContinuation { continuation in
-      sourceDeleteWaiters.append(continuation)
+    let gate = OnceTestResumeGate()
+    sourceDeleteWaiters.append(gate)
+    let timeoutTask = Task {
+      try? await Task.sleep(for: .seconds(timeoutSeconds))
+      _ = gate.tryResume(didSucceed: false)
+    }
+    let completed = await withCheckedContinuation { continuation in
+      gate.install(continuation)
+    }
+    timeoutTask.cancel()
+
+    if !completed {
+      Issue.record(
+        "Timed out after \(timeoutSeconds)s waiting for suspended source delete call",
+        sourceLocation: sourceLocation
+      )
     }
   }
 
@@ -2782,7 +2800,7 @@ private actor MockVideoMergeEngine: VideoMerging {
       await withCheckedContinuation { continuation in
         suspendedInitialLoadContinuation = continuation
         for waiter in initialLoadWaiters {
-          waiter.resume()
+          _ = waiter.tryResume(didSucceed: true)
         }
 
         initialLoadWaiters.removeAll()
@@ -2905,7 +2923,7 @@ private actor MockVideoMergeEngine: VideoMerging {
       await withCheckedContinuation { continuation in
         suspendedSourceDeleteContinuation = continuation
         for waiter in sourceDeleteWaiters {
-          waiter.resume()
+          _ = waiter.tryResume(didSucceed: true)
         }
 
         sourceDeleteWaiters.removeAll()
@@ -2932,10 +2950,10 @@ private actor MockVideoMergeEngine: VideoMerging {
   }
 
   private func notifySuspendedAddWaiters() {
-    var remaining: [(target: Int, continuation: CheckedContinuation<Void, Never>)] = []
+    var remaining: [(target: Int, gate: OnceTestResumeGate)] = []
     for waiter in suspendedAddWaiters {
       if totalSuspendedAdds >= waiter.target {
-        waiter.continuation.resume()
+        _ = waiter.gate.tryResume(didSucceed: true)
       } else {
         remaining.append(waiter)
       }
