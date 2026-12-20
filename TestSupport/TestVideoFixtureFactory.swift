@@ -213,6 +213,17 @@ enum TestVideoFixtureFactory {
 
     let pixelBuffer = try makeSolidPixelBuffer(width: width, height: height, color: color)
 
+    var writeCompleted = false
+    defer {
+      if !writeCompleted {
+        if writer.status == .writing {
+          writer.cancelWriting()
+        }
+
+        try? FileManager.default.removeItem(at: outputURL)
+      }
+    }
+
     try await writeInterleavedOnSerialQueue(
       writer: writer,
       videoInput: videoInput,
@@ -227,11 +238,16 @@ enum TestVideoFixtureFactory {
       audioSineAmplitude: audioSineAmplitude
     )
 
+    try Task.checkCancellation()
+
     await writer.finishWriting()
+    try Task.checkCancellation()
+
     if writer.status != .completed {
       throw FixtureError.writerFailed(writer.error?.localizedDescription ?? "finishWriting failed")
     }
 
+    writeCompleted = true
     return outputURL
   }
 
@@ -248,6 +264,13 @@ enum TestVideoFixtureFactory {
     audioStartOffsetSamples: Int,
     audioSineAmplitude: Double
   ) async throws {
+    let audioFormatDescription: CMAudioFormatDescription?
+    if audioInput != nil, totalAudioSamples > 0 {
+      audioFormatDescription = try makePCMFormatDescription(sampleRate: audioSampleRate)
+    } else {
+      audioFormatDescription = nil
+    }
+
     let pixelBufferAttributes: [String: Any] = [
       kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA),
       kCVPixelBufferWidthKey as String: CVPixelBufferGetWidth(pixelBuffer),
@@ -268,13 +291,6 @@ enum TestVideoFixtureFactory {
     }
 
     writer.startSession(atSourceTime: .zero)
-
-    let audioFormatDescription: CMAudioFormatDescription?
-    if audioInput != nil, totalAudioSamples > 0 {
-      audioFormatDescription = try makePCMFormatDescription(sampleRate: audioSampleRate)
-    } else {
-      audioFormatDescription = nil
-    }
 
     let coordinator = SerialWriterCoordinator(
       writer: writer,
@@ -351,10 +367,13 @@ enum TestVideoFixtureFactory {
 
     private let continuationLock = NSLock()
     private var continuation: CheckedContinuation<Void, any Error>?
+    private var pendingResult: Result<Void, any Error>?
+    private var hasResumed = false
+    private var isTaskCancelled = false
+
+    // Accessed exclusively on `queue`.
     private var statusObservation: NSKeyValueObservation?
     private var watchdogItem: DispatchWorkItem?
-
-    // Mutated exclusively on `queue`.
     private var frameIndex = 0
     private var audioOffset = 0
     private var videoMarkedFinished = false
@@ -391,7 +410,7 @@ enum TestVideoFixtureFactory {
       self.audioSineAmplitude = audioSineAmplitude
       self.audioFormatDescription = audioFormatDescription
       self.watchdogSeconds = watchdogSeconds
-      if audioInput == nil || totalAudioSamples <= 0 {
+      if audioInput == nil {
         self.audioMarkedFinished = true
       } else {
         self.audioMarkedFinished = false
@@ -399,15 +418,77 @@ enum TestVideoFixtureFactory {
     }
 
     func start(with continuation: CheckedContinuation<Void, any Error>) {
-      continuationLock.lock()
-      self.continuation = continuation
-      let observation = writer.observe(\.status, options: [.new]) { [weak self] observedWriter, _ in
-        let observedStatus = observedWriter.status
-        if observedStatus == .failed || observedStatus == .cancelled {
-          self?.handleTerminalWriterStatus()
-        }
+      guard bindContinuation(continuation) else {
+        return
       }
-      self.statusObservation = observation
+
+      queue.async {
+        self.startOnQueue()
+      }
+    }
+
+    func cancelFromTaskCancellation() {
+      continuationLock.lock()
+      isTaskCancelled = true
+      continuationLock.unlock()
+
+      queue.async {
+        self.stopAndFailOnQueue(CancellationError())
+      }
+    }
+
+    private func bindContinuation(
+      _ continuation: CheckedContinuation<Void, any Error>
+    ) -> Bool {
+      continuationLock.lock()
+      if hasResumed {
+        let result = pendingResult
+        pendingResult = nil
+        continuationLock.unlock()
+        if let result {
+          continuation.resume(with: result)
+        }
+
+        return false
+      }
+
+      self.continuation = continuation
+      continuationLock.unlock()
+      return true
+    }
+
+    private func currentTaskIsCancelled() -> Bool {
+      continuationLock.lock()
+      let cancelled = isTaskCancelled
+      continuationLock.unlock()
+      return cancelled
+    }
+
+    private func startOnQueue() {
+      dispatchPrecondition(condition: .onQueue(queue))
+      guard !pumpStopped else {
+        return
+      }
+
+      if currentTaskIsCancelled() {
+        stopAndFailOnQueue(CancellationError())
+        return
+      }
+
+      statusObservation = writer.observe(\.status, options: [.new]) { [weak self] _, _ in
+        self?.handleWriterStatusChange()
+      }
+
+      let currentStatus = writer.status
+      guard currentStatus == .writing else {
+        let failure =
+          writer.error
+          ?? FixtureError.writerFailed(
+            "AVAssetWriter was not in writing state on start (status \(currentStatus.rawValue))"
+          )
+        stopAndFailOnQueue(failure)
+        return
+      }
 
       let timeoutWork = DispatchWorkItem { [weak self] in
         guard let self else {
@@ -420,9 +501,7 @@ enum TestVideoFixtureFactory {
           )
         )
       }
-      self.watchdogItem = timeoutWork
-      continuationLock.unlock()
-
+      watchdogItem = timeoutWork
       queue.asyncAfter(deadline: .now() + watchdogSeconds, execute: timeoutWork)
 
       videoInput.requestMediaDataWhenReady(on: queue) { [weak self] in
@@ -436,33 +515,36 @@ enum TestVideoFixtureFactory {
       }
     }
 
-    func cancelFromTaskCancellation() {
-      queue.async { [weak self] in
-        self?.stopAndFailOnQueue(CancellationError())
-      }
-    }
-
-    private func handleTerminalWriterStatus() {
+    private func handleWriterStatusChange() {
       queue.async { [weak self] in
         guard let self else {
           return
         }
 
-        let failure =
-          self.writer.error
-          ?? FixtureError.writerFailed(
-            "AVAssetWriter terminated early with status \(self.writer.status.rawValue)"
-          )
-        self.stopAndFailOnQueue(failure)
+        let currentStatus = self.writer.status
+        if currentStatus == .failed || currentStatus == .cancelled {
+          let failure =
+            self.writer.error
+            ?? FixtureError.writerFailed(
+              "AVAssetWriter terminated early with status \(currentStatus.rawValue)"
+            )
+          self.stopAndFailOnQueue(failure)
+        }
       }
     }
 
     private func pumpOnQueue() {
+      dispatchPrecondition(condition: .onQueue(queue))
       if pumpStopped {
         return
       }
 
       while !pumpStopped {
+        if currentTaskIsCancelled() {
+          stopAndFailOnQueue(CancellationError())
+          return
+        }
+
         let currentStatus = writer.status
         if currentStatus != .writing {
           let failure =
@@ -537,8 +619,9 @@ enum TestVideoFixtureFactory {
 
           frameIndex += 1
         } else {
-          guard let audioInput, let audioFormatDescription else {
+          guard let audioInput = self.audioInput, let audioFormatDescription else {
             audioMarkedFinished = true
+            self.audioInput?.markAsFinished()
             continue
           }
 
@@ -572,41 +655,48 @@ enum TestVideoFixtureFactory {
     }
 
     private func stopAndFailOnQueue(_ error: any Error) {
+      dispatchPrecondition(condition: .onQueue(queue))
       guard !pumpStopped else {
         return
       }
 
       pumpStopped = true
+      invalidateObserversOnQueue()
+
       if writer.status == .writing {
-        if !videoMarkedFinished {
-          videoMarkedFinished = true
-          videoInput.markAsFinished()
-        }
-
-        if !audioMarkedFinished {
-          audioMarkedFinished = true
-          audioInput?.markAsFinished()
-        }
-
         writer.cancelWriting()
       }
 
       resumeOnce(with: .failure(error))
     }
 
-    private func resumeOnce(with result: Result<Void, any Error>) {
-      continuationLock.lock()
-      let pending = continuation
-      continuation = nil
-      let observation = statusObservation
+    private func invalidateObserversOnQueue() {
+      dispatchPrecondition(condition: .onQueue(queue))
+      statusObservation?.invalidate()
       statusObservation = nil
-      let timeoutWork = watchdogItem
+      watchdogItem?.cancel()
       watchdogItem = nil
-      continuationLock.unlock()
+    }
 
-      observation?.invalidate()
-      timeoutWork?.cancel()
-      pending?.resume(with: result)
+    private func resumeOnce(with result: Result<Void, any Error>) {
+      dispatchPrecondition(condition: .onQueue(queue))
+      invalidateObserversOnQueue()
+
+      continuationLock.lock()
+      if hasResumed {
+        continuationLock.unlock()
+        return
+      }
+
+      hasResumed = true
+      let activeContinuation = continuation
+      continuation = nil
+      if activeContinuation == nil {
+        pendingResult = result
+      }
+
+      continuationLock.unlock()
+      activeContinuation?.resume(with: result)
     }
   }
 

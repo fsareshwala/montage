@@ -3049,6 +3049,150 @@ extension MediaPipelineTests.CompatibilityLayerTests {
       await dismissForTesting(previewHosting)
     }
   }
+
+  @Test("TestVideoFixtureFactory.makeVideo with audio throws CancellationError cleanly when Task is already cancelled")
+  func testVideoFixtureFactoryHandlesPreCancelledTask() async throws {
+    let tempDir = try TestVideoFixtureFactory.makeTempDirectory(named: "FixturePreCancelTests")
+    defer {
+      try? FileManager.default.removeItem(at: tempDir)
+    }
+
+    for iteration in 0..<8 {
+      let filename = "precancelled_\(iteration).mov"
+      let expectedURL = tempDir.appendingPathComponent(filename)
+      let task = Task<URL, any Error> {
+        withUnsafeCurrentTask { currentTask in
+          currentTask?.cancel()
+        }
+
+        return try await TestVideoFixtureFactory.makeVideo(
+          in: tempDir,
+          filename: filename,
+          size: CGSize(width: 160, height: 90),
+          duration: 1.0,
+          fps: 30,
+          includeAudio: true
+        )
+      }
+
+      let result = await task.result
+      switch result {
+      case .success(let url):
+        Issue.record("Expected pre-cancelled makeVideo task to throw CancellationError, got \(url)")
+      case .failure(let error):
+        #expect(error is CancellationError)
+      }
+
+      #expect(FileManager.default.fileExists(atPath: expectedURL.path) == false)
+    }
+
+    let customFilename = "precancelled_custom_timescale.mov"
+    let customExpectedURL = tempDir.appendingPathComponent(customFilename)
+    let customTask = Task<URL, any Error> {
+      withUnsafeCurrentTask { currentTask in
+        currentTask?.cancel()
+      }
+
+      return try await TestVideoFixtureFactory.makeCustomTimescaleVideo(
+        in: tempDir,
+        filename: customFilename,
+        frameCount: 10,
+        frameStep: 1_001,
+        videoTimescale: 30_000,
+        audioSampleRate: 44_100,
+        audioSampleCount: 14_700
+      )
+    }
+
+    let customResult = await customTask.result
+    switch customResult {
+    case .success(let url):
+      Issue.record(
+        "Expected pre-cancelled makeCustomTimescaleVideo task to throw CancellationError, got \(url)"
+      )
+    case .failure(let error):
+      #expect(error is CancellationError)
+    }
+
+    #expect(FileManager.default.fileExists(atPath: customExpectedURL.path) == false)
+  }
+
+  @Test("TestVideoFixtureFactory.makeVideo with audio survives rapid concurrent cancellation races without hanging or crashing")
+  func testVideoFixtureFactorySurvivesConcurrentCancellationRaces() async throws {
+    let tempDir = try TestVideoFixtureFactory.makeTempDirectory(
+      named: "FixtureConcurrentCancelTests"
+    )
+    defer {
+      try? FileManager.default.removeItem(at: tempDir)
+    }
+
+    for wave in 0..<5 {
+      var entries: [(expectedURL: URL, task: Task<URL, any Error>)] = []
+      for slot in 0..<4 {
+        let filename = "race_w\(wave)_s\(slot).mov"
+        let expectedURL = tempDir.appendingPathComponent(filename)
+        let clipDuration: TimeInterval
+        let clipFPS: Int32
+        if slot % 2 == 0 {
+          clipDuration = 0.05
+          clipFPS = 15
+        } else {
+          clipDuration = 1.2
+          clipFPS = 30
+        }
+
+        let task = Task<URL, any Error> {
+          return try await TestVideoFixtureFactory.makeVideo(
+            in: tempDir,
+            filename: filename,
+            size: CGSize(width: 160, height: 90),
+            duration: clipDuration,
+            fps: clipFPS,
+            includeAudio: true
+          )
+        }
+        entries.append((expectedURL: expectedURL, task: task))
+
+        if slot == 0 {
+          task.cancel()
+        }
+      }
+
+      await Task.yield()
+      entries[1].task.cancel()
+
+      try? await TaskSleepCompatibility.shared.sleep(milliseconds: 2)
+      entries[2].task.cancel()
+
+      try? await TaskSleepCompatibility.shared.sleep(milliseconds: 4)
+      entries[3].task.cancel()
+
+      for entry in entries {
+        let outcome = await entry.task.result
+        switch outcome {
+        case .success(let outputURL):
+          #expect(FileManager.default.fileExists(atPath: outputURL.path) == true)
+        case .failure(let error):
+          #expect(error is CancellationError)
+          #expect(FileManager.default.fileExists(atPath: entry.expectedURL.path) == false)
+        }
+      }
+    }
+
+    let sanityURL = try await TestVideoFixtureFactory.makeVideo(
+      in: tempDir,
+      filename: "post_race_sanity.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 0.3,
+      fps: 30,
+      includeAudio: true
+    )
+    let sanityAsset = AVURLAsset(url: sanityURL)
+    let videoTracks = try await sanityAsset.loadTracks(withMediaType: .video)
+    let audioTracks = try await sanityAsset.loadTracks(withMediaType: .audio)
+    #expect(videoTracks.count == 1)
+    #expect(audioTracks.count == 1)
+  }
 }
 
 private actor PreviewRebuildTestEngine: VideoMerging {
