@@ -81,6 +81,7 @@ struct ShareExtensionView: View {
     .sheet(isPresented: $viewModel.isShowingMontagePreview) {
       MontagePreviewView(
         inputs: viewModel.previewInputs,
+        inputsPublisher: viewModel.previewInputsPublisher,
         durationLabel: DurationFormatter.format(viewModel.estimatedOutputDuration),
         itemBuilder: {
           try await viewModel.makePreviewPlayerItem()

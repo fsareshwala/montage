@@ -2308,6 +2308,381 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     }
   }
 
+  @Test("ShareExtensionView delivers foreground setting and Slo-Mo updates to an open MontagePreviewView while detached under full-screen playback and ignores stale .task re-entry on full-screen exit")
+  @MainActor
+  func shareExtensionViewRebuildsDetachedFullScreenPreviewAndPreservesErrorOnFullScreenExit()
+    async throws
+  {
+    let dir = try TestVideoFixtureFactory.makeTempDirectory(
+      named: "DetachedFullScreenPreviewTests"
+    )
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let suiteName = "com.sareshwala.faraaz.montage.tests.fullscreen-preview.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    defaults.removePersistentDomain(forName: suiteName)
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let shareSettings = AppSettings(defaults: defaults)
+    shareSettings.transitionStyle = .none
+    shareSettings.autoTrimEnabled = false
+    shareSettings.autoTrimInterval = .fiveSeconds
+    let hostSettingsWriter = AppSettings(defaults: defaults)
+
+    let clip1URL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "detached_preview_1.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 3.0,
+      fps: 120,
+      color: .red,
+      includeAudio: true
+    )
+    let clip2URL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "detached_preview_2.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 3.0,
+      color: .blue,
+      includeAudio: true
+    )
+
+    let clip1 = ClipItem(
+      fileURL: clip1URL,
+      duration: 3.0,
+      naturalSize: CGSize(width: 160, height: 90),
+      nominalFrameRate: 120
+    )
+    let clip2 = ClipItem(
+      fileURL: clip2URL,
+      duration: 3.0,
+      naturalSize: CGSize(width: 160, height: 90)
+    )
+
+    let sloMoUnlocked = LockedValue(false)
+    let shouldFailPreviewBuild = LockedValue(false)
+    let previewBuildCount = LockedValue(0)
+    let sloMoSegments = [
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: .zero,
+          duration: CMTime(seconds: 3.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 6.0, preferredTimescale: 600)
+      ),
+    ]
+
+    let realEngine = VideoMergeEngine()
+    let previewEngine = PreviewRebuildTestEngine(
+      initialClips: [clip1, clip2],
+      realEngine: realEngine,
+      prepareHandler: { clips in
+        return clips.map { clip in
+          let withMetadata = clip.updatingPhotoAsset(
+            localIdentifier: "ASSET-\(clip.id.uuidString)",
+            creationDate: Date(timeIntervalSince1970: 1_700_000_000),
+            location: nil
+          )
+          if sloMoUnlocked.value, clip.id == clip1.id {
+            return withMetadata.updatingScaledSegments(sloMoSegments)
+          } else {
+            return withMetadata
+          }
+        }
+      },
+      previewBuildHook: {
+        previewBuildCount.withLock { count in
+          count += 1
+        }
+        if shouldFailPreviewBuild.value {
+          throw VideoMergeError.unreadableVideo
+        }
+      }
+    )
+
+    let viewModel = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: shareSettings,
+      engine: previewEngine,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+
+    let window: UIWindow
+    if let windowScene = UIApplication.shared.connectedScenes
+      .compactMap({ $0 as? UIWindowScene })
+      .first
+    {
+      window = UIWindow(windowScene: windowScene)
+    } else {
+      window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    }
+
+    window.overrideUserInterfaceStyle = .light
+    let rootHosting = UIHostingController(rootView: ShareExtensionView(viewModel: viewModel))
+    rootHosting.overrideUserInterfaceStyle = .light
+    window.rootViewController = rootHosting
+    window.makeKeyAndVisible()
+    rootHosting.loadViewIfNeeded()
+    rootHosting.view.layoutIfNeeded()
+    defer {
+      window.isHidden = true
+      window.rootViewController = nil
+    }
+
+    for _ in 0..<80 {
+      if !viewModel.isLoadingClips, viewModel.clipState.clips.count == 2 {
+        break
+      }
+
+      try await Task.sleep(nanoseconds: 10_000_000)
+    }
+
+    #expect(viewModel.isLoadingClips == false)
+    #expect(viewModel.clipState.clips.count == 2)
+
+    viewModel.presentMontagePreview()
+    #expect(viewModel.isShowingMontagePreview == true)
+
+    var presentedPreviewSheet: UIViewController?
+    var mountedPlayerController: AVPlayerViewController?
+    for _ in 0..<100 {
+      rootHosting.view.layoutIfNeeded()
+      if let sheet = rootHosting.presentedViewController {
+        presentedPreviewSheet = sheet
+        sheet.view.layoutIfNeeded()
+        if let foundPlayer = findAVPlayerViewController(in: sheet),
+          foundPlayer.player?.currentItem != nil
+        {
+          mountedPlayerController = foundPlayer
+          break
+        }
+      }
+
+      try await Task.sleep(nanoseconds: 15_000_000)
+    }
+
+    let previewSheetController = try #require(presentedPreviewSheet)
+    let playerController = try #require(mountedPlayerController)
+    let initialPlayer = try #require(playerController.player)
+    let initialItem = try #require(initialPlayer.currentItem)
+    let initialDuration = try await initialItem.asset.load(.duration)
+    #expect(abs(initialDuration.seconds - 6.0) < 0.05)
+    #expect(previewBuildCount.value == 1)
+    #expect(previewSheetController.view.window === window)
+
+    // 1. Expand the preview into `.fullScreen`, detaching `previewSheetController.view` from
+    // `UIWindow` so SwiftUI suspends `.compatibleOnChange(of: inputs)` on `MontagePreviewView`.
+    let transitionCoordinator = MockFullScreenTransitionCoordinator()
+    playerController.delegate?.playerViewController?(
+      playerController,
+      willBeginFullScreenPresentationWithAnimationCoordinator: transitionCoordinator
+    )
+    transitionCoordinator.runCompletions()
+
+    let fullScreenController = UIViewController()
+    fullScreenController.modalPresentationStyle = .fullScreen
+    await withCheckedContinuation { continuation in
+      playerController.present(fullScreenController, animated: false) {
+        continuation.resume()
+      }
+    }
+
+    #expect(previewSheetController.presentedViewController === fullScreenController)
+    #expect(previewSheetController.view.window == nil)
+
+    // 2. While `previewSheetController.view` is detached under `.fullScreen`, update shared host
+    // settings in App Group `UserDefaults` and post a foreground notification. The open preview
+    // must immediately rebuild via `ShareExtensionViewModel.previewInputsPublisher`.
+    hostSettingsWriter.transitionStyle = .crossDissolve
+    NotificationCenter.default.post(
+      name: UIApplication.willEnterForegroundNotification,
+      object: nil
+    )
+
+    for _ in 0..<80 {
+      if previewBuildCount.value >= 2,
+        let replacementPlayer = playerController.player,
+        replacementPlayer !== initialPlayer,
+        replacementPlayer.currentItem != nil
+      {
+        break
+      }
+
+      try await Task.sleep(nanoseconds: 15_000_000)
+    }
+
+    #expect(previewSheetController.view.window == nil)
+    #expect(previewBuildCount.value == 2)
+    let crossDissolvePlayer = try #require(playerController.player)
+    #expect(crossDissolvePlayer !== initialPlayer)
+    let crossDissolveItem = try #require(crossDissolvePlayer.currentItem)
+    let crossDissolveDuration = try await crossDissolveItem.asset.load(.duration)
+    #expect(abs(crossDissolveDuration.seconds - 5.5) < 0.05)
+
+    // 3. Still detached under `.fullScreen` with host settings untouched, unlock PhotoKit Slo-Mo
+    // metadata on foreground return; `scheduleForegroundPhotoResolutionIfNeeded()` alone publishes
+    // updated `PreviewInputs` and rebuilds to the 8.5s Slo-Mo composition.
+    sloMoUnlocked.value = true
+    previewEngine.setPhotoAuthorizationStatus(.limited)
+    NotificationCenter.default.post(
+      name: UIApplication.willEnterForegroundNotification,
+      object: nil
+    )
+
+    for _ in 0..<80 {
+      if previewBuildCount.value >= 3,
+        let replacementPlayer = playerController.player,
+        replacementPlayer !== crossDissolvePlayer,
+        replacementPlayer.currentItem != nil
+      {
+        break
+      }
+
+      try await Task.sleep(nanoseconds: 15_000_000)
+    }
+
+    #expect(previewSheetController.view.window == nil)
+    #expect(previewBuildCount.value == 3)
+    let sloMoPlayer = try #require(playerController.player)
+    #expect(sloMoPlayer !== crossDissolvePlayer)
+    let sloMoItem = try #require(sloMoPlayer.currentItem)
+    let sloMoDuration = try await sloMoItem.asset.load(.duration)
+    #expect(abs(sloMoDuration.seconds - 8.5) < 0.08)
+
+    // 4. Fail a subsequent foreground rebuild while `.fullScreen` is active: `.fullScreen` must
+    // auto-dismiss back to the inline sheet and re-attaching `previewSheetController.view` must NOT
+    // re-fire a stale `.task` rebuild or wipe out `Preview Unavailable`.
+    shouldFailPreviewBuild.value = true
+    hostSettingsWriter.transitionStyle = .dipToBlack
+    NotificationCenter.default.post(
+      name: UIApplication.willEnterForegroundNotification,
+      object: nil
+    )
+
+    for _ in 0..<80 {
+      if previewBuildCount.value >= 4,
+        previewSheetController.presentedViewController == nil
+      {
+        break
+      }
+
+      try await Task.sleep(nanoseconds: 15_000_000)
+    }
+
+    previewSheetController.view.layoutIfNeeded()
+    try await Task.sleep(nanoseconds: 60_000_000)
+    previewSheetController.view.layoutIfNeeded()
+
+    #expect(previewBuildCount.value == 4)
+    #expect(previewSheetController.presentedViewController == nil)
+    #expect(previewSheetController.view.window === window)
+    #expect(playerController.player == nil)
+    #expect(viewModel.isShowingMontagePreview == true)
+    #expect(
+      findFirstSubview(ofType: UIActivityIndicatorView.self, in: previewSheetController.view) == nil
+    )
+    let unavailableNavBar = try #require(
+      findFirstSubview(ofType: UINavigationBar.self, in: previewSheetController.view)
+    )
+    #expect(unavailableNavBar.traitCollection.userInterfaceStyle == .light)
+
+    viewModel.dismissMontagePreview()
+    for _ in 0..<60 {
+      if rootHosting.presentedViewController == nil {
+        break
+      }
+
+      try await Task.sleep(nanoseconds: 15_000_000)
+    }
+
+    // 5. Standalone `MontagePreviewView` whose `inputs` prop genuinely mutates while detached
+    // (without any publisher or imperative `updateInputs` call) still catches up on `.fullScreen`
+    // exit when `.task` re-fires with `inputs != lastObservedViewInputs`.
+    let standaloneBuildCount = LockedValue(0)
+    let standaloneInitial = PreviewInputs(
+      clips: [clip2],
+      configuration: MergeConfiguration(transitionStyle: .none)
+    )
+    let standaloneMutated = PreviewInputs(
+      clips: [clip2],
+      configuration: MergeConfiguration(transitionStyle: .slide)
+    )
+    let standaloneModel = MontagePreviewViewModel(initialInputs: standaloneInitial) {
+      standaloneBuildCount.withLock { count in
+        count += 1
+      }
+      return AVPlayerItem(url: clip2URL)
+    }
+    var standaloneInputs = standaloneInitial
+    let makeStandaloneView = { () -> MontagePreviewView in
+      return MontagePreviewView(
+        previewModel: standaloneModel,
+        inputs: standaloneInputs,
+        durationLabel: "0:03",
+        onDismiss: {}
+      )
+    }
+    let standaloneHosting = UIHostingController(rootView: makeStandaloneView())
+    await withCheckedContinuation { continuation in
+      rootHosting.present(standaloneHosting, animated: false) {
+        continuation.resume()
+      }
+    }
+
+    for _ in 0..<40 {
+      if standaloneModel.player != nil {
+        break
+      }
+
+      try await Task.sleep(nanoseconds: 10_000_000)
+    }
+
+    #expect(standaloneBuildCount.value == 1)
+    #expect(standaloneModel.activeInputs == standaloneInitial)
+
+    let detachedOverlay = UIViewController()
+    detachedOverlay.modalPresentationStyle = .fullScreen
+    await withCheckedContinuation { continuation in
+      standaloneHosting.present(detachedOverlay, animated: false) {
+        continuation.resume()
+      }
+    }
+    #expect(standaloneHosting.view.window == nil)
+
+    standaloneInputs = standaloneMutated
+    standaloneHosting.rootView = makeStandaloneView()
+
+    await withCheckedContinuation { continuation in
+      detachedOverlay.dismiss(animated: false) {
+        continuation.resume()
+      }
+    }
+    standaloneHosting.view.layoutIfNeeded()
+    for _ in 0..<40 {
+      if standaloneBuildCount.value >= 2, !standaloneModel.isLoading {
+        break
+      }
+
+      try await Task.sleep(nanoseconds: 10_000_000)
+    }
+
+    #expect(standaloneBuildCount.value == 2)
+    #expect(standaloneModel.activeInputs == standaloneMutated)
+    #expect(standaloneModel.player != nil)
+
+    await withCheckedContinuation { continuation in
+      standaloneHosting.dismiss(animated: false) {
+        continuation.resume()
+      }
+    }
+  }
+
   @Test("ClipPreviewViewController and MontagePreviewView enforce dark high-contrast foreground traits over black canvases in Light Mode while keeping Preview Unavailable adaptive")
   @MainActor
   func lightModePreviewCanvasesResolveDarkHighContrastForegroundColors() async throws {
@@ -2570,16 +2945,19 @@ private actor PreviewRebuildTestEngine: VideoMerging {
   private let initialClips: [ClipItem]
   private let realEngine: VideoMergeEngine
   private let prepareHandler: @Sendable ([ClipItem]) async throws -> [ClipItem]
+  private let previewBuildHook: (@Sendable () async throws -> Void)?
   private let authStatusBox = LockedValue<PHAuthorizationStatus>(.denied)
 
   init(
     initialClips: [ClipItem],
     realEngine: VideoMergeEngine,
-    prepareHandler: @escaping @Sendable ([ClipItem]) async throws -> [ClipItem]
+    prepareHandler: @escaping @Sendable ([ClipItem]) async throws -> [ClipItem],
+    previewBuildHook: (@Sendable () async throws -> Void)? = nil
   ) {
     self.initialClips = initialClips
     self.realEngine = realEngine
     self.prepareHandler = prepareHandler
+    self.previewBuildHook = previewBuildHook
   }
 
   nonisolated func setPhotoAuthorizationStatus(_ status: PHAuthorizationStatus) {
@@ -2615,6 +2993,7 @@ private actor PreviewRebuildTestEngine: VideoMerging {
     clips: [ClipItem],
     configuration: MergeConfiguration
   ) async throws -> PreviewCompositionSpec {
+    try await previewBuildHook?()
     return try await realEngine.makePreviewComposition(
       clips: clips,
       configuration: configuration

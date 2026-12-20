@@ -121,13 +121,19 @@ final class ShareExtensionViewModel: ObservableObject {
       } else {
         pendingCleanupClipsBox.value = clipState.allLoadedClips
       }
+
+      publishPreviewInputsIfNeeded()
     }
   }
   @Published var isLoadingClips = true
   @Published var isAddingClips = false
   @Published var isShowingVideoPicker = false
   @Published var isShowingMontagePreview = false
-  @Published var isAutoTrimEnabledForMerge: Bool
+  @Published var isAutoTrimEnabledForMerge: Bool {
+    didSet {
+      publishPreviewInputsIfNeeded()
+    }
+  }
   @Published var loadedCount = 0
   @Published var totalToLoad = 0
   @Published var mergePhase: MergePhase?
@@ -196,6 +202,8 @@ final class ShareExtensionViewModel: ObservableObject {
   private var everHadHeavyTrimWarning = false
   private var hasStartedInitialLoad = false
   private var hasFinalizedSession = false
+  private var lastPublishedPreviewInputs: PreviewInputs?
+  private let previewInputsSubject = PassthroughSubject<PreviewInputs, Never>()
 
   init(
     extensionItems: [NSExtensionItem],
@@ -343,6 +351,10 @@ final class ShareExtensionViewModel: ObservableObject {
     PreviewInputs(clips: clipState.clips, configuration: configuration)
   }
 
+  var previewInputsPublisher: AnyPublisher<PreviewInputs, Never> {
+    previewInputsSubject.eraseToAnyPublisher()
+  }
+
   var displayedErrorMessage: String? {
     errorMessage ?? clipState.noticeMessage(for: configuration)
   }
@@ -407,6 +419,7 @@ final class ShareExtensionViewModel: ObservableObject {
     }
 
     syncUnresolvedHighFrameRateSingleClipFlag()
+    publishPreviewInputsIfNeeded()
     objectWillChange.send()
     if hasStartedInitialLoad, !isLoadingClips {
       analytics.syncSettingsProperties(from: settings.makeConfiguration())
@@ -589,6 +602,7 @@ final class ShareExtensionViewModel: ObservableObject {
         estimatedDuration: estimatedOutputDuration
       )
     )
+    lastPublishedPreviewInputs = previewInputs
     isShowingMontagePreview = true
   }
 
@@ -1498,6 +1512,20 @@ final class ShareExtensionViewModel: ObservableObject {
   private func makeEffectiveConfiguration() -> MergeConfiguration {
     let base = settings.makeConfiguration()
     return base.withAutoTrimEnabled(isAutoTrimEnabledForMerge)
+  }
+
+  private func publishPreviewInputsIfNeeded() {
+    guard !hasFinalizedSession else {
+      return
+    }
+
+    let currentInputs = previewInputs
+    if lastPublishedPreviewInputs == currentInputs {
+      return
+    }
+
+    lastPublishedPreviewInputs = currentInputs
+    previewInputsSubject.send(currentInputs)
   }
 
   private func clampLoadedClips(_ clips: [ClipItem], limit: Int) -> [ClipItem] {
