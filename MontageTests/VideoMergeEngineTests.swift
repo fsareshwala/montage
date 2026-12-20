@@ -3255,167 +3255,17 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     audioSampleRate: Int,
     audioSampleCount: Int
   ) async throws -> URL {
-    let outputURL = directory.appendingPathComponent(filename)
-    try? FileManager.default.removeItem(at: outputURL)
-
-    let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
-    let videoInput = AVAssetWriterInput(
-      mediaType: .video,
-      outputSettings: [
-        AVVideoCodecKey: AVVideoCodecType.h264,
-        AVVideoWidthKey: 160,
-        AVVideoHeightKey: 90,
-      ]
+    return try await TestVideoFixtureFactory.makeCustomTimescaleVideo(
+      in: directory,
+      filename: filename,
+      size: CGSize(width: 160, height: 90),
+      frameCount: frameCount,
+      frameStep: frameStep,
+      videoTimescale: videoTimescale,
+      transform: transform,
+      audioSampleRate: audioSampleRate,
+      audioSampleCount: audioSampleCount
     )
-    videoInput.mediaTimeScale = videoTimescale
-    videoInput.transform = transform
-
-    let audioInput = AVAssetWriterInput(
-      mediaType: .audio,
-      outputSettings: [
-        AVFormatIDKey: kAudioFormatMPEG4AAC,
-        AVSampleRateKey: audioSampleRate,
-        AVNumberOfChannelsKey: 1,
-        AVEncoderBitRateKey: 64_000,
-      ]
-    )
-    let adaptor = AVAssetWriterInputPixelBufferAdaptor(
-      assetWriterInput: videoInput,
-      sourcePixelBufferAttributes: nil
-    )
-    writer.add(videoInput)
-    writer.add(audioInput)
-
-    guard writer.startWriting() else {
-      throw VideoMergeError.exportFailed(
-        writer.error?.localizedDescription ?? "startWriting failed"
-      )
-    }
-
-    writer.startSession(atSourceTime: .zero)
-
-    var pixelBufferOut: CVPixelBuffer?
-    let cvStatus = CVPixelBufferCreate(
-      kCFAllocatorDefault,
-      160,
-      90,
-      kCVPixelFormatType_32BGRA,
-      nil,
-      &pixelBufferOut
-    )
-    let pixelBuffer = try #require(pixelBufferOut)
-    #expect(cvStatus == kCVReturnSuccess)
-
-    var asbd = AudioStreamBasicDescription(
-      mSampleRate: Float64(audioSampleRate),
-      mFormatID: kAudioFormatLinearPCM,
-      mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
-      mBytesPerPacket: 2,
-      mFramesPerPacket: 1,
-      mBytesPerFrame: 2,
-      mChannelsPerFrame: 1,
-      mBitsPerChannel: 16,
-      mReserved: 0
-    )
-    var formatDescOut: CMAudioFormatDescription?
-    let fmtStatus = CMAudioFormatDescriptionCreate(
-      allocator: kCFAllocatorDefault,
-      asbd: &asbd,
-      layoutSize: 0,
-      layout: nil,
-      magicCookieSize: 0,
-      magicCookie: nil,
-      extensions: nil,
-      formatDescriptionOut: &formatDescOut
-    )
-    let formatDesc = try #require(formatDescOut)
-    #expect(fmtStatus == noErr)
-
-    let byteCount = audioSampleCount * 2
-    var blockOut: CMBlockBuffer?
-    _ = CMBlockBufferCreateWithMemoryBlock(
-      allocator: kCFAllocatorDefault,
-      memoryBlock: nil,
-      blockLength: byteCount,
-      blockAllocator: kCFAllocatorDefault,
-      customBlockSource: nil,
-      offsetToData: 0,
-      dataLength: byteCount,
-      flags: 0,
-      blockBufferOut: &blockOut
-    )
-    let blockBuffer = try #require(blockOut)
-    _ = CMBlockBufferFillDataBytes(
-      with: 0,
-      blockBuffer: blockBuffer,
-      offsetIntoDestination: 0,
-      dataLength: byteCount
-    )
-
-    var sampleOut: CMSampleBuffer?
-    _ = CMAudioSampleBufferCreateReadyWithPacketDescriptions(
-      allocator: kCFAllocatorDefault,
-      dataBuffer: blockBuffer,
-      formatDescription: formatDesc,
-      sampleCount: audioSampleCount,
-      presentationTimeStamp: .zero,
-      packetDescriptions: nil,
-      sampleBufferOut: &sampleOut
-    )
-    let sampleBuffer = try #require(sampleOut)
-
-    let videoBox = UncheckedSendableBox(videoInput)
-    let adaptorBox = UncheckedSendableBox(adaptor)
-    let pixelBox = UncheckedSendableBox(pixelBuffer)
-    let audioBox = UncheckedSendableBox(audioInput)
-    let sampleBox = UncheckedSendableBox(sampleBuffer)
-
-    await withTaskGroup(of: Void.self) { group in
-      group.addTask {
-        let queue = DispatchQueue(label: "CustomTimescaleFixture.video")
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-          var index = 0
-          var finished = false
-          videoBox.value.requestMediaDataWhenReady(on: queue) {
-            while videoBox.value.isReadyForMoreMediaData && index < frameCount {
-              let pts = CMTime(value: CMTimeValue(index) * frameStep, timescale: videoTimescale)
-              _ = adaptorBox.value.append(pixelBox.value, withPresentationTime: pts)
-              index += 1
-            }
-
-            if index >= frameCount, !finished {
-              finished = true
-              videoBox.value.markAsFinished()
-              continuation.resume()
-            }
-          }
-        }
-      }
-
-      group.addTask {
-        let queue = DispatchQueue(label: "CustomTimescaleFixture.audio")
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-          var appended = false
-          var finished = false
-          audioBox.value.requestMediaDataWhenReady(on: queue) {
-            if !appended, audioBox.value.isReadyForMoreMediaData {
-              appended = true
-              _ = audioBox.value.append(sampleBox.value)
-            }
-
-            if appended, !finished {
-              finished = true
-              audioBox.value.markAsFinished()
-              continuation.resume()
-            }
-          }
-        }
-      }
-    }
-
-    await writer.finishWriting()
-    #expect(writer.status == .completed)
-    return outputURL
   }
 
   // MARK: - Protected Source Cleanup, Live Photos, Audio Leveling, Mute, Slo-Mo, HDR, & Preview
@@ -5384,8 +5234,10 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     let loadTask = Task {
       try await engine.loadClips(from: [delayedMovieProvider], assetIdentifiers: [nil])
     }
-    var fileIterator = fileStartedStream.makeAsyncIterator()
-    _ = await fileIterator.next()
+    await awaitStreamSignalForTesting(
+      from: fileStartedStream,
+      description: "delayedMovieProvider loadFileRepresentation start"
+    )
 
     loadTask.cancel()
     await #expect(throws: CancellationError.self) {
@@ -5420,8 +5272,10 @@ extension MediaPipelineTests.VideoMergeEngineTests {
         destinationDirectory: dir
       )
     }
-    var liveIterator = liveStartedStream.makeAsyncIterator()
-    _ = await liveIterator.next()
+    await awaitStreamSignalForTesting(
+      from: liveStartedStream,
+      description: "delayedLiveProvider loadObject start"
+    )
 
     liveTask.cancel()
     await #expect(throws: CancellationError.self) {
@@ -5451,8 +5305,10 @@ extension MediaPipelineTests.VideoMergeEngineTests {
         }
       )
     }
-    var sloMoIterator = sloMoStartedStream.makeAsyncIterator()
-    _ = await sloMoIterator.next()
+    await awaitStreamSignalForTesting(
+      from: sloMoStartedStream,
+      description: "requestVideoAssetWithCancellation post-bind start"
+    )
 
     postBindTask.cancel()
     let postBindResult = await postBindTask.value
@@ -5488,8 +5344,10 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     preBindTaskRef.value = preBindTask
     preBindProceedContinuation.yield()
 
-    var preBindIterator = preBindReadyStream.makeAsyncIterator()
-    _ = await preBindIterator.next()
+    await awaitStreamSignalForTesting(
+      from: preBindReadyStream,
+      description: "requestVideoAssetWithCancellation pre-bind ready"
+    )
     let preBindResult = await preBindTask.value
     #expect(preBindResult == nil)
     #expect(preBindCancelledIDs.value == [99])
@@ -5579,8 +5437,10 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     let prepareTask = Task {
       try await engine.prepareClipsForMerge(clips: [rawHFRClip])
     }
-    var prepareEnteredIterator = prepareEnteredStream.makeAsyncIterator()
-    _ = await prepareEnteredIterator.next()
+    await awaitStreamSignalForTesting(
+      from: prepareEnteredStream,
+      description: "prepareClipsForMerge loadSloMoSegments entry"
+    )
 
     prepareTask.cancel()
     prepareReleaseContinuation.yield()
@@ -5602,8 +5462,10 @@ extension MediaPipelineTests.VideoMergeEngineTests {
         configuration: autoTrim15Config
       )
     }
-    var mergeEnteredIterator = mergeEnteredStream.makeAsyncIterator()
-    _ = await mergeEnteredIterator.next()
+    await awaitStreamSignalForTesting(
+      from: mergeEnteredStream,
+      description: "mergeAndSave loadSloMoSegments entry"
+    )
 
     mergeTask.cancel()
     mergeReleaseContinuation.yield()

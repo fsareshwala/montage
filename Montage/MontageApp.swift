@@ -27,7 +27,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     WindowGroup {
       ContentView()
         .task {
-          guard !AppSettings.isRunningInPreviews else {
+          guard !AppSettings.isRunningInPreviews, !AppSettings.isRunningInTests else {
             return
           }
 

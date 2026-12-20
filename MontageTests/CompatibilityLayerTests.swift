@@ -192,86 +192,92 @@ extension MediaPipelineTests.CompatibilityLayerTests {
   @Test("Real ClipRowContentView grows when reconfigure unhides an orientation warning badge")
   @MainActor
   func realClipRowCellGrowsWhenReconfigureUnhidesOrientationBadge() async {
-    let layout = UICollectionViewCompositionalLayout { _, layoutEnvironment in
-      let config = UICollectionLayoutListConfiguration(appearance: .insetGrouped)
-      return NSCollectionLayoutSection.list(using: config, layoutEnvironment: layoutEnvironment)
-    }
+    await TestWindowSceneCoordinator.withExclusiveAccess {
+      let layout = UICollectionViewCompositionalLayout { _, layoutEnvironment in
+        let config = UICollectionLayoutListConfiguration(appearance: .insetGrouped)
+        return NSCollectionLayoutSection.list(using: config, layoutEnvironment: layoutEnvironment)
+      }
 
-    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
-    let collectionView = UICollectionView(frame: window.bounds, collectionViewLayout: layout)
-    ListCellBackgroundCompatibility.shared.enableSelfSizingInvalidation(on: collectionView)
-    window.addSubview(collectionView)
-    window.makeKeyAndVisible()
+      let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
+      let collectionView = UICollectionView(frame: window.bounds, collectionViewLayout: layout)
+      ListCellBackgroundCompatibility.shared.enableSelfSizingInvalidation(on: collectionView)
+      window.addSubview(collectionView)
+      window.makeKeyAndVisible()
+      defer {
+        collectionView.removeFromSuperview()
+        window.isHidden = true
+      }
 
-    let clip = ClipItem(
-      fileURL: URL(fileURLWithPath: "/tmp/reconfigure_test.mov"),
-      duration: 6.0,
-      naturalSize: CGSize(width: 1080, height: 1920),
-      preferredTransform: .identity,
-      creationDate: Date(timeIntervalSince1970: 1_735_689_600)
-    )
-    let trimImpact = ClipTrimImpact(
-      clipID: clip.id,
-      clipPosition: 1,
-      originalDuration: 6.0,
-      trimmedDuration: 5.2,
-      trimmedFraction: 0.87,
-      isCompletelyRemoved: false
-    )
-
-    var isOrientationMismatched = false
-
-    let registration = UICollectionView.CellRegistration<UICollectionViewListCell, UUID> {
-      cell, _, _ in
-      cell.contentConfiguration = ClipRowContentConfiguration(
-        orderIndex: 1,
-        clip: clip,
-        isOrientationMismatched: isOrientationMismatched,
-        showsReferenceOrientation: false,
-        trimImpact: trimImpact
+      let clip = ClipItem(
+        fileURL: URL(fileURLWithPath: "/tmp/reconfigure_test.mov"),
+        duration: 6.0,
+        naturalSize: CGSize(width: 1080, height: 1920),
+        preferredTransform: .identity,
+        creationDate: Date(timeIntervalSince1970: 1_735_689_600)
       )
-      cell.invalidateIntrinsicContentSize()
-    }
-
-    let dataSource = UICollectionViewDiffableDataSource<Int, UUID>(
-      collectionView: collectionView
-    ) { collectionView, indexPath, item in
-      collectionView.dequeueConfiguredReusableCell(
-        using: registration,
-        for: indexPath,
-        item: item
+      let trimImpact = ClipTrimImpact(
+        clipID: clip.id,
+        clipPosition: 1,
+        originalDuration: 6.0,
+        trimmedDuration: 5.2,
+        trimmedFraction: 0.87,
+        isCompletelyRemoved: false
       )
+
+      var isOrientationMismatched = false
+
+      let registration = UICollectionView.CellRegistration<UICollectionViewListCell, UUID> {
+        cell, _, _ in
+        cell.contentConfiguration = ClipRowContentConfiguration(
+          orderIndex: 1,
+          clip: clip,
+          isOrientationMismatched: isOrientationMismatched,
+          showsReferenceOrientation: false,
+          trimImpact: trimImpact
+        )
+        cell.invalidateIntrinsicContentSize()
+      }
+
+      let dataSource = UICollectionViewDiffableDataSource<Int, UUID>(
+        collectionView: collectionView
+      ) { collectionView, indexPath, item in
+        return collectionView.dequeueConfiguredReusableCell(
+          using: registration,
+          for: indexPath,
+          item: item
+        )
+      }
+
+      var initialSnapshot = NSDiffableDataSourceSnapshot<Int, UUID>()
+      initialSnapshot.appendSections([0])
+      initialSnapshot.appendItems([clip.id], toSection: 0)
+      await dataSource.apply(initialSnapshot, animatingDifferences: false)
+      collectionView.layoutIfNeeded()
+
+      let indexPath = IndexPath(item: 0, section: 0)
+      let initialCell = collectionView.cellForItem(at: indexPath)
+      let initialHeight = initialCell?.bounds.height ?? 0
+      #expect(initialHeight > 0)
+
+      isOrientationMismatched = true
+      var updatedSnapshot = dataSource.snapshot()
+      updatedSnapshot.reconfigureItems([clip.id])
+      await dataSource.apply(updatedSnapshot, animatingDifferences: true)
+      ListCellBackgroundCompatibility.shared.invalidateLayoutIfNeededAfterReconfigure(
+        on: collectionView
+      )
+      collectionView.layoutIfNeeded()
+
+      let updatedCell = collectionView.cellForItem(at: indexPath)
+      let updatedHeight = updatedCell?.bounds.height ?? 0
+      let rowView = updatedCell?.contentView as? ClipRowContentView
+      #expect(updatedHeight > initialHeight)
+      #expect(rowView != nil)
+      #expect(rowView?.orientationStack.isHidden == false)
+      #expect((rowView?.orientationStack.frame.height ?? 0) > 0)
+      #expect(rowView?.trimStack.isHidden == false)
+      #expect((rowView?.trimStack.frame.height ?? 0) > 0)
     }
-
-    var initialSnapshot = NSDiffableDataSourceSnapshot<Int, UUID>()
-    initialSnapshot.appendSections([0])
-    initialSnapshot.appendItems([clip.id], toSection: 0)
-    await dataSource.apply(initialSnapshot, animatingDifferences: false)
-    collectionView.layoutIfNeeded()
-
-    let indexPath = IndexPath(item: 0, section: 0)
-    let initialCell = collectionView.cellForItem(at: indexPath)
-    let initialHeight = initialCell?.bounds.height ?? 0
-    #expect(initialHeight > 0)
-
-    isOrientationMismatched = true
-    var updatedSnapshot = dataSource.snapshot()
-    updatedSnapshot.reconfigureItems([clip.id])
-    await dataSource.apply(updatedSnapshot, animatingDifferences: true)
-    ListCellBackgroundCompatibility.shared.invalidateLayoutIfNeededAfterReconfigure(
-      on: collectionView
-    )
-    collectionView.layoutIfNeeded()
-
-    let updatedCell = collectionView.cellForItem(at: indexPath)
-    let updatedHeight = updatedCell?.bounds.height ?? 0
-    let rowView = updatedCell?.contentView as? ClipRowContentView
-    #expect(updatedHeight > initialHeight)
-    #expect(rowView != nil)
-    #expect(rowView?.orientationStack.isHidden == false)
-    #expect((rowView?.orientationStack.frame.height ?? 0) > 0)
-    #expect(rowView?.trimStack.isHidden == false)
-    #expect((rowView?.trimStack.frame.height ?? 0) > 0)
   }
 
   @Test("ClipRowContentConfiguration equality and ClipRowContentView cover thumbnail and reference badges")
@@ -391,104 +397,113 @@ extension MediaPipelineTests.CompatibilityLayerTests {
 
   @Test("BannerContentView renders title/message variants, pill actions, and accessibility layout")
   @MainActor
-  func bannerContentViewVariantsAndActions() throws {
-    var prominentTapped = 0
-    var secondaryTapped = 0
+  func bannerContentViewVariantsAndActions() async throws {
+    try await TestWindowSceneCoordinator.withExclusiveAccess {
+      var prominentTapped = 0
+      var secondaryTapped = 0
 
-    let withActionsConfig = BannerContentConfiguration(
-      symbolName: "exclamationmark.triangle.fill",
-      iconColor: .systemOrange,
-      title: "Heavy Auto-Trim",
-      message: "Auto-Trim will trim 60% of Clip 2.",
-      actions: [
-        BannerAction(
-          title: "Add Video",
-          systemImage: "plus",
-          isProminent: true,
-          showsActivityIndicator: false,
-          isEnabled: true
-        ) {
-          prominentTapped += 1
-        },
-        BannerAction(
-          title: "Skip Auto-Trim",
-          systemImage: "scissors",
-          isProminent: false,
-          showsActivityIndicator: true,
-          isEnabled: false
-        ) {
-          secondaryTapped += 1
-        },
-      ]
-    )
+      let withActionsConfig = BannerContentConfiguration(
+        symbolName: "exclamationmark.triangle.fill",
+        iconColor: .systemOrange,
+        title: "Heavy Auto-Trim",
+        message: "Auto-Trim will trim 60% of Clip 2.",
+        actions: [
+          BannerAction(
+            title: "Add Video",
+            systemImage: "plus",
+            isProminent: true,
+            showsActivityIndicator: false,
+            isEnabled: true
+          ) {
+            prominentTapped += 1
+          },
+          BannerAction(
+            title: "Skip Auto-Trim",
+            systemImage: "scissors",
+            isProminent: false,
+            showsActivityIndicator: true,
+            isEnabled: false
+          ) {
+            secondaryTapped += 1
+          },
+        ]
+      )
 
-    let updated = withActionsConfig.updated(for: UICellConfigurationState(traitCollection: .current))
-    let bannerView = try #require(updated.makeContentView() as? BannerContentView)
-    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 360, height: 240))
-    bannerView.frame = CGRect(x: 0, y: 0, width: 360, height: 140)
-    window.addSubview(bannerView)
-    window.makeKeyAndVisible()
-    bannerView.layoutIfNeeded()
+      let updated = withActionsConfig.updated(
+        for: UICellConfigurationState(traitCollection: .current)
+      )
+      let bannerView = try #require(updated.makeContentView() as? BannerContentView)
+      let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 360, height: 240))
+      bannerView.frame = CGRect(x: 0, y: 0, width: 360, height: 140)
+      window.addSubview(bannerView)
+      window.makeKeyAndVisible()
+      defer {
+        bannerView.removeFromSuperview()
+        window.isHidden = true
+      }
 
-    #expect(bannerView.titleLabel.isHidden == false)
-    #expect(bannerView.titleLabel.text == "Heavy Auto-Trim")
-    #expect(bannerView.messageLabel.text == "Auto-Trim will trim 60% of Clip 2.")
-    #expect(bannerView.actionsStack.isHidden == false)
-    #expect(bannerView.actionsStack.arrangedSubviews.count == 2)
-    #expect(bannerView.isAccessibilityElement == false)
-    #expect(bannerView.accessibilityLabel == nil)
-
-    if #available(iOS 17, *) {
-      bannerView.traitOverrides.preferredContentSizeCategory = .accessibilityLarge
-      bannerView.updateTraitsIfNeeded()
-      bannerView.setNeedsLayout()
       bannerView.layoutIfNeeded()
-      #expect(bannerView.actionsStack.axis == .vertical)
-      #expect(bannerView.actionsStack.alignment == .leading)
 
-      bannerView.traitOverrides.preferredContentSizeCategory = .large
-      bannerView.updateTraitsIfNeeded()
-      bannerView.setNeedsLayout()
-      bannerView.layoutIfNeeded()
-      #expect(bannerView.actionsStack.axis == .horizontal)
-      #expect(bannerView.actionsStack.alignment == .center)
+      #expect(bannerView.titleLabel.isHidden == false)
+      #expect(bannerView.titleLabel.text == "Heavy Auto-Trim")
+      #expect(bannerView.messageLabel.text == "Auto-Trim will trim 60% of Clip 2.")
+      #expect(bannerView.actionsStack.isHidden == false)
+      #expect(bannerView.actionsStack.arrangedSubviews.count == 2)
+      #expect(bannerView.isAccessibilityElement == false)
+      #expect(bannerView.accessibilityLabel == nil)
+
+      if #available(iOS 17, *) {
+        bannerView.traitOverrides.preferredContentSizeCategory = .accessibilityLarge
+        bannerView.updateTraitsIfNeeded()
+        bannerView.setNeedsLayout()
+        bannerView.layoutIfNeeded()
+        #expect(bannerView.actionsStack.axis == .vertical)
+        #expect(bannerView.actionsStack.alignment == .leading)
+
+        bannerView.traitOverrides.preferredContentSizeCategory = .large
+        bannerView.updateTraitsIfNeeded()
+        bannerView.setNeedsLayout()
+        bannerView.layoutIfNeeded()
+        #expect(bannerView.actionsStack.axis == .horizontal)
+        #expect(bannerView.actionsStack.alignment == .center)
+      }
+
+      let buttons = bannerView.actionsStack.arrangedSubviews.compactMap { $0 as? UIButton }
+      #expect(buttons.count == 2)
+      #expect(buttons[0].isEnabled == true)
+      #expect(buttons[1].isEnabled == false)
+      buttons[0].sendActions(for: .primaryActionTriggered)
+      #expect(prominentTapped == 1)
+      #expect(secondaryTapped == 0)
+
+      // Reconfigure to a titled banner with no actions.
+      bannerView.configuration = BannerContentConfiguration(
+        symbolName: "exclamationmark.triangle.fill",
+        iconColor: .systemOrange,
+        title: "Incompatible Orientations",
+        message: "1 clip has a different orientation.",
+        actions: []
+      )
+      #expect(bannerView.actionsStack.isHidden == true)
+      #expect(bannerView.isAccessibilityElement == true)
+      #expect(
+        bannerView.accessibilityLabel
+          == "Incompatible Orientations. 1 clip has a different orientation."
+      )
+
+      // Reconfigure to a message-only error banner (no title, no actions).
+      bannerView.configuration = BannerContentConfiguration(
+        symbolName: "exclamationmark.triangle.fill",
+        iconColor: .systemOrange,
+        title: nil,
+        message: "Select at least 2 videos to merge.",
+        actions: []
+      )
+      #expect(bannerView.titleLabel.isHidden == true)
+      #expect(bannerView.actionsStack.isHidden == true)
+      #expect(bannerView.isAccessibilityElement == true)
+      #expect(bannerView.accessibilityLabel == "Select at least 2 videos to merge.")
     }
-
-    let buttons = bannerView.actionsStack.arrangedSubviews.compactMap { $0 as? UIButton }
-    #expect(buttons.count == 2)
-    #expect(buttons[0].isEnabled == true)
-    #expect(buttons[1].isEnabled == false)
-    buttons[0].sendActions(for: .primaryActionTriggered)
-    #expect(prominentTapped == 1)
-    #expect(secondaryTapped == 0)
-
-    // Reconfigure to a titled banner with no actions.
-    bannerView.configuration = BannerContentConfiguration(
-      symbolName: "exclamationmark.triangle.fill",
-      iconColor: .systemOrange,
-      title: "Incompatible Orientations",
-      message: "1 clip has a different orientation.",
-      actions: []
-    )
-    #expect(bannerView.actionsStack.isHidden == true)
-    #expect(bannerView.isAccessibilityElement == true)
-    #expect(
-      bannerView.accessibilityLabel
-        == "Incompatible Orientations. 1 clip has a different orientation."
-    )
-
-    // Reconfigure to a message-only error banner (no title, no actions).
-    bannerView.configuration = BannerContentConfiguration(
-      symbolName: "exclamationmark.triangle.fill",
-      iconColor: .systemOrange,
-      title: nil,
-      message: "Select at least 2 videos to merge.",
-      actions: []
-    )
-    #expect(bannerView.titleLabel.isHidden == true)
-    #expect(bannerView.actionsStack.isHidden == true)
-    #expect(bannerView.isAccessibilityElement == true)
-    #expect(bannerView.accessibilityLabel == "Select at least 2 videos to merge.")
   }
 
   @Test("ClipPreviewLayout computes aspect-matched preview sizes across orientations")
@@ -567,13 +582,15 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     #expect(controller.posterImageView.image != nil)
     #expect(controller.placeholderIconView.isHidden == true)
     #expect(controller.hasActivePlayer == true)
+    #expect(controller.hasPreparedLooper == true)
     #expect(controller.view.accessibilityLabel == "Video preview, duration 0:02")
 
-    controller.viewWillAppear(false)
+    performAppearanceTransitionForTesting(on: controller, isAppearing: true)
     #expect(controller.hasActivePlayer == true)
 
-    controller.viewWillDisappear(false)
+    performAppearanceTransitionForTesting(on: controller, isAppearing: false)
     #expect(controller.hasActivePlayer == false)
+    #expect(controller.hasPreparedLooper == false)
 
     // Without a thumbnail, the fallback video placeholder icon stays visible.
     let noThumbClip = ClipItem(
@@ -659,10 +676,39 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     )
     sloMoController.loadViewIfNeeded()
     #expect(sloMoController.hasActivePlayer == true)
+    #expect(sloMoController.hasPreparedLooper == false)
     #expect(sloMoController.view.accessibilityLabel == "Video preview, duration 0:05")
-    sloMoController.viewWillAppear(false)
-    sloMoController.viewWillDisappear(false)
+    performAppearanceTransitionForTesting(on: sloMoController, isAppearing: true)
+    await pollUntilForTesting(description: "Slo-Mo ClipPreviewViewController looper preparation") {
+      return sloMoController.hasPreparedLooper
+    }
+    #expect(sloMoController.hasPreparedLooper == true)
+    performAppearanceTransitionForTesting(on: sloMoController, isAppearing: false)
     #expect(sloMoController.hasActivePlayer == false)
+    #expect(sloMoController.hasPreparedLooper == false)
+
+    // Rapid press-and-release before async Slo-Mo composition preparation completes cancels the
+    // preparation task cleanly without installing a stale looper or retaining an active player.
+    let rapidDismissSloMoController = ClipPreviewViewController(
+      clip: sloMoClip,
+      containerSize: CGSize(width: 393, height: 750)
+    )
+    rapidDismissSloMoController.loadViewIfNeeded()
+    performAppearanceTransitionForTesting(on: rapidDismissSloMoController, isAppearing: true)
+    performAppearanceTransitionForTesting(on: rapidDismissSloMoController, isAppearing: false)
+    await Task.yield()
+    #expect(rapidDismissSloMoController.hasActivePlayer == false)
+    #expect(rapidDismissSloMoController.hasPreparedLooper == false)
+
+    let cancelledPreviewTask = Task<Bool, Never> {
+      withUnsafeCurrentTask { currentTask in
+        currentTask?.cancel()
+      }
+      let asset = await ClipPreviewViewController.makePreviewAsset(for: sloMoClip)
+      return asset is AVURLAsset
+    }
+    let fellBackToURLAssetOnCancel = await cancelledPreviewTask.value
+    #expect(fellBackToURLAssetOnCancel == true)
   }
 
   @Test("ClipRowContentView muted badge, MinimumHitAreaButton 44pt target, context menu mute actions, and header Add button work cleanly")
@@ -858,65 +904,51 @@ extension MediaPipelineTests.CompatibilityLayerTests {
 
     // Presenting a full-screen controller over MontagePreviewView must keep the active AVPlayer
     // and its AVPlayerItem alive, while dismissing the preview sheet itself releases the player.
-    let window: UIWindow
-    if let windowScene = UIApplication.shared.connectedScenes
-      .compactMap({ $0 as? UIWindowScene })
-      .first
-    {
-      window = UIWindow(windowScene: windowScene)
-    } else {
-      window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-    }
+    await TestWindowSceneCoordinator.withExclusiveAccess {
+      let window: UIWindow
+      if let windowScene = UIApplication.shared.connectedScenes
+        .compactMap({ $0 as? UIWindowScene })
+        .first
+      {
+        window = UIWindow(windowScene: windowScene)
+      } else {
+        window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+      }
 
-    let rootController = UIViewController()
-    window.rootViewController = rootController
-    window.makeKeyAndVisible()
-    rootController.loadViewIfNeeded()
-    rootController.view.layoutIfNeeded()
-    defer {
-      window.isHidden = true
-      window.rootViewController = nil
-    }
+      let rootController = UIViewController()
+      window.rootViewController = rootController
+      window.makeKeyAndVisible()
+      rootController.loadViewIfNeeded()
+      rootController.view.layoutIfNeeded()
+      defer {
+        window.isHidden = true
+        window.rootViewController = nil
+      }
 
-    let previewHosting = UIHostingController(
-      rootView: MontagePreviewView(
-        previewModel: previewModel,
-        durationLabel: "0:01",
-        onDismiss: {}
+      let previewHosting = UIHostingController(
+        rootView: MontagePreviewView(
+          previewModel: previewModel,
+          durationLabel: "0:01",
+          onDismiss: {}
+        )
       )
-    )
-    await withCheckedContinuation { continuation in
-      rootController.present(previewHosting, animated: false) {
-        continuation.resume()
-      }
-    }
-    previewHosting.view.layoutIfNeeded()
+      await presentForTesting(previewHosting, from: rootController)
+      previewHosting.view.layoutIfNeeded()
 
-    let fullScreenOverlay = UIViewController()
-    fullScreenOverlay.modalPresentationStyle = .fullScreen
-    await withCheckedContinuation { continuation in
-      previewHosting.present(fullScreenOverlay, animated: false) {
-        continuation.resume()
-      }
-    }
+      let fullScreenOverlay = UIViewController()
+      fullScreenOverlay.modalPresentationStyle = .fullScreen
+      await presentForTesting(fullScreenOverlay, from: previewHosting)
 
-    #expect(previewModel.player != nil)
-    #expect(previewModel.player?.currentItem != nil)
+      #expect(previewModel.player != nil)
+      #expect(previewModel.player?.currentItem != nil)
 
-    await withCheckedContinuation { continuation in
-      fullScreenOverlay.dismiss(animated: false) {
-        continuation.resume()
-      }
-    }
-    #expect(previewModel.player != nil)
-    #expect(previewModel.player?.currentItem != nil)
+      await dismissForTesting(fullScreenOverlay)
+      #expect(previewModel.player != nil)
+      #expect(previewModel.player?.currentItem != nil)
 
-    await withCheckedContinuation { continuation in
-      previewHosting.dismiss(animated: false) {
-        continuation.resume()
-      }
+      await dismissForTesting(previewHosting)
+      #expect(previewModel.player == nil)
     }
-    #expect(previewModel.player == nil)
   }
 
   @Test("Overlapped press-and-hold context-menu dismissal completion keeps the newly presented ClipPreviewViewController player alive")
@@ -1008,7 +1040,7 @@ extension MediaPipelineTests.CompatibilityLayerTests {
       clip: firstClip
     )
     firstPreview.loadViewIfNeeded()
-    firstPreview.viewWillAppear(false)
+    performAppearanceTransitionForTesting(on: firstPreview, isAppearing: true)
     #expect(firstPreview.hasActivePlayer == true)
     #expect(controller.currentPreviewController === firstPreview)
 
@@ -1032,7 +1064,7 @@ extension MediaPipelineTests.CompatibilityLayerTests {
       clip: secondClip
     )
     secondPreview.loadViewIfNeeded()
-    secondPreview.viewWillAppear(false)
+    performAppearanceTransitionForTesting(on: secondPreview, isAppearing: true)
     #expect(secondPreview.hasActivePlayer == true)
     #expect(controller.currentPreviewController === secondPreview)
 
@@ -1057,7 +1089,7 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     )
     #expect(secondPreview.hasActivePlayer == false)
     reopenedSecondPreview.loadViewIfNeeded()
-    reopenedSecondPreview.viewWillAppear(false)
+    performAppearanceTransitionForTesting(on: reopenedSecondPreview, isAppearing: true)
     #expect(reopenedSecondPreview.hasActivePlayer == true)
 
     controller.collectionView(
@@ -1105,102 +1137,106 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     weak var weakTargetedPreview: UITargetedPreview?
     weak var weakController: ClipListCollectionViewController?
 
-    try autoreleasepool {
-      let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 700))
-      let controller = ClipListCollectionViewController()
-      weakController = controller
-      window.rootViewController = controller
-      window.makeKeyAndVisible()
-      controller.loadViewIfNeeded()
-      defer {
-        window.isHidden = true
-        window.rootViewController = nil
-      }
-
+    try await TestWindowSceneCoordinator.withExclusiveAccess {
       try autoreleasepool {
-        let thumbnail = UIGraphicsImageRenderer(size: CGSize(width: 48, height: 48)).image { ctx in
-          UIColor.systemGreen.setFill()
-          ctx.fill(CGRect(x: 0, y: 0, width: 48, height: 48))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 700))
+        let controller = ClipListCollectionViewController()
+        weakController = controller
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        controller.loadViewIfNeeded()
+        defer {
+          window.isHidden = true
+          window.rootViewController = nil
         }
-        weakThumbnail = thumbnail
 
-        let clip = ClipItem(
-          fileURL: videoURL,
-          duration: 1.0,
-          thumbnail: thumbnail,
-          naturalSize: CGSize(width: 160, height: 90)
-        )
-        let representable = ClipListCollectionView(
-          clipState: ShareClipListState(clips: [clip]),
-          configuration: MergeConfiguration(),
-          errorMessage: nil,
-          isInteractionDisabled: false,
-          isAddingClips: false,
-          isScrollDisabled: false,
-          canAddMoreClips: true,
-          onReorder: { _ in },
-          onRemove: { _ in },
-          onToggleMute: { _ in },
-          onAddClips: {}
-        )
-        controller.apply(representable)
-        window.layoutIfNeeded()
+        try autoreleasepool {
+          let thumbnail = UIGraphicsImageRenderer(size: CGSize(width: 48, height: 48)).image {
+            ctx in
+            UIColor.systemGreen.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 48, height: 48))
+          }
+          weakThumbnail = thumbnail
 
-        let collectionView = try #require(
-          controller.view.subviews.compactMap { $0 as? UICollectionView }.first
-        )
-        collectionView.layoutIfNeeded()
+          let clip = ClipItem(
+            fileURL: videoURL,
+            duration: 1.0,
+            thumbnail: thumbnail,
+            naturalSize: CGSize(width: 160, height: 90)
+          )
+          let representable = ClipListCollectionView(
+            clipState: ShareClipListState(clips: [clip]),
+            configuration: MergeConfiguration(),
+            errorMessage: nil,
+            isInteractionDisabled: false,
+            isAddingClips: false,
+            isScrollDisabled: false,
+            canAddMoreClips: true,
+            onReorder: { _ in },
+            onRemove: { _ in },
+            onToggleMute: { _ in },
+            onAddClips: {}
+          )
+          controller.apply(representable)
+          window.layoutIfNeeded()
 
-        let cell = try #require(collectionView.cellForItem(at: IndexPath(item: 0, section: 0)))
-        let pressPoint = collectionView.convert(
-          CGPoint(x: 24, y: cell.contentView.bounds.midY),
-          from: cell.contentView
-        )
+          let collectionView = try #require(
+            controller.view.subviews.compactMap { $0 as? UICollectionView }.first
+          )
+          collectionView.layoutIfNeeded()
 
-        let config = try #require(
+          let cell = try #require(collectionView.cellForItem(at: IndexPath(item: 0, section: 0)))
+          let pressPoint = collectionView.convert(
+            CGPoint(x: 24, y: cell.contentView.bounds.midY),
+            from: cell.contentView
+          )
+
+          let config = try #require(
+            controller.collectionView(
+              collectionView,
+              contextMenuConfigurationForItemAt: IndexPath(item: 0, section: 0),
+              point: pressPoint
+            )
+          )
+          weakConfiguration = config
+
+          let targetedPreview = try #require(
+            controller.collectionView(
+              collectionView,
+              previewForHighlightingContextMenuWithConfiguration: config
+            )
+          )
+          weakTargetedPreview = targetedPreview
+
+          let previewController = controller.instantiatePreviewController(
+            for: config,
+            clip: clip
+          )
+          weakPreviewController = previewController
+          previewController.loadViewIfNeeded()
+          performAppearanceTransitionForTesting(on: previewController, isAppearing: true)
+          #expect(previewController.hasActivePlayer == true)
+
+          let dismissAnimator = MockContextMenuInteractionAnimator()
           controller.collectionView(
             collectionView,
-            contextMenuConfigurationForItemAt: IndexPath(item: 0, section: 0),
-            point: pressPoint
+            willEndContextMenuInteraction: config,
+            animator: dismissAnimator
           )
-        )
-        weakConfiguration = config
+          dismissAnimator.runCompletions()
+          performAppearanceTransitionForTesting(on: previewController, isAppearing: false)
+          #expect(previewController.hasActivePlayer == false)
+        }
 
-        let targetedPreview = try #require(
-          controller.collectionView(
-            collectionView,
-            previewForHighlightingContextMenuWithConfiguration: config
-          )
-        )
-        weakTargetedPreview = targetedPreview
-
-        let previewController = controller.instantiatePreviewController(
-          for: config,
-          clip: clip
-        )
-        weakPreviewController = previewController
-        previewController.loadViewIfNeeded()
-        previewController.viewWillAppear(false)
-        #expect(previewController.hasActivePlayer == true)
-
-        let dismissAnimator = MockContextMenuInteractionAnimator()
-        controller.collectionView(
-          collectionView,
-          willEndContextMenuInteraction: config,
-          animator: dismissAnimator
-        )
-        dismissAnimator.runCompletions()
-        #expect(previewController.hasActivePlayer == false)
+        #expect(weakConfiguration == nil)
+        #expect(weakPreviewController == nil)
+        #expect(weakTargetedPreview == nil)
       }
 
-      #expect(weakConfiguration == nil)
-      #expect(weakPreviewController == nil)
-      #expect(weakTargetedPreview == nil)
+      try await Task.sleep(nanoseconds: 50_000_000)
+      #expect(weakController == nil)
+      #expect(weakThumbnail == nil)
     }
-
-    try await Task.sleep(nanoseconds: 50_000_000)
-    #expect(weakController == nil)
-    #expect(weakThumbnail == nil)
   }
 
   @Test("LivePhotoVideoExtractor streams paired video chunks and cancels PHAssetResourceDataRequestID in post-bind and pre-bind races while cleaning partial files")
@@ -1276,8 +1312,10 @@ extension MediaPipelineTests.CompatibilityLayerTests {
         destinationDirectory: dir
       )
     }
-    var writeStartedIterator = writeStartedStream.makeAsyncIterator()
-    _ = await writeStartedIterator.next()
+    await awaitStreamSignalForTesting(
+      from: writeStartedStream,
+      description: "LivePhotoVideoExtractor post-bind write start"
+    )
 
     let activeStagingFiles = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter {
       entry in
@@ -1352,8 +1390,10 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     preBindTaskRef.value = preBindTask
     preBindProceedContinuation.yield()
 
-    var preBindReadyIterator = preBindReadyStream.makeAsyncIterator()
-    _ = await preBindReadyIterator.next()
+    await awaitStreamSignalForTesting(
+      from: preBindReadyStream,
+      description: "LivePhotoVideoExtractor pre-bind ready"
+    )
     await #expect(throws: CancellationError.self) {
       _ = try await preBindTask.value
     }
@@ -1464,8 +1504,10 @@ extension MediaPipelineTests.CompatibilityLayerTests {
       )
     }
 
-    var midStreamIterator = fallbackMidStream.makeAsyncIterator()
-    _ = await midStreamIterator.next()
+    await awaitStreamSignalForTesting(
+      from: fallbackMidStream,
+      description: "LivePhotoVideoExtractor fallback mid-stream chunk"
+    )
 
     // Primary request 101 failed mid-stream and was cancelled; fallback request 202 is now
     // actively writing to its own unique `.livephoto-tmp-*` staging file.
@@ -2020,8 +2062,10 @@ extension MediaPipelineTests.CompatibilityLayerTests {
       if suspendNextBuild.value {
         suspendNextBuild.value = false
         buildSuspendedContinuation.yield()
-        var iterator = buildReleaseStream.makeAsyncIterator()
-        _ = await iterator.next()
+        await awaitStreamSignalForTesting(
+          from: buildReleaseStream,
+          description: "MontagePreviewViewModel suspended build release"
+        )
         try Task.checkCancellation()
       }
 
@@ -2029,177 +2073,167 @@ extension MediaPipelineTests.CompatibilityLayerTests {
       return try await viewModel.makePreviewPlayerItem()
     }
 
-    let window: UIWindow
-    if let windowScene = UIApplication.shared.connectedScenes
-      .compactMap({ $0 as? UIWindowScene })
-      .first
-    {
-      window = UIWindow(windowScene: windowScene)
-    } else {
-      window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-    }
+    try await TestWindowSceneCoordinator.withExclusiveAccess {
+      let window: UIWindow
+      if let windowScene = UIApplication.shared.connectedScenes
+        .compactMap({ $0 as? UIWindowScene })
+        .first
+      {
+        window = UIWindow(windowScene: windowScene)
+      } else {
+        window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+      }
 
-    let rootController = UIViewController()
-    window.rootViewController = rootController
-    window.makeKeyAndVisible()
-    rootController.loadViewIfNeeded()
-    defer {
-      window.isHidden = true
-      window.rootViewController = nil
-    }
+      let rootController = UIViewController()
+      window.rootViewController = rootController
+      window.makeKeyAndVisible()
+      rootController.loadViewIfNeeded()
+      defer {
+        window.isHidden = true
+        window.rootViewController = nil
+      }
 
-    let makeHostedView = { () -> MontagePreviewView in
-      return MontagePreviewView(
-        previewModel: previewModel,
-        inputs: viewModel.previewInputs,
-        durationLabel: DurationFormatter.format(viewModel.estimatedOutputDuration),
-        onDismiss: {
-          viewModel.dismissMontagePreview()
-        }
+      let makeHostedView = { () -> MontagePreviewView in
+        return MontagePreviewView(
+          previewModel: previewModel,
+          inputs: viewModel.previewInputs,
+          durationLabel: DurationFormatter.format(viewModel.estimatedOutputDuration),
+          onDismiss: {
+            viewModel.dismissMontagePreview()
+          }
+        )
+      }
+
+      let previewHosting = UIHostingController(rootView: makeHostedView())
+      await presentForTesting(previewHosting, from: rootController)
+      previewHosting.view.layoutIfNeeded()
+
+      await previewModel.loadPreviewIfNeeded(for: viewModel.previewInputs)
+      let initialPlayer = try #require(previewModel.player)
+      let initialItem = try #require(initialPlayer.currentItem)
+      let initialAssetDuration = try await initialItem.asset.load(.duration)
+      #expect(abs(initialAssetDuration.seconds - 6.0) < 0.05)
+      #expect(buildCount.value == 1)
+
+      // 1. Returning to foreground with unchanged playback settings (and even changing non-preview
+      // preferences like `deleteSourceClipsAfterMerge` or `defaultClipOrder`) must NOT rebuild or
+      // interrupt the active AVPlayer.
+      settings.deleteSourceClipsAfterMerge = true
+      settings.defaultClipOrder = .chronological
+      viewModel.refreshSettingsFromForeground()
+      previewHosting.rootView = makeHostedView()
+      previewHosting.view.layoutIfNeeded()
+
+      #expect(previewModel.updateInputs(viewModel.previewInputs) == nil)
+      #expect(buildCount.value == 1)
+      #expect(previewModel.isLoading == false)
+      #expect(previewModel.player === initialPlayer)
+      #expect(initialPlayer.currentItem === initialItem)
+
+      // 2. Changing playback-affecting host settings (`TransitionStyle.crossDissolve` + `Auto-Trim`
+      // 5s) tears down and releases the stale player BEFORE building the replacement composition,
+      // even while a full-screen overlay is presented over the preview controller.
+      let fullScreenOverlay = UIViewController()
+      fullScreenOverlay.modalPresentationStyle = .fullScreen
+      await presentForTesting(fullScreenOverlay, from: previewHosting)
+
+      suspendNextBuild.value = true
+      settings.transitionStyle = .crossDissolve
+      settings.autoTrimEnabled = true
+      settings.autoTrimInterval = .fiveSeconds
+      viewModel.refreshSettingsFromForeground()
+      #expect(abs(viewModel.estimatedOutputDuration - 5.0) < 0.05)
+
+      previewHosting.rootView = makeHostedView()
+      previewHosting.view.layoutIfNeeded()
+      let settingsRebuildTask = previewModel.updateInputs(viewModel.previewInputs)
+
+      await awaitStreamSignalForTesting(
+        from: buildSuspendedStream,
+        description: "settings rebuild suspension"
       )
-    }
 
-    let previewHosting = UIHostingController(rootView: makeHostedView())
-    await withCheckedContinuation { continuation in
-      rootController.present(previewHosting, animated: false) {
-        continuation.resume()
-      }
-    }
-    previewHosting.view.layoutIfNeeded()
+      // While the replacement build is suspended, the old player is ALREADY paused, detached from
+      // its AVPlayerItem, and cleared from `previewModel.player` while `isLoading` is `true`.
+      #expect(previewModel.isLoading == true)
+      #expect(previewModel.player == nil)
+      #expect(initialPlayer.currentItem == nil)
 
-    await previewModel.loadPreviewIfNeeded(for: viewModel.previewInputs)
-    let initialPlayer = try #require(previewModel.player)
-    let initialItem = try #require(initialPlayer.currentItem)
-    let initialAssetDuration = try await initialItem.asset.load(.duration)
-    #expect(abs(initialAssetDuration.seconds - 6.0) < 0.05)
-    #expect(buildCount.value == 1)
-
-    // 1. Returning to foreground with unchanged playback settings (and even changing non-preview
-    // preferences like `deleteSourceClipsAfterMerge` or `defaultClipOrder`) must NOT rebuild or
-    // interrupt the active AVPlayer.
-    settings.deleteSourceClipsAfterMerge = true
-    settings.defaultClipOrder = .chronological
-    viewModel.refreshSettingsFromForeground()
-    previewHosting.rootView = makeHostedView()
-    previewHosting.view.layoutIfNeeded()
-
-    #expect(previewModel.updateInputs(viewModel.previewInputs) == nil)
-    #expect(buildCount.value == 1)
-    #expect(previewModel.isLoading == false)
-    #expect(previewModel.player === initialPlayer)
-    #expect(initialPlayer.currentItem === initialItem)
-
-    // 2. Changing playback-affecting host settings (`TransitionStyle.crossDissolve` + `Auto-Trim`
-    // 5s) tears down and releases the stale player BEFORE building the replacement composition,
-    // even while a full-screen overlay is presented over the preview controller.
-    let fullScreenOverlay = UIViewController()
-    fullScreenOverlay.modalPresentationStyle = .fullScreen
-    await withCheckedContinuation { continuation in
-      previewHosting.present(fullScreenOverlay, animated: false) {
-        continuation.resume()
-      }
-    }
-
-    suspendNextBuild.value = true
-    settings.transitionStyle = .crossDissolve
-    settings.autoTrimEnabled = true
-    settings.autoTrimInterval = .fiveSeconds
-    viewModel.refreshSettingsFromForeground()
-    #expect(abs(viewModel.estimatedOutputDuration - 5.0) < 0.05)
-
-    previewHosting.rootView = makeHostedView()
-    previewHosting.view.layoutIfNeeded()
-    let settingsRebuildTask = previewModel.updateInputs(viewModel.previewInputs)
-
-    var suspendedIterator1 = buildSuspendedStream.makeAsyncIterator()
-    _ = await suspendedIterator1.next()
-
-    // While the replacement build is suspended, the old player is ALREADY paused, detached from
-    // its AVPlayerItem, and cleared from `previewModel.player` while `isLoading` is `true`.
-    #expect(previewModel.isLoading == true)
-    #expect(previewModel.player == nil)
-    #expect(initialPlayer.currentItem == nil)
-
-    buildReleaseContinuation.yield()
-    await settingsRebuildTask?.value
-    for _ in 0..<40 {
-      if !previewModel.isLoading {
-        break
+      buildReleaseContinuation.yield()
+      await settingsRebuildTask?.value
+      await pollUntilForTesting(description: "settings rebuild completion") {
+        if previewModel.isLoading {
+          return false
+        } else {
+          return true
+        }
       }
 
-      await Task.yield()
-    }
+      let trimmedPlayer = try #require(previewModel.player)
+      #expect(trimmedPlayer !== initialPlayer)
+      #expect(previewModel.isLoading == false)
+      let trimmedItem = try #require(trimmedPlayer.currentItem)
+      #expect(abs(trimmedItem.forwardPlaybackEndTime.seconds - 5.0) < 0.05)
 
-    let trimmedPlayer = try #require(previewModel.player)
-    #expect(trimmedPlayer !== initialPlayer)
-    #expect(previewModel.isLoading == false)
-    let trimmedItem = try #require(trimmedPlayer.currentItem)
-    #expect(abs(trimmedItem.forwardPlaybackEndTime.seconds - 5.0) < 0.05)
+      await dismissForTesting(fullScreenOverlay)
 
-    await withCheckedContinuation { continuation in
-      fullScreenOverlay.dismiss(animated: false) {
-        continuation.resume()
-      }
-    }
+      // 3. Rapid back-to-back updates (e.g. turning off Auto-Trim on foreground return followed
+      // moments later by PhotoKit resolving Clip 1's 6s Slo-Mo segments and muting Clip 2) cancel
+      // the intermediate build and install only the final 8.5s (6s + 3s - 0.5s cross-dissolve) item.
+      suspendNextBuild.value = true
+      settings.autoTrimEnabled = false
+      sloMoUnlocked.value = true
+      previewEngine.setPhotoAuthorizationStatus(.limited)
+      let fgResolutionTask = viewModel.refreshSettingsFromForeground()
+      previewHosting.rootView = makeHostedView()
+      let intermediateBuildTask = previewModel.updateInputs(viewModel.previewInputs)
 
-    // 3. Rapid back-to-back updates (e.g. turning off Auto-Trim on foreground return followed
-    // moments later by PhotoKit resolving Clip 1's 6s Slo-Mo segments and muting Clip 2) cancel
-    // the intermediate build and install only the final 8.5s (6s + 3s - 0.5s cross-dissolve) item.
-    suspendNextBuild.value = true
-    settings.autoTrimEnabled = false
-    sloMoUnlocked.value = true
-    previewEngine.setPhotoAuthorizationStatus(.limited)
-    let fgResolutionTask = viewModel.refreshSettingsFromForeground()
-    previewHosting.rootView = makeHostedView()
-    let intermediateBuildTask = previewModel.updateInputs(viewModel.previewInputs)
+      await awaitStreamSignalForTesting(
+        from: buildSuspendedStream,
+        description: "intermediate Slo-Mo rebuild suspension"
+      )
+      #expect(trimmedPlayer.currentItem == nil)
+      #expect(previewModel.player == nil)
+      #expect(previewModel.isLoading == true)
 
-    var suspendedIterator2 = buildSuspendedStream.makeAsyncIterator()
-    _ = await suspendedIterator2.next()
-    #expect(trimmedPlayer.currentItem == nil)
-    #expect(previewModel.player == nil)
-    #expect(previewModel.isLoading == true)
+      // Before the intermediate 5.5s build is released, foreground Slo-Mo resolution completes (and
+      // Clip 2 mute state updates), superseding the intermediate build revision.
+      await fgResolutionTask?.value
+      #expect(abs(viewModel.clipState.clips[0].duration - 6.0) < 0.05)
+      #expect(abs(viewModel.estimatedOutputDuration - 8.5) < 0.05)
 
-    // Before the intermediate 5.5s build is released, foreground Slo-Mo resolution completes (and
-    // Clip 2 mute state updates), superseding the intermediate build revision.
-    await fgResolutionTask?.value
-    #expect(abs(viewModel.clipState.clips[0].duration - 6.0) < 0.05)
-    #expect(abs(viewModel.estimatedOutputDuration - 8.5) < 0.05)
+      previewHosting.rootView = makeHostedView()
+      let finalBuildTask = previewModel.updateInputs(viewModel.previewInputs)
 
-    previewHosting.rootView = makeHostedView()
-    let finalBuildTask = previewModel.updateInputs(viewModel.previewInputs)
-
-    // Unblock the cancelled intermediate build closure; it must NOT overwrite the final build.
-    buildReleaseContinuation.yield()
-    await intermediateBuildTask?.value
-    await finalBuildTask?.value
-    for _ in 0..<40 {
-      if !previewModel.isLoading {
-        break
+      // Unblock the cancelled intermediate build closure; it must NOT overwrite the final build.
+      buildReleaseContinuation.yield()
+      await intermediateBuildTask?.value
+      await finalBuildTask?.value
+      await pollUntilForTesting(description: "final Slo-Mo rebuild completion") {
+        if previewModel.isLoading {
+          return false
+        } else {
+          return true
+        }
       }
 
-      await Task.yield()
+      let finalPlayer = try #require(previewModel.player)
+      #expect(previewModel.isLoading == false)
+      #expect(previewModel.errorMessage == nil)
+      let finalItem = try #require(finalPlayer.currentItem)
+      let finalDuration = try await finalItem.asset.load(.duration)
+      #expect(abs(finalDuration.seconds - 8.5) < 0.08)
+
+      // Muting a clip also updates `PreviewInputs` and rebuilds omitting that clip's audio.
+      let mutedInputs = PreviewInputs(
+        clips: [viewModel.clipState.clips[0].withMuted(true), viewModel.clipState.clips[1]],
+        configuration: viewModel.configuration
+      )
+      #expect(mutedInputs != viewModel.previewInputs)
+
+      await dismissForTesting(previewHosting)
+      #expect(previewModel.player == nil)
     }
-
-    let finalPlayer = try #require(previewModel.player)
-    #expect(previewModel.isLoading == false)
-    #expect(previewModel.errorMessage == nil)
-    let finalItem = try #require(finalPlayer.currentItem)
-    let finalDuration = try await finalItem.asset.load(.duration)
-    #expect(abs(finalDuration.seconds - 8.5) < 0.08)
-
-    // Muting a clip also updates `PreviewInputs` and rebuilds omitting that clip's audio.
-    let mutedInputs = PreviewInputs(
-      clips: [viewModel.clipState.clips[0].withMuted(true), viewModel.clipState.clips[1]],
-      configuration: viewModel.configuration
-    )
-    #expect(mutedInputs != viewModel.previewInputs)
-
-    await withCheckedContinuation { continuation in
-      previewHosting.dismiss(animated: false) {
-        continuation.resume()
-      }
-    }
-    #expect(previewModel.player == nil)
   }
 
   @Test("MontagePreviewView keeps player controller mounted across build errors, recovers on subsequent foreground input changes, and exits full-screen cleanly on error without poisoning dismissal state")
@@ -2251,174 +2285,156 @@ extension MediaPipelineTests.CompatibilityLayerTests {
       return AVPlayerItem(url: videoURL)
     }
 
-    let window: UIWindow
-    if let windowScene = UIApplication.shared.connectedScenes
-      .compactMap({ $0 as? UIWindowScene })
-      .first
-    {
-      window = UIWindow(windowScene: windowScene)
-    } else {
-      window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-    }
+    try await TestWindowSceneCoordinator.withExclusiveAccess {
+      let window: UIWindow
+      if let windowScene = UIApplication.shared.connectedScenes
+        .compactMap({ $0 as? UIWindowScene })
+        .first
+      {
+        window = UIWindow(windowScene: windowScene)
+      } else {
+        window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+      }
 
-    let rootController = UIViewController()
-    window.rootViewController = rootController
-    window.makeKeyAndVisible()
-    rootController.loadViewIfNeeded()
-    defer {
-      window.isHidden = true
-      window.rootViewController = nil
-    }
+      let rootController = UIViewController()
+      window.rootViewController = rootController
+      window.makeKeyAndVisible()
+      rootController.loadViewIfNeeded()
+      defer {
+        window.isHidden = true
+        window.rootViewController = nil
+      }
 
-    var currentInputs = initialInputs
-    var didInvokeDismissCallback = false
-    let makeHostedView = { () -> MontagePreviewView in
-      return MontagePreviewView(
-        previewModel: previewModel,
-        inputs: currentInputs,
-        durationLabel: "0:02",
-        onDismiss: {
-          didInvokeDismissCallback = true
+      var currentInputs = initialInputs
+      var didInvokeDismissCallback = false
+      let makeHostedView = { () -> MontagePreviewView in
+        return MontagePreviewView(
+          previewModel: previewModel,
+          inputs: currentInputs,
+          durationLabel: "0:02",
+          onDismiss: {
+            didInvokeDismissCallback = true
+          }
+        )
+      }
+
+      let previewHosting = UIHostingController(rootView: makeHostedView())
+      await presentForTesting(previewHosting, from: rootController)
+      previewHosting.view.layoutIfNeeded()
+
+      let playerController = try #require(findAVPlayerViewController(in: previewHosting))
+      #expect(playerController.parent != nil)
+
+      // 1. Initial preview build fails: `MontagePreviewView` renders "Preview Unavailable" while
+      // keeping `PreviewPlayerViewController` stably mounted so `isStoppedForDismissal` is NOT set.
+      await previewModel.loadPreviewIfNeeded(for: initialInputs)
+      previewHosting.rootView = makeHostedView()
+      previewHosting.view.layoutIfNeeded()
+      await Task.yield()
+
+      #expect(previewModel.isLoading == false)
+      #expect(previewModel.player == nil)
+      #expect(previewModel.errorMessage == VideoMergeError.unreadableVideo.localizedDescription)
+      #expect(previewModel.isStoppedForDismissal == false)
+      #expect(playerController.parent != nil)
+
+      // 2. While the preview sheet remains open on "Preview Unavailable", a subsequent foreground
+      // `updateInputs(_:)` recovers and attaches a new `AVPlayer` to the mounted controller.
+      shouldFailBuild.value = false
+      currentInputs = recoveredInputs
+      previewHosting.rootView = makeHostedView()
+      let recoveryTask = previewModel.updateInputs(recoveredInputs)
+      #expect(recoveryTask != nil)
+      await recoveryTask?.value
+      previewHosting.view.layoutIfNeeded()
+
+      let recoveredPlayer = try #require(previewModel.player)
+      #expect(previewModel.isLoading == false)
+      #expect(previewModel.errorMessage == nil)
+      #expect(previewModel.isStoppedForDismissal == false)
+      #expect(playerController.parent != nil)
+      #expect(playerController.player === recoveredPlayer)
+
+      // 3. Enter full-screen presentation on `AVPlayerViewController` (both setting the delegate's
+      // `isFullScreenPresentationActive` state and presenting a `.fullScreen` child controller that
+      // detaches `previewHosting.view` from the window), then fail a foreground rebuild.
+      let transitionCoordinator = MockFullScreenTransitionCoordinator()
+      playerController.delegate?.playerViewController?(
+        playerController,
+        willBeginFullScreenPresentationWithAnimationCoordinator: transitionCoordinator
+      )
+      transitionCoordinator.runCompletions()
+
+      let fullScreenController = UIViewController()
+      fullScreenController.modalPresentationStyle = .fullScreen
+      await presentForTesting(fullScreenController, from: playerController)
+      #expect(previewHosting.presentedViewController === fullScreenController)
+      #expect(fullScreenController.presentingViewController != nil)
+
+      shouldFailBuild.value = true
+      currentInputs = failedFullScreenInputs
+      let failedFullScreenTask = previewModel.updateInputs(failedFullScreenInputs)
+      #expect(failedFullScreenTask != nil)
+      await failedFullScreenTask?.value
+      previewHosting.rootView = makeHostedView()
+      previewHosting.view.layoutIfNeeded()
+      for _ in 0..<50 {
+        if previewHosting.presentedViewController == nil {
+          break
         }
+
+        try await Task.sleep(nanoseconds: 10_000_000)
+      }
+
+      previewHosting.view.layoutIfNeeded()
+
+      // Full-screen controller is dismissed cleanly back to "Preview Unavailable" without poisoning
+      // `isStoppedForDismissal` or unmounting `PreviewPlayerViewController`.
+      #expect(previewModel.isLoading == false)
+      #expect(previewModel.player == nil)
+      #expect(previewModel.errorMessage == VideoMergeError.unreadableVideo.localizedDescription)
+      #expect(previewHosting.presentedViewController == nil)
+      #expect(fullScreenController.presentingViewController == nil)
+      #expect(previewHosting.view.window === window)
+      #expect(playerController.parent != nil)
+      #expect(playerController.player == nil)
+      #expect(previewModel.isStoppedForDismissal == false)
+      #expect(didInvokeDismissCallback == false)
+
+      // 4. Actual sheet dismissal afterward (e.g. interactive swipe-down dismissal of `previewHosting`
+      // while "Preview Unavailable" is displayed) reliably triggers `viewDidDisappear` teardown and
+      // sets `isStoppedForDismissal = true`.
+      await dismissForTesting(previewHosting)
+      #expect(previewModel.isStoppedForDismissal == true)
+      #expect(previewModel.player == nil)
+      #expect(previewModel.updateInputs(postFullScreenInputs) == nil)
+
+      // 5. Explicit Done / Close button teardown (`stopAndReleasePlayer()`) stops and releases the
+      // active player immediately and sets `isStoppedForDismissal = true` before dismissal finishes.
+      let donePreviewModel = MontagePreviewViewModel(initialInputs: recoveredInputs) {
+        return AVPlayerItem(url: videoURL)
+      }
+      let doneHosting = UIHostingController(
+        rootView: MontagePreviewView(
+          previewModel: donePreviewModel,
+          inputs: recoveredInputs,
+          durationLabel: "0:02",
+          onDismiss: {}
+        )
       )
-    }
+      await presentForTesting(doneHosting, from: rootController)
+      doneHosting.view.layoutIfNeeded()
+      await donePreviewModel.loadPreviewIfNeeded(for: recoveredInputs)
+      doneHosting.view.layoutIfNeeded()
+      #expect(donePreviewModel.player != nil)
+      #expect(donePreviewModel.isStoppedForDismissal == false)
 
-    let previewHosting = UIHostingController(rootView: makeHostedView())
-    await withCheckedContinuation { continuation in
-      rootController.present(previewHosting, animated: false) {
-        continuation.resume()
-      }
-    }
-    previewHosting.view.layoutIfNeeded()
+      donePreviewModel.stopAndReleasePlayer()
+      #expect(donePreviewModel.isStoppedForDismissal == true)
+      #expect(donePreviewModel.player == nil)
+      #expect(donePreviewModel.updateInputs(initialInputs) == nil)
 
-    let playerController = try #require(findAVPlayerViewController(in: previewHosting))
-    #expect(playerController.parent != nil)
-
-    // 1. Initial preview build fails: `MontagePreviewView` renders "Preview Unavailable" while
-    // keeping `PreviewPlayerViewController` stably mounted so `isStoppedForDismissal` is NOT set.
-    await previewModel.loadPreviewIfNeeded(for: initialInputs)
-    previewHosting.rootView = makeHostedView()
-    previewHosting.view.layoutIfNeeded()
-    await Task.yield()
-
-    #expect(previewModel.isLoading == false)
-    #expect(previewModel.player == nil)
-    #expect(previewModel.errorMessage == VideoMergeError.unreadableVideo.localizedDescription)
-    #expect(previewModel.isStoppedForDismissal == false)
-    #expect(playerController.parent != nil)
-
-    // 2. While the preview sheet remains open on "Preview Unavailable", a subsequent foreground
-    // `updateInputs(_:)` recovers and attaches a new `AVPlayer` to the mounted controller.
-    shouldFailBuild.value = false
-    currentInputs = recoveredInputs
-    previewHosting.rootView = makeHostedView()
-    let recoveryTask = previewModel.updateInputs(recoveredInputs)
-    #expect(recoveryTask != nil)
-    await recoveryTask?.value
-    previewHosting.view.layoutIfNeeded()
-
-    let recoveredPlayer = try #require(previewModel.player)
-    #expect(previewModel.isLoading == false)
-    #expect(previewModel.errorMessage == nil)
-    #expect(previewModel.isStoppedForDismissal == false)
-    #expect(playerController.parent != nil)
-    #expect(playerController.player === recoveredPlayer)
-
-    // 3. Enter full-screen presentation on `AVPlayerViewController` (both setting the delegate's
-    // `isFullScreenPresentationActive` state and presenting a `.fullScreen` child controller that
-    // detaches `previewHosting.view` from the window), then fail a foreground rebuild.
-    let transitionCoordinator = MockFullScreenTransitionCoordinator()
-    playerController.delegate?.playerViewController?(
-      playerController,
-      willBeginFullScreenPresentationWithAnimationCoordinator: transitionCoordinator
-    )
-    transitionCoordinator.runCompletions()
-
-    let fullScreenController = UIViewController()
-    fullScreenController.modalPresentationStyle = .fullScreen
-    await withCheckedContinuation { continuation in
-      playerController.present(fullScreenController, animated: false) {
-        continuation.resume()
-      }
-    }
-    #expect(previewHosting.presentedViewController === fullScreenController)
-    #expect(fullScreenController.presentingViewController != nil)
-
-    shouldFailBuild.value = true
-    currentInputs = failedFullScreenInputs
-    let failedFullScreenTask = previewModel.updateInputs(failedFullScreenInputs)
-    #expect(failedFullScreenTask != nil)
-    await failedFullScreenTask?.value
-    previewHosting.rootView = makeHostedView()
-    previewHosting.view.layoutIfNeeded()
-    for _ in 0..<50 {
-      if previewHosting.presentedViewController == nil {
-        break
-      }
-
-      try await Task.sleep(nanoseconds: 10_000_000)
-    }
-
-    previewHosting.view.layoutIfNeeded()
-
-    // Full-screen controller is dismissed cleanly back to "Preview Unavailable" without poisoning
-    // `isStoppedForDismissal` or unmounting `PreviewPlayerViewController`.
-    #expect(previewModel.isLoading == false)
-    #expect(previewModel.player == nil)
-    #expect(previewModel.errorMessage == VideoMergeError.unreadableVideo.localizedDescription)
-    #expect(previewHosting.presentedViewController == nil)
-    #expect(fullScreenController.presentingViewController == nil)
-    #expect(previewHosting.view.window === window)
-    #expect(playerController.parent != nil)
-    #expect(playerController.player == nil)
-    #expect(previewModel.isStoppedForDismissal == false)
-    #expect(didInvokeDismissCallback == false)
-
-    // 4. Actual sheet dismissal afterward (e.g. interactive swipe-down dismissal of `previewHosting`
-    // while "Preview Unavailable" is displayed) reliably triggers `viewDidDisappear` teardown and
-    // sets `isStoppedForDismissal = true`.
-    await withCheckedContinuation { continuation in
-      previewHosting.dismiss(animated: false) {
-        continuation.resume()
-      }
-    }
-    #expect(previewModel.isStoppedForDismissal == true)
-    #expect(previewModel.player == nil)
-    #expect(previewModel.updateInputs(postFullScreenInputs) == nil)
-
-    // 5. Explicit Done / Close button teardown (`stopAndReleasePlayer()`) stops and releases the
-    // active player immediately and sets `isStoppedForDismissal = true` before dismissal finishes.
-    let donePreviewModel = MontagePreviewViewModel(initialInputs: recoveredInputs) {
-      return AVPlayerItem(url: videoURL)
-    }
-    let doneHosting = UIHostingController(
-      rootView: MontagePreviewView(
-        previewModel: donePreviewModel,
-        inputs: recoveredInputs,
-        durationLabel: "0:02",
-        onDismiss: {}
-      )
-    )
-    await withCheckedContinuation { continuation in
-      rootController.present(doneHosting, animated: false) {
-        continuation.resume()
-      }
-    }
-    doneHosting.view.layoutIfNeeded()
-    await donePreviewModel.loadPreviewIfNeeded(for: recoveredInputs)
-    doneHosting.view.layoutIfNeeded()
-    #expect(donePreviewModel.player != nil)
-    #expect(donePreviewModel.isStoppedForDismissal == false)
-
-    donePreviewModel.stopAndReleasePlayer()
-    #expect(donePreviewModel.isStoppedForDismissal == true)
-    #expect(donePreviewModel.player == nil)
-    #expect(donePreviewModel.updateInputs(initialInputs) == nil)
-
-    await withCheckedContinuation { continuation in
-      doneHosting.dismiss(animated: false) {
-        continuation.resume()
-      }
+      await dismissForTesting(doneHosting)
     }
   }
 
@@ -2527,273 +2543,256 @@ extension MediaPipelineTests.CompatibilityLayerTests {
       onComplete: {}
     )
 
-    let window: UIWindow
-    if let windowScene = UIApplication.shared.connectedScenes
-      .compactMap({ $0 as? UIWindowScene })
-      .first
-    {
-      window = UIWindow(windowScene: windowScene)
-    } else {
-      window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-    }
-
-    window.overrideUserInterfaceStyle = .light
-    let rootHosting = UIHostingController(rootView: ShareExtensionView(viewModel: viewModel))
-    rootHosting.overrideUserInterfaceStyle = .light
-    window.rootViewController = rootHosting
-    window.makeKeyAndVisible()
-    rootHosting.loadViewIfNeeded()
-    rootHosting.view.layoutIfNeeded()
-    defer {
-      window.isHidden = true
-      window.rootViewController = nil
-    }
-
-    for _ in 0..<80 {
-      if !viewModel.isLoadingClips, viewModel.clipState.clips.count == 2 {
-        break
+    try await TestWindowSceneCoordinator.withExclusiveAccess {
+      let window: UIWindow
+      if let windowScene = UIApplication.shared.connectedScenes
+        .compactMap({ $0 as? UIWindowScene })
+        .first
+      {
+        window = UIWindow(windowScene: windowScene)
+      } else {
+        window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
       }
 
-      try await Task.sleep(nanoseconds: 10_000_000)
-    }
-
-    #expect(viewModel.isLoadingClips == false)
-    #expect(viewModel.clipState.clips.count == 2)
-
-    viewModel.presentMontagePreview()
-    #expect(viewModel.isShowingMontagePreview == true)
-
-    var presentedPreviewSheet: UIViewController?
-    var mountedPlayerController: AVPlayerViewController?
-    for _ in 0..<100 {
+      window.overrideUserInterfaceStyle = .light
+      let rootHosting = UIHostingController(rootView: ShareExtensionView(viewModel: viewModel))
+      rootHosting.overrideUserInterfaceStyle = .light
+      window.rootViewController = rootHosting
+      window.makeKeyAndVisible()
+      rootHosting.loadViewIfNeeded()
       rootHosting.view.layoutIfNeeded()
-      if let sheet = rootHosting.presentedViewController {
-        presentedPreviewSheet = sheet
-        sheet.view.layoutIfNeeded()
-        if let foundPlayer = findAVPlayerViewController(in: sheet),
-          foundPlayer.player?.currentItem != nil
-        {
-          mountedPlayerController = foundPlayer
+      defer {
+        window.isHidden = true
+        window.rootViewController = nil
+      }
+
+      for _ in 0..<80 {
+        if !viewModel.isLoadingClips, viewModel.clipState.clips.count == 2 {
           break
         }
+
+        try await Task.sleep(nanoseconds: 10_000_000)
       }
 
-      try await Task.sleep(nanoseconds: 15_000_000)
-    }
+      #expect(viewModel.isLoadingClips == false)
+      #expect(viewModel.clipState.clips.count == 2)
 
-    let previewSheetController = try #require(presentedPreviewSheet)
-    let playerController = try #require(mountedPlayerController)
-    let initialPlayer = try #require(playerController.player)
-    let initialItem = try #require(initialPlayer.currentItem)
-    let initialDuration = try await initialItem.asset.load(.duration)
-    #expect(abs(initialDuration.seconds - 6.0) < 0.05)
-    #expect(previewBuildCount.value == 1)
-    #expect(previewSheetController.view.window === window)
+      viewModel.presentMontagePreview()
+      #expect(viewModel.isShowingMontagePreview == true)
 
-    // 1. Expand the preview into `.fullScreen`, detaching `previewSheetController.view` from
-    // `UIWindow` so SwiftUI suspends `.compatibleOnChange(of: inputs)` on `MontagePreviewView`.
-    let transitionCoordinator = MockFullScreenTransitionCoordinator()
-    playerController.delegate?.playerViewController?(
-      playerController,
-      willBeginFullScreenPresentationWithAnimationCoordinator: transitionCoordinator
-    )
-    transitionCoordinator.runCompletions()
+      var presentedPreviewSheet: UIViewController?
+      var mountedPlayerController: AVPlayerViewController?
+      for _ in 0..<100 {
+        rootHosting.view.layoutIfNeeded()
+        if let sheet = rootHosting.presentedViewController {
+          presentedPreviewSheet = sheet
+          sheet.view.layoutIfNeeded()
+          if let foundPlayer = findAVPlayerViewController(in: sheet),
+            foundPlayer.player?.currentItem != nil
+          {
+            mountedPlayerController = foundPlayer
+            break
+          }
+        }
 
-    let fullScreenController = UIViewController()
-    fullScreenController.modalPresentationStyle = .fullScreen
-    await withCheckedContinuation { continuation in
-      playerController.present(fullScreenController, animated: false) {
-        continuation.resume()
-      }
-    }
-
-    #expect(previewSheetController.presentedViewController === fullScreenController)
-    #expect(previewSheetController.view.window == nil)
-
-    // 2. While `previewSheetController.view` is detached under `.fullScreen`, update shared host
-    // settings in App Group `UserDefaults` and post a foreground notification. The open preview
-    // must immediately rebuild via `ShareExtensionViewModel.previewInputsPublisher`.
-    hostSettingsWriter.transitionStyle = .crossDissolve
-    NotificationCenter.default.post(
-      name: UIApplication.willEnterForegroundNotification,
-      object: nil
-    )
-
-    for _ in 0..<80 {
-      if previewBuildCount.value >= 2,
-        let replacementPlayer = playerController.player,
-        replacementPlayer !== initialPlayer,
-        replacementPlayer.currentItem != nil
-      {
-        break
+        try await Task.sleep(nanoseconds: 15_000_000)
       }
 
-      try await Task.sleep(nanoseconds: 15_000_000)
-    }
+      let previewSheetController = try #require(presentedPreviewSheet)
+      let playerController = try #require(mountedPlayerController)
+      let initialPlayer = try #require(playerController.player)
+      let initialItem = try #require(initialPlayer.currentItem)
+      let initialDuration = try await initialItem.asset.load(.duration)
+      #expect(abs(initialDuration.seconds - 6.0) < 0.05)
+      #expect(previewBuildCount.value == 1)
+      #expect(previewSheetController.view.window === window)
 
-    #expect(previewSheetController.view.window == nil)
-    #expect(previewBuildCount.value == 2)
-    let crossDissolvePlayer = try #require(playerController.player)
-    #expect(crossDissolvePlayer !== initialPlayer)
-    let crossDissolveItem = try #require(crossDissolvePlayer.currentItem)
-    let crossDissolveDuration = try await crossDissolveItem.asset.load(.duration)
-    #expect(abs(crossDissolveDuration.seconds - 5.5) < 0.05)
-
-    // 3. Still detached under `.fullScreen` with host settings untouched, unlock PhotoKit Slo-Mo
-    // metadata on foreground return; `scheduleForegroundPhotoResolutionIfNeeded()` alone publishes
-    // updated `PreviewInputs` and rebuilds to the 8.5s Slo-Mo composition.
-    sloMoUnlocked.value = true
-    previewEngine.setPhotoAuthorizationStatus(.limited)
-    NotificationCenter.default.post(
-      name: UIApplication.willEnterForegroundNotification,
-      object: nil
-    )
-
-    for _ in 0..<80 {
-      if previewBuildCount.value >= 3,
-        let replacementPlayer = playerController.player,
-        replacementPlayer !== crossDissolvePlayer,
-        replacementPlayer.currentItem != nil
-      {
-        break
-      }
-
-      try await Task.sleep(nanoseconds: 15_000_000)
-    }
-
-    #expect(previewSheetController.view.window == nil)
-    #expect(previewBuildCount.value == 3)
-    let sloMoPlayer = try #require(playerController.player)
-    #expect(sloMoPlayer !== crossDissolvePlayer)
-    let sloMoItem = try #require(sloMoPlayer.currentItem)
-    let sloMoDuration = try await sloMoItem.asset.load(.duration)
-    #expect(abs(sloMoDuration.seconds - 8.5) < 0.08)
-
-    // 4. Fail a subsequent foreground rebuild while `.fullScreen` is active: `.fullScreen` must
-    // auto-dismiss back to the inline sheet and re-attaching `previewSheetController.view` must NOT
-    // re-fire a stale `.task` rebuild or wipe out `Preview Unavailable`.
-    shouldFailPreviewBuild.value = true
-    hostSettingsWriter.transitionStyle = .dipToBlack
-    NotificationCenter.default.post(
-      name: UIApplication.willEnterForegroundNotification,
-      object: nil
-    )
-
-    for _ in 0..<80 {
-      if previewBuildCount.value >= 4,
-        previewSheetController.presentedViewController == nil
-      {
-        break
-      }
-
-      try await Task.sleep(nanoseconds: 15_000_000)
-    }
-
-    previewSheetController.view.layoutIfNeeded()
-    try await Task.sleep(nanoseconds: 60_000_000)
-    previewSheetController.view.layoutIfNeeded()
-
-    #expect(previewBuildCount.value == 4)
-    #expect(previewSheetController.presentedViewController == nil)
-    #expect(previewSheetController.view.window === window)
-    #expect(playerController.player == nil)
-    #expect(viewModel.isShowingMontagePreview == true)
-    #expect(
-      findFirstSubview(ofType: UIActivityIndicatorView.self, in: previewSheetController.view) == nil
-    )
-    let unavailableNavBar = try #require(
-      findFirstSubview(ofType: UINavigationBar.self, in: previewSheetController.view)
-    )
-    #expect(unavailableNavBar.traitCollection.userInterfaceStyle == .light)
-
-    viewModel.dismissMontagePreview()
-    for _ in 0..<60 {
-      if rootHosting.presentedViewController == nil {
-        break
-      }
-
-      try await Task.sleep(nanoseconds: 15_000_000)
-    }
-
-    // 5. Standalone `MontagePreviewView` whose `inputs` prop genuinely mutates while detached
-    // (without any publisher or imperative `updateInputs` call) still catches up on `.fullScreen`
-    // exit when `.task` re-fires with `inputs != lastObservedViewInputs`.
-    let standaloneBuildCount = LockedValue(0)
-    let standaloneInitial = PreviewInputs(
-      clips: [clip2],
-      configuration: MergeConfiguration(transitionStyle: .none)
-    )
-    let standaloneMutated = PreviewInputs(
-      clips: [clip2],
-      configuration: MergeConfiguration(transitionStyle: .slide)
-    )
-    let standaloneModel = MontagePreviewViewModel(initialInputs: standaloneInitial) {
-      standaloneBuildCount.withLock { count in
-        count += 1
-      }
-      return AVPlayerItem(url: clip2URL)
-    }
-    var standaloneInputs = standaloneInitial
-    let makeStandaloneView = { () -> MontagePreviewView in
-      return MontagePreviewView(
-        previewModel: standaloneModel,
-        inputs: standaloneInputs,
-        durationLabel: "0:03",
-        onDismiss: {}
+      // 1. Expand the preview into `.fullScreen`, detaching `previewSheetController.view` from
+      // `UIWindow` so SwiftUI suspends `.compatibleOnChange(of: inputs)` on `MontagePreviewView`.
+      let transitionCoordinator = MockFullScreenTransitionCoordinator()
+      playerController.delegate?.playerViewController?(
+        playerController,
+        willBeginFullScreenPresentationWithAnimationCoordinator: transitionCoordinator
       )
-    }
-    let standaloneHosting = UIHostingController(rootView: makeStandaloneView())
-    await withCheckedContinuation { continuation in
-      rootHosting.present(standaloneHosting, animated: false) {
-        continuation.resume()
-      }
-    }
+      transitionCoordinator.runCompletions()
 
-    for _ in 0..<40 {
-      if standaloneModel.player != nil {
-        break
-      }
+      let fullScreenController = UIViewController()
+      fullScreenController.modalPresentationStyle = .fullScreen
+      await presentForTesting(fullScreenController, from: playerController)
 
-      try await Task.sleep(nanoseconds: 10_000_000)
-    }
+      #expect(previewSheetController.presentedViewController === fullScreenController)
+      #expect(previewSheetController.view.window == nil)
 
-    #expect(standaloneBuildCount.value == 1)
-    #expect(standaloneModel.activeInputs == standaloneInitial)
+      // 2. While `previewSheetController.view` is detached under `.fullScreen`, update shared host
+      // settings in App Group `UserDefaults` and post a foreground notification. The open preview
+      // must immediately rebuild via `ShareExtensionViewModel.previewInputsPublisher`.
+      hostSettingsWriter.transitionStyle = .crossDissolve
+      NotificationCenter.default.post(
+        name: UIApplication.willEnterForegroundNotification,
+        object: nil
+      )
 
-    let detachedOverlay = UIViewController()
-    detachedOverlay.modalPresentationStyle = .fullScreen
-    await withCheckedContinuation { continuation in
-      standaloneHosting.present(detachedOverlay, animated: false) {
-        continuation.resume()
-      }
-    }
-    #expect(standaloneHosting.view.window == nil)
+      for _ in 0..<80 {
+        if previewBuildCount.value >= 2,
+          let replacementPlayer = playerController.player,
+          replacementPlayer !== initialPlayer,
+          replacementPlayer.currentItem != nil
+        {
+          break
+        }
 
-    standaloneInputs = standaloneMutated
-    standaloneHosting.rootView = makeStandaloneView()
-
-    await withCheckedContinuation { continuation in
-      detachedOverlay.dismiss(animated: false) {
-        continuation.resume()
-      }
-    }
-    standaloneHosting.view.layoutIfNeeded()
-    for _ in 0..<40 {
-      if standaloneBuildCount.value >= 2, !standaloneModel.isLoading {
-        break
+        try await Task.sleep(nanoseconds: 15_000_000)
       }
 
-      try await Task.sleep(nanoseconds: 10_000_000)
-    }
+      #expect(previewSheetController.view.window == nil)
+      #expect(previewBuildCount.value == 2)
+      let crossDissolvePlayer = try #require(playerController.player)
+      #expect(crossDissolvePlayer !== initialPlayer)
+      let crossDissolveItem = try #require(crossDissolvePlayer.currentItem)
+      let crossDissolveDuration = try await crossDissolveItem.asset.load(.duration)
+      #expect(abs(crossDissolveDuration.seconds - 5.5) < 0.05)
 
-    #expect(standaloneBuildCount.value == 2)
-    #expect(standaloneModel.activeInputs == standaloneMutated)
-    #expect(standaloneModel.player != nil)
+      // 3. Still detached under `.fullScreen` with host settings untouched, unlock PhotoKit Slo-Mo
+      // metadata on foreground return; `scheduleForegroundPhotoResolutionIfNeeded()` alone publishes
+      // updated `PreviewInputs` and rebuilds to the 8.5s Slo-Mo composition.
+      sloMoUnlocked.value = true
+      previewEngine.setPhotoAuthorizationStatus(.limited)
+      NotificationCenter.default.post(
+        name: UIApplication.willEnterForegroundNotification,
+        object: nil
+      )
 
-    await withCheckedContinuation { continuation in
-      standaloneHosting.dismiss(animated: false) {
-        continuation.resume()
+      for _ in 0..<80 {
+        if previewBuildCount.value >= 3,
+          let replacementPlayer = playerController.player,
+          replacementPlayer !== crossDissolvePlayer,
+          replacementPlayer.currentItem != nil
+        {
+          break
+        }
+
+        try await Task.sleep(nanoseconds: 15_000_000)
       }
+
+      #expect(previewSheetController.view.window == nil)
+      #expect(previewBuildCount.value == 3)
+      let sloMoPlayer = try #require(playerController.player)
+      #expect(sloMoPlayer !== crossDissolvePlayer)
+      let sloMoItem = try #require(sloMoPlayer.currentItem)
+      let sloMoDuration = try await sloMoItem.asset.load(.duration)
+      #expect(abs(sloMoDuration.seconds - 8.5) < 0.08)
+
+      // 4. Fail a subsequent foreground rebuild while `.fullScreen` is active: `.fullScreen` must
+      // auto-dismiss back to the inline sheet and re-attaching `previewSheetController.view` must NOT
+      // re-fire a stale `.task` rebuild or wipe out `Preview Unavailable`.
+      shouldFailPreviewBuild.value = true
+      hostSettingsWriter.transitionStyle = .dipToBlack
+      NotificationCenter.default.post(
+        name: UIApplication.willEnterForegroundNotification,
+        object: nil
+      )
+
+      for _ in 0..<80 {
+        if previewBuildCount.value >= 4,
+          previewSheetController.presentedViewController == nil
+        {
+          break
+        }
+
+        try await Task.sleep(nanoseconds: 15_000_000)
+      }
+
+      previewSheetController.view.layoutIfNeeded()
+      try await Task.sleep(nanoseconds: 60_000_000)
+      previewSheetController.view.layoutIfNeeded()
+
+      #expect(previewBuildCount.value == 4)
+      #expect(previewSheetController.presentedViewController == nil)
+      #expect(previewSheetController.view.window === window)
+      #expect(playerController.player == nil)
+      #expect(viewModel.isShowingMontagePreview == true)
+      #expect(
+        findFirstSubview(ofType: UIActivityIndicatorView.self, in: previewSheetController.view)
+          == nil
+      )
+      let unavailableNavBar = try #require(
+        findFirstSubview(ofType: UINavigationBar.self, in: previewSheetController.view)
+      )
+      #expect(unavailableNavBar.traitCollection.userInterfaceStyle == .light)
+
+      viewModel.dismissMontagePreview()
+      for _ in 0..<60 {
+        if rootHosting.presentedViewController == nil {
+          break
+        }
+
+        try await Task.sleep(nanoseconds: 15_000_000)
+      }
+
+      // 5. Standalone `MontagePreviewView` whose `inputs` prop genuinely mutates while detached
+      // (without any publisher or imperative `updateInputs` call) still catches up on `.fullScreen`
+      // exit when `.task` re-fires with `inputs != lastObservedViewInputs`.
+      let standaloneBuildCount = LockedValue(0)
+      let standaloneInitial = PreviewInputs(
+        clips: [clip2],
+        configuration: MergeConfiguration(transitionStyle: .none)
+      )
+      let standaloneMutated = PreviewInputs(
+        clips: [clip2],
+        configuration: MergeConfiguration(transitionStyle: .slide)
+      )
+      let standaloneModel = MontagePreviewViewModel(initialInputs: standaloneInitial) {
+        standaloneBuildCount.withLock { count in
+          count += 1
+        }
+        return AVPlayerItem(url: clip2URL)
+      }
+      var standaloneInputs = standaloneInitial
+      let makeStandaloneView = { () -> MontagePreviewView in
+        return MontagePreviewView(
+          previewModel: standaloneModel,
+          inputs: standaloneInputs,
+          durationLabel: "0:03",
+          onDismiss: {}
+        )
+      }
+      let standaloneHosting = UIHostingController(rootView: makeStandaloneView())
+      await presentForTesting(standaloneHosting, from: rootHosting)
+
+      for _ in 0..<40 {
+        if standaloneModel.player != nil {
+          break
+        }
+
+        try await Task.sleep(nanoseconds: 10_000_000)
+      }
+
+      #expect(standaloneBuildCount.value == 1)
+      #expect(standaloneModel.activeInputs == standaloneInitial)
+
+      let detachedOverlay = UIViewController()
+      detachedOverlay.modalPresentationStyle = .fullScreen
+      await presentForTesting(detachedOverlay, from: standaloneHosting)
+      #expect(standaloneHosting.view.window == nil)
+
+      standaloneInputs = standaloneMutated
+      standaloneHosting.rootView = makeStandaloneView()
+
+      await dismissForTesting(detachedOverlay)
+      standaloneHosting.view.layoutIfNeeded()
+      for _ in 0..<40 {
+        if standaloneBuildCount.value >= 2, !standaloneModel.isLoading {
+          break
+        }
+
+        try await Task.sleep(nanoseconds: 10_000_000)
+      }
+
+      #expect(standaloneBuildCount.value == 2)
+      #expect(standaloneModel.activeInputs == standaloneMutated)
+      #expect(standaloneModel.player != nil)
+
+      await dismissForTesting(standaloneHosting)
     }
   }
 
@@ -2821,236 +2820,233 @@ extension MediaPipelineTests.CompatibilityLayerTests {
       naturalSize: CGSize(width: 160, height: 90)
     )
 
-    let window: UIWindow
-    if let windowScene = UIApplication.shared.connectedScenes
-      .compactMap({ $0 as? UIWindowScene })
-      .first
-    {
-      window = UIWindow(windowScene: windowScene)
-    } else {
-      window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-    }
-
-    window.overrideUserInterfaceStyle = .light
-    let rootController = UIViewController()
-    rootController.overrideUserInterfaceStyle = .light
-    window.rootViewController = rootController
-    window.makeKeyAndVisible()
-    rootController.loadViewIfNeeded()
-    defer {
-      window.isHidden = true
-      window.rootViewController = nil
-    }
-
-    #expect(rootController.traitCollection.userInterfaceStyle == .light)
-
-    // 1. ClipPreviewViewController hosted inside a Light Mode hierarchy resolves dark traits and
-    // >= 4.5:1 WCAG contrast for `placeholderIconView.tintColor` over its black canvas.
-    let clipPreview = ClipPreviewViewController(
-      clip: noThumbClip,
-      containerSize: CGSize(width: 390, height: 750)
-    )
-    rootController.addChild(clipPreview)
-    clipPreview.view.frame = CGRect(x: 0, y: 0, width: 320, height: 180)
-    rootController.view.addSubview(clipPreview.view)
-    clipPreview.didMove(toParent: rootController)
-    clipPreview.view.layoutIfNeeded()
-
-    #expect(clipPreview.overrideUserInterfaceStyle == .dark)
-    #expect(clipPreview.traitCollection.userInterfaceStyle == .dark)
-    #expect(clipPreview.view.traitCollection.userInterfaceStyle == .dark)
-    #expect(clipPreview.placeholderIconView.traitCollection.userInterfaceStyle == .dark)
-    #expect(clipPreview.placeholderIconView.isHidden == false)
-
-    let resolvedPlaceholderTint = clipPreview.placeholderIconView.tintColor.resolvedColor(
-      with: clipPreview.placeholderIconView.traitCollection
-    )
-    let resolvedClipCanvasBackground = try #require(
-      clipPreview.view.backgroundColor?.resolvedColor(with: clipPreview.view.traitCollection)
-    )
-    let placeholderContrast = wcagContrastRatio(
-      foreground: resolvedPlaceholderTint,
-      overOpaqueBackground: resolvedClipCanvasBackground
-    )
-    #expect(placeholderContrast >= 4.5)
-
-    clipPreview.stopAndReleasePlayer()
-    clipPreview.willMove(toParent: nil)
-    clipPreview.view.removeFromSuperview()
-    clipPreview.removeFromParent()
-
-    // 2. MontagePreviewView loading state inside a Light Mode hierarchy resolves dark traits on its
-    // spinner, navigation bar, and rendered "Preparing Preview…" text over `Color.black`, then
-    // switches cleanly back to Light Mode adaptive styling on "Preview Unavailable".
-    let (loadGateStream, loadGateContinuation) = AsyncStream<Bool>.makeStream()
-    let initialInputs = PreviewInputs(
-      clips: [noThumbClip],
-      configuration: MergeConfiguration(transitionStyle: .none)
-    )
-    let playingInputs = PreviewInputs(
-      clips: [noThumbClip],
-      configuration: MergeConfiguration(transitionStyle: .crossDissolve)
-    )
-
-    let previewModel = MontagePreviewViewModel(initialInputs: initialInputs) {
-      var iterator = loadGateStream.makeAsyncIterator()
-      let shouldSucceed = await iterator.next() ?? false
-      if !shouldSucceed {
-        throw VideoMergeError.unreadableVideo
+    try await TestWindowSceneCoordinator.withExclusiveAccess {
+      let window: UIWindow
+      if let windowScene = UIApplication.shared.connectedScenes
+        .compactMap({ $0 as? UIWindowScene })
+        .first
+      {
+        window = UIWindow(windowScene: windowScene)
+      } else {
+        window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
       }
 
-      return AVPlayerItem(url: videoURL)
-    }
+      window.overrideUserInterfaceStyle = .light
+      let rootController = UIViewController()
+      rootController.overrideUserInterfaceStyle = .light
+      window.rootViewController = rootController
+      window.makeKeyAndVisible()
+      rootController.loadViewIfNeeded()
+      defer {
+        window.isHidden = true
+        window.rootViewController = nil
+      }
 
-    var activeInputs = initialInputs
-    let makeHostedPreview = { () -> MontagePreviewView in
-      return MontagePreviewView(
-        previewModel: previewModel,
-        inputs: activeInputs,
-        durationLabel: "0:02",
-        onDismiss: {}
+      #expect(rootController.traitCollection.userInterfaceStyle == .light)
+
+      // 1. ClipPreviewViewController hosted inside a Light Mode hierarchy resolves dark traits and
+      // >= 4.5:1 WCAG contrast for `placeholderIconView.tintColor` over its black canvas.
+      let clipPreview = ClipPreviewViewController(
+        clip: noThumbClip,
+        containerSize: CGSize(width: 390, height: 750)
       )
-    }
+      rootController.addChild(clipPreview)
+      clipPreview.view.frame = CGRect(x: 0, y: 0, width: 320, height: 180)
+      rootController.view.addSubview(clipPreview.view)
+      clipPreview.didMove(toParent: rootController)
+      clipPreview.view.layoutIfNeeded()
 
-    let previewHosting = UIHostingController(rootView: makeHostedPreview())
-    await withCheckedContinuation { continuation in
-      rootController.present(previewHosting, animated: false) {
-        continuation.resume()
+      #expect(clipPreview.overrideUserInterfaceStyle == .dark)
+      #expect(clipPreview.traitCollection.userInterfaceStyle == .dark)
+      #expect(clipPreview.view.traitCollection.userInterfaceStyle == .dark)
+      #expect(clipPreview.placeholderIconView.traitCollection.userInterfaceStyle == .dark)
+      #expect(clipPreview.placeholderIconView.isHidden == false)
+
+      let resolvedPlaceholderTint = clipPreview.placeholderIconView.tintColor.resolvedColor(
+        with: clipPreview.placeholderIconView.traitCollection
+      )
+      let resolvedClipCanvasBackground = try #require(
+        clipPreview.view.backgroundColor?.resolvedColor(with: clipPreview.view.traitCollection)
+      )
+      let placeholderContrast = wcagContrastRatio(
+        foreground: resolvedPlaceholderTint,
+        overOpaqueBackground: resolvedClipCanvasBackground
+      )
+      #expect(placeholderContrast >= 4.5)
+
+      clipPreview.stopAndReleasePlayer()
+      clipPreview.willMove(toParent: nil)
+      clipPreview.view.removeFromSuperview()
+      clipPreview.removeFromParent()
+
+      // 2. MontagePreviewView loading state inside a Light Mode hierarchy resolves dark traits on its
+      // spinner, navigation bar, and rendered "Preparing Preview…" text over `Color.black`, then
+      // switches cleanly back to Light Mode adaptive styling on "Preview Unavailable".
+      let (loadGateStream, loadGateContinuation) = AsyncStream<Bool>.makeStream()
+      let initialInputs = PreviewInputs(
+        clips: [noThumbClip],
+        configuration: MergeConfiguration(transitionStyle: .none)
+      )
+      let playingInputs = PreviewInputs(
+        clips: [noThumbClip],
+        configuration: MergeConfiguration(transitionStyle: .crossDissolve)
+      )
+
+      let previewModel = MontagePreviewViewModel(initialInputs: initialInputs) {
+        let shouldSucceed =
+          await awaitStreamSignalForTesting(
+            from: loadGateStream,
+            description: "Light Mode MontagePreviewViewModel loadGate"
+          ) ?? false
+        if !shouldSucceed {
+          throw VideoMergeError.unreadableVideo
+        }
+
+        return AVPlayerItem(url: videoURL)
       }
-    }
 
-    _ = previewModel.updateInputs(initialInputs)
-    previewHosting.rootView = makeHostedPreview()
-    previewHosting.view.layoutIfNeeded()
-    for _ in 0..<20 {
-      if findFirstSubview(ofType: UIActivityIndicatorView.self, in: previewHosting.view) != nil {
-        break
+      var activeInputs = initialInputs
+      let makeHostedPreview = { () -> MontagePreviewView in
+        return MontagePreviewView(
+          previewModel: previewModel,
+          inputs: activeInputs,
+          durationLabel: "0:02",
+          onDismiss: {}
+        )
       }
 
+      let previewHosting = UIHostingController(rootView: makeHostedPreview())
+      await presentForTesting(previewHosting, from: rootController)
+
+      _ = previewModel.updateInputs(initialInputs)
+      previewHosting.rootView = makeHostedPreview()
+      previewHosting.view.layoutIfNeeded()
+      for _ in 0..<20 {
+        if findFirstSubview(ofType: UIActivityIndicatorView.self, in: previewHosting.view) != nil {
+          break
+        }
+
+        await Task.yield()
+        previewHosting.view.layoutIfNeeded()
+      }
+
+      #expect(previewModel.isLoading == true)
+      #expect(previewHosting.traitCollection.userInterfaceStyle == .light)
+
+      let activityIndicator = try #require(
+        findFirstSubview(ofType: UIActivityIndicatorView.self, in: previewHosting.view)
+      )
+      #expect(activityIndicator.traitCollection.userInterfaceStyle == .dark)
+
+      let resolvedLoadingSecondary = UIColor.secondaryLabel.resolvedColor(
+        with: activityIndicator.traitCollection
+      )
+      let loadingSecondaryContrast = wcagContrastRatio(
+        foreground: resolvedLoadingSecondary,
+        overOpaqueBackground: .black
+      )
+      #expect(loadingSecondaryContrast >= 4.5)
+
+      let navBar = try #require(
+        findFirstSubview(ofType: UINavigationBar.self, in: previewHosting.view)
+      )
+      #expect(navBar.traitCollection.userInterfaceStyle == .dark)
+
+      // Render the live loading overlay hierarchy and confirm actual drawn foreground pixels (spinner,
+      // "Preparing Preview…" text, and navigation bar title) achieve >= 4.5:1 contrast over black.
+      let loadingCanvasBounds = previewHosting.view.bounds
+      let rendererFormat = UIGraphicsImageRendererFormat()
+      rendererFormat.scale = 1.0
+      let loadingSnapshot = UIGraphicsImageRenderer(
+        size: loadingCanvasBounds.size,
+        format: rendererFormat
+      ).image { _ in
+        previewHosting.view.drawHierarchy(in: loadingCanvasBounds, afterScreenUpdates: true)
+      }
+      let centerBandRect = CGRect(
+        x: 0,
+        y: (loadingCanvasBounds.height * 0.30).rounded(.down),
+        width: loadingCanvasBounds.width,
+        height: (loadingCanvasBounds.height * 0.45).rounded(.down)
+      )
+      let loadingBandExtremes = renderedLuminanceExtremes(
+        in: loadingSnapshot,
+        croppingTo: centerBandRect
+      )
+      let renderedLoadingContrast = (loadingBandExtremes.max + 0.05) / 0.05
+      #expect(renderedLoadingContrast >= 4.5)
+
+      let navBandRect = CGRect(
+        x: 0,
+        y: 0,
+        width: loadingCanvasBounds.width,
+        height: min(loadingCanvasBounds.height, 120)
+      )
+      let navBandExtremes = renderedLuminanceExtremes(in: loadingSnapshot, croppingTo: navBandRect)
+      let renderedNavContrast = (navBandExtremes.max + 0.05) / 0.05
+      #expect(renderedNavContrast >= 4.5)
+
+      // Fail the build to transition to "Preview Unavailable": verify the error state restores
+      // ambient Light Mode styling over opaque white `systemBackground` with >= 4.5:1 foreground
+      // contrast.
+      loadGateContinuation.yield(false)
+      await pollUntilForTesting(description: "Light Mode Preview Unavailable transition") {
+        if previewModel.isLoading {
+          return false
+        } else {
+          return true
+        }
+      }
+
+      previewHosting.rootView = makeHostedPreview()
+      previewHosting.view.layoutIfNeeded()
       await Task.yield()
       previewHosting.view.layoutIfNeeded()
-    }
 
-    #expect(previewModel.isLoading == true)
-    #expect(previewHosting.traitCollection.userInterfaceStyle == .light)
+      #expect(previewModel.isLoading == false)
+      #expect(previewModel.errorMessage != nil)
+      let unavailableNavBar = try #require(
+        findFirstSubview(ofType: UINavigationBar.self, in: previewHosting.view)
+      )
+      #expect(unavailableNavBar.traitCollection.userInterfaceStyle == .light)
 
-    let activityIndicator = try #require(
-      findFirstSubview(ofType: UIActivityIndicatorView.self, in: previewHosting.view)
-    )
-    #expect(activityIndicator.traitCollection.userInterfaceStyle == .dark)
-
-    let resolvedLoadingSecondary = UIColor.secondaryLabel.resolvedColor(
-      with: activityIndicator.traitCollection
-    )
-    let loadingSecondaryContrast = wcagContrastRatio(
-      foreground: resolvedLoadingSecondary,
-      overOpaqueBackground: .black
-    )
-    #expect(loadingSecondaryContrast >= 4.5)
-
-    let navBar = try #require(
-      findFirstSubview(ofType: UINavigationBar.self, in: previewHosting.view)
-    )
-    #expect(navBar.traitCollection.userInterfaceStyle == .dark)
-
-    // Render the live loading overlay hierarchy and confirm actual drawn foreground pixels (spinner,
-    // "Preparing Preview…" text, and navigation bar title) achieve >= 4.5:1 contrast over black.
-    let loadingCanvasBounds = previewHosting.view.bounds
-    let rendererFormat = UIGraphicsImageRendererFormat()
-    rendererFormat.scale = 1.0
-    let loadingSnapshot = UIGraphicsImageRenderer(
-      size: loadingCanvasBounds.size,
-      format: rendererFormat
-    ).image { _ in
-      previewHosting.view.drawHierarchy(in: loadingCanvasBounds, afterScreenUpdates: true)
-    }
-    let centerBandRect = CGRect(
-      x: 0,
-      y: (loadingCanvasBounds.height * 0.30).rounded(.down),
-      width: loadingCanvasBounds.width,
-      height: (loadingCanvasBounds.height * 0.45).rounded(.down)
-    )
-    let loadingBandExtremes = renderedLuminanceExtremes(
-      in: loadingSnapshot,
-      croppingTo: centerBandRect
-    )
-    let renderedLoadingContrast = (loadingBandExtremes.max + 0.05) / 0.05
-    #expect(renderedLoadingContrast >= 4.5)
-
-    let navBandRect = CGRect(
-      x: 0,
-      y: 0,
-      width: loadingCanvasBounds.width,
-      height: min(loadingCanvasBounds.height, 120)
-    )
-    let navBandExtremes = renderedLuminanceExtremes(in: loadingSnapshot, croppingTo: navBandRect)
-    let renderedNavContrast = (navBandExtremes.max + 0.05) / 0.05
-    #expect(renderedNavContrast >= 4.5)
-
-    // Fail the build to transition to "Preview Unavailable": verify the error state restores
-    // ambient Light Mode styling over opaque white `systemBackground` with >= 4.5:1 foreground
-    // contrast.
-    loadGateContinuation.yield(false)
-    for _ in 0..<40 {
-      if !previewModel.isLoading {
-        break
+      let unavailableSnapshot = UIGraphicsImageRenderer(
+        size: loadingCanvasBounds.size,
+        format: rendererFormat
+      ).image { _ in
+        previewHosting.view.drawHierarchy(in: loadingCanvasBounds, afterScreenUpdates: true)
       }
+      let unavailableExtremes = renderedLuminanceExtremes(
+        in: unavailableSnapshot,
+        croppingTo: centerBandRect
+      )
+      #expect(unavailableExtremes.max > 0.9)
+      let renderedUnavailableContrast =
+        (unavailableExtremes.max + 0.05) / (unavailableExtremes.min + 0.05)
+      #expect(renderedUnavailableContrast >= 4.5)
 
+      // Recover into active playback and confirm the player controller and navigation bar return to
+      // dark traits over the black playback canvas.
+      activeInputs = playingInputs
+      previewHosting.rootView = makeHostedPreview()
+      let playTask = previewModel.updateInputs(playingInputs)
+      loadGateContinuation.yield(true)
+      await playTask?.value
+      previewHosting.rootView = makeHostedPreview()
+      previewHosting.view.layoutIfNeeded()
       await Task.yield()
-    }
+      previewHosting.view.layoutIfNeeded()
 
-    previewHosting.rootView = makeHostedPreview()
-    previewHosting.view.layoutIfNeeded()
-    await Task.yield()
-    previewHosting.view.layoutIfNeeded()
+      #expect(previewModel.player != nil)
+      let playerController = try #require(findAVPlayerViewController(in: previewHosting))
+      #expect(playerController.traitCollection.userInterfaceStyle == .dark)
+      let playingNavBar = try #require(
+        findFirstSubview(ofType: UINavigationBar.self, in: previewHosting.view)
+      )
+      #expect(playingNavBar.traitCollection.userInterfaceStyle == .dark)
 
-    #expect(previewModel.isLoading == false)
-    #expect(previewModel.errorMessage != nil)
-    let unavailableNavBar = try #require(
-      findFirstSubview(ofType: UINavigationBar.self, in: previewHosting.view)
-    )
-    #expect(unavailableNavBar.traitCollection.userInterfaceStyle == .light)
-
-    let unavailableSnapshot = UIGraphicsImageRenderer(
-      size: loadingCanvasBounds.size,
-      format: rendererFormat
-    ).image { _ in
-      previewHosting.view.drawHierarchy(in: loadingCanvasBounds, afterScreenUpdates: true)
-    }
-    let unavailableExtremes = renderedLuminanceExtremes(
-      in: unavailableSnapshot,
-      croppingTo: centerBandRect
-    )
-    #expect(unavailableExtremes.max > 0.9)
-    let renderedUnavailableContrast =
-      (unavailableExtremes.max + 0.05) / (unavailableExtremes.min + 0.05)
-    #expect(renderedUnavailableContrast >= 4.5)
-
-    // Recover into active playback and confirm the player controller and navigation bar return to
-    // dark traits over the black playback canvas.
-    activeInputs = playingInputs
-    previewHosting.rootView = makeHostedPreview()
-    let playTask = previewModel.updateInputs(playingInputs)
-    loadGateContinuation.yield(true)
-    await playTask?.value
-    previewHosting.rootView = makeHostedPreview()
-    previewHosting.view.layoutIfNeeded()
-    await Task.yield()
-    previewHosting.view.layoutIfNeeded()
-
-    #expect(previewModel.player != nil)
-    let playerController = try #require(findAVPlayerViewController(in: previewHosting))
-    #expect(playerController.traitCollection.userInterfaceStyle == .dark)
-    let playingNavBar = try #require(
-      findFirstSubview(ofType: UINavigationBar.self, in: previewHosting.view)
-    )
-    #expect(playingNavBar.traitCollection.userInterfaceStyle == .dark)
-
-    previewModel.stopAndReleasePlayer()
-    await withCheckedContinuation { continuation in
-      previewHosting.dismiss(animated: false) {
-        continuation.resume()
-      }
+      previewModel.stopAndReleasePlayer()
+      await dismissForTesting(previewHosting)
     }
   }
 }
