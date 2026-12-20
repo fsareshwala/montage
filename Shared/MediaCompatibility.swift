@@ -25,11 +25,70 @@ public nonisolated protocol VideoAssetExporting: Sendable {
 }
 
 /// Single-API exporter for `AVComposition` assets that hides the difference between
-/// iOS 18+'s `states(updateInterval:)` / `export(to:as:)` API and iOS 15–17's `export()` API.
+/// iOS 18+'s `states(updateInterval:)` / `export(to:as:)` API and iOS 15–17's `export()` API,
+/// serializing non-Sendable `AVAssetExportSession` state access and guarding test runs against
+/// wedged simulator media-daemon exports.
 public nonisolated final class VideoAssetExporter: VideoAssetExporting {
+  struct ExportRequest: @unchecked Sendable {
+    let composition: AVComposition
+    let presetName: String
+    let videoComposition: AVVideoComposition?
+    let audioMix: AVAudioMix?
+    let timeRange: CMTimeRange?
+    let outputURL: URL
+    let fileType: AVFileType
+  }
+
+  typealias SessionRunner =
+    @Sendable (
+      ExportRequest,
+      @escaping @Sendable (Double) -> Void
+    ) async throws -> Void
+
+  private struct StallTimeoutError: Error {
+    let timeoutSeconds: TimeInterval
+  }
+
+  private static let defaultTestInactivityTimeoutSeconds: TimeInterval = 25.0
+  private static let defaultTestMaxStallRetries = 1
+  private static let defaultCancelGraceSeconds: TimeInterval = 2.0
+  private static let defaultRetryBackoffMilliseconds: UInt64 = 50
+
   public static let shared = VideoAssetExporter()
 
-  public init() {}
+  private let inactivityTimeoutSeconds: TimeInterval?
+  private let maxStallRetries: Int
+  private let cancelGraceSeconds: TimeInterval
+  private let retryBackoffMilliseconds: UInt64
+  private let customSessionRunner: SessionRunner?
+
+  public init() {
+    if AppSettings.isRunningInTests {
+      self.inactivityTimeoutSeconds = Self.defaultTestInactivityTimeoutSeconds
+      self.maxStallRetries = Self.defaultTestMaxStallRetries
+    } else {
+      self.inactivityTimeoutSeconds = nil
+      self.maxStallRetries = 0
+    }
+
+    self.cancelGraceSeconds = Self.defaultCancelGraceSeconds
+    self.retryBackoffMilliseconds = Self.defaultRetryBackoffMilliseconds
+    self.customSessionRunner = nil
+  }
+
+  init(
+    inactivityTimeoutSeconds: TimeInterval?,
+    maxStallRetries: Int = 1,
+    cancelGraceSeconds: TimeInterval = 2.0,
+    retryBackoffMilliseconds: UInt64 = 50,
+    sessionRunner: SessionRunner? = nil
+  ) {
+    self.inactivityTimeoutSeconds = inactivityTimeoutSeconds
+    self.maxStallRetries = max(0, maxStallRetries)
+    self.cancelGraceSeconds = max(0.01, cancelGraceSeconds)
+    self.retryBackoffMilliseconds = retryBackoffMilliseconds
+    self.customSessionRunner = sessionRunner
+  }
 
   public func export(
     composition: AVComposition,
@@ -41,72 +100,109 @@ public nonisolated final class VideoAssetExporter: VideoAssetExporting {
     fileType: AVFileType,
     onProgress: @escaping @Sendable (Double) -> Void
   ) async throws {
-    guard let session = AVAssetExportSession(asset: composition, presetName: presetName) else {
-      throw VideoMergeError.exportFailed("Preset \(presetName) unavailable.")
+    try Task.checkCancellation()
+    let request = ExportRequest(
+      composition: composition,
+      presetName: presetName,
+      videoComposition: videoComposition,
+      audioMix: audioMix,
+      timeRange: timeRange,
+      outputURL: outputURL,
+      fileType: fileType
+    )
+
+    guard let inactivityTimeoutSeconds else {
+      try await runSingleSession(request: request, onProgress: onProgress)
+      return
     }
 
-    session.videoComposition = videoComposition
-    session.audioMix = audioMix
-    session.shouldOptimizeForNetworkUse = false
-    if let timeRange {
-      session.timeRange = timeRange
+    let totalAttempts = maxStallRetries + 1
+    for attemptIndex in 0..<totalAttempts {
+      try Task.checkCancellation()
+      if attemptIndex > 0 {
+        try? FileManager.default.removeItem(at: outputURL)
+      }
+
+      let coordinator = BoundedExportAttemptCoordinator(
+        inactivityTimeoutSeconds: inactivityTimeoutSeconds,
+        cancelGraceSeconds: cancelGraceSeconds
+      )
+      do {
+        try await withTaskCancellationHandler {
+          try await withCheckedThrowingContinuation {
+            (continuation: CheckedContinuation<Void, any Error>) in
+            coordinator.start(with: continuation) { [self] guardedProgress in
+              try await self.runSingleSession(request: request, onProgress: guardedProgress)
+            } onProgress: { progress in
+              onProgress(progress)
+            }
+          }
+        } onCancel: {
+          coordinator.cancelFromCallerTask()
+        }
+        return
+      } catch let stallError as StallTimeoutError {
+        try? FileManager.default.removeItem(at: outputURL)
+        try Task.checkCancellation()
+        if attemptIndex < totalAttempts - 1 {
+          if retryBackoffMilliseconds > 0 {
+            try await TaskSleepCompatibility.shared.sleep(milliseconds: retryBackoffMilliseconds)
+          }
+
+          continue
+        }
+
+        throw VideoMergeError.exportFailed(
+          "Export timed out after \(stallError.timeoutSeconds)s without progress for preset \(presetName)."
+        )
+      }
+    }
+  }
+
+  private func runSingleSession(
+    request: ExportRequest,
+    onProgress: @escaping @Sendable (Double) -> Void
+  ) async throws {
+    if let customSessionRunner {
+      try await customSessionRunner(request, onProgress)
+      return
     }
 
     if #available(iOS 18, *) {
-      try await exportModern(
-        session: session,
-        outputURL: outputURL,
-        fileType: fileType,
-        onProgress: onProgress
-      )
+      let actor = ModernExportSessionActor()
+      try await actor.run(request: request, onProgress: onProgress)
     } else {
-      try await exportLegacy(
-        session: session,
-        outputURL: outputURL,
-        fileType: fileType,
-        onProgress: onProgress
+      try await Self.exportLegacy(request: request, onProgress: onProgress)
+    }
+  }
+
+  private static func exportLegacy(
+    request: ExportRequest,
+    onProgress: @escaping @Sendable (Double) -> Void
+  ) async throws {
+    guard
+      let session = AVAssetExportSession(
+        asset: request.composition,
+        presetName: request.presetName
       )
-    }
-  }
-
-  @available(iOS 18, *)
-  private func exportModern(
-    session: AVAssetExportSession,
-    outputURL: URL,
-    fileType: AVFileType,
-    onProgress: @escaping @Sendable (Double) -> Void
-  ) async throws {
-    let progressTask = Task {
-      for await state in session.states(updateInterval: 0.1) {
-        if case .exporting(let progress) = state {
-          onProgress(progress.fractionCompleted)
-        }
-      }
+    else {
+      throw VideoMergeError.exportFailed("Preset \(request.presetName) unavailable.")
     }
 
-    do {
-      try await session.export(to: outputURL, as: fileType)
-      progressTask.cancel()
-      onProgress(1.0)
-    } catch {
-      progressTask.cancel()
-      throw error
+    session.videoComposition = request.videoComposition
+    session.audioMix = request.audioMix
+    session.shouldOptimizeForNetworkUse = false
+    if let timeRange = request.timeRange {
+      session.timeRange = timeRange
     }
-  }
 
-  private func exportLegacy(
-    session: AVAssetExportSession,
-    outputURL: URL,
-    fileType: AVFileType,
-    onProgress: @escaping @Sendable (Double) -> Void
-  ) async throws {
-    session.outputURL = outputURL
-    session.outputFileType = fileType
+    session.outputURL = request.outputURL
+    session.outputFileType = request.fileType
 
     // `AVAssetExportSession`'s `progress` and `cancelExport()` are safe to access
     // concurrently while an export is running.
     let sessionBox = UncheckedSendableBox(session)
-    let progressTask = Task {
+    let progressTask = Task.detached {
       while !Task.isCancelled {
         let fraction = max(0, min(1, Double(sessionBox.value.progress)))
         onProgress(fraction)
@@ -120,6 +216,7 @@ public nonisolated final class VideoAssetExporter: VideoAssetExporting {
       sessionBox.value.cancelExport()
     }
     progressTask.cancel()
+    _ = await progressTask.result
 
     switch session.status {
     case .completed:
@@ -134,6 +231,314 @@ public nonisolated final class VideoAssetExporter: VideoAssetExporting {
       }
 
       throw session.error ?? VideoMergeError.exportFailed("Export did not complete.")
+    }
+  }
+
+  /// Coordinates a single export attempt under an independent inactivity watchdog and a bounded
+  /// cancellation grace period so a wedged simulator `AVAssetExportSession` callback never hangs CI.
+  private nonisolated final class BoundedExportAttemptCoordinator: @unchecked Sendable {
+    private let inactivityTimeoutSeconds: TimeInterval
+    private let cancelGraceSeconds: TimeInterval
+    private let watchdogQueue = DispatchQueue(label: "VideoAssetExporter.watchdog")
+    private let lock = NSLock()
+
+    private var continuation: CheckedContinuation<Void, any Error>?
+    private var resolvedResult: Result<Void, any Error>?
+    private var hasResolved = false
+    private var isCallerCancelled = false
+    private var attemptTask: Task<Void, Never>?
+    private var inactivityTimer: DispatchWorkItem?
+    private var cancelGraceTimer: DispatchWorkItem?
+    private var lastReportedProgress: Double = -1.0
+
+    init(inactivityTimeoutSeconds: TimeInterval, cancelGraceSeconds: TimeInterval) {
+      self.inactivityTimeoutSeconds = max(0.01, inactivityTimeoutSeconds)
+      self.cancelGraceSeconds = max(0.01, cancelGraceSeconds)
+    }
+
+    func start(
+      with continuation: CheckedContinuation<Void, any Error>,
+      operation: @escaping @Sendable (@escaping @Sendable (Double) -> Void) async throws -> Void,
+      onProgress: @escaping @Sendable (Double) -> Void
+    ) {
+      lock.lock()
+      if hasResolved {
+        let result = resolvedResult
+        resolvedResult = nil
+        lock.unlock()
+        if let result {
+          continuation.resume(with: result)
+        }
+
+        return
+      }
+
+      if isCallerCancelled {
+        hasResolved = true
+        lock.unlock()
+        continuation.resume(throwing: CancellationError())
+        return
+      }
+
+      self.continuation = continuation
+      scheduleInactivityTimerLocked()
+      lock.unlock()
+
+      let task = Task.detached { [weak self] in
+        guard let coordinator = self else {
+          return
+        }
+
+        if Task.isCancelled {
+          coordinator.finishFromAttempt(with: .failure(CancellationError()))
+          return
+        }
+
+        do {
+          try await operation { progress in
+            coordinator.recordProgress(progress, forwardTo: onProgress)
+          }
+          coordinator.finishFromAttempt(with: .success(()))
+        } catch {
+          coordinator.finishFromAttempt(with: .failure(error))
+        }
+      }
+
+      bindAttemptTask(task)
+    }
+
+    func cancelFromCallerTask() {
+      let pending: CheckedContinuation<Void, any Error>?
+      let taskToCancel: Task<Void, Never>?
+
+      lock.lock()
+      if hasResolved {
+        lock.unlock()
+        return
+      }
+
+      isCallerCancelled = true
+      inactivityTimer?.cancel()
+      inactivityTimer = nil
+      taskToCancel = attemptTask
+
+      if taskToCancel == nil {
+        hasResolved = true
+        pending = continuation
+        continuation = nil
+        if pending == nil {
+          resolvedResult = .failure(CancellationError())
+        }
+
+        lock.unlock()
+        pending?.resume(throwing: CancellationError())
+        return
+      }
+
+      scheduleCancelGraceTimerLocked()
+      lock.unlock()
+      taskToCancel?.cancel()
+    }
+
+    private func bindAttemptTask(_ task: Task<Void, Never>) {
+      var shouldCancelTask = false
+      lock.lock()
+      if hasResolved || isCallerCancelled {
+        shouldCancelTask = true
+        if isCallerCancelled, !hasResolved {
+          attemptTask = task
+          scheduleCancelGraceTimerLocked()
+        }
+      } else {
+        attemptTask = task
+      }
+
+      lock.unlock()
+
+      if shouldCancelTask {
+        task.cancel()
+      }
+    }
+
+    private func recordProgress(
+      _ progress: Double,
+      forwardTo onProgress: @Sendable (Double) -> Void
+    ) {
+      let clamped = max(0.0, min(1.0, progress))
+      lock.lock()
+      if hasResolved || isCallerCancelled {
+        lock.unlock()
+        return
+      }
+
+      if clamped > lastReportedProgress {
+        lastReportedProgress = clamped
+        scheduleInactivityTimerLocked()
+      }
+
+      lock.unlock()
+      onProgress(clamped)
+    }
+
+    private func scheduleInactivityTimerLocked() {
+      inactivityTimer?.cancel()
+      let timer = DispatchWorkItem { [weak self] in
+        self?.handleInactivityTimeout()
+      }
+      inactivityTimer = timer
+      watchdogQueue.asyncAfter(deadline: .now() + inactivityTimeoutSeconds, execute: timer)
+    }
+
+    private func scheduleCancelGraceTimerLocked() {
+      if cancelGraceTimer != nil {
+        return
+      }
+
+      let timer = DispatchWorkItem { [weak self] in
+        self?.handleCancelGraceTimeout()
+      }
+      cancelGraceTimer = timer
+      watchdogQueue.asyncAfter(deadline: .now() + cancelGraceSeconds, execute: timer)
+    }
+
+    private func handleInactivityTimeout() {
+      lock.lock()
+      if hasResolved {
+        lock.unlock()
+        return
+      }
+
+      hasResolved = true
+      inactivityTimer?.cancel()
+      inactivityTimer = nil
+      cancelGraceTimer?.cancel()
+      cancelGraceTimer = nil
+
+      let pending = continuation
+      continuation = nil
+      let taskToCancel = attemptTask
+      attemptTask = nil
+
+      let failure: any Error
+      if isCallerCancelled {
+        failure = CancellationError()
+      } else {
+        failure = StallTimeoutError(timeoutSeconds: inactivityTimeoutSeconds)
+      }
+
+      if pending == nil {
+        resolvedResult = .failure(failure)
+      }
+
+      lock.unlock()
+      taskToCancel?.cancel()
+      pending?.resume(throwing: failure)
+    }
+
+    private func handleCancelGraceTimeout() {
+      lock.lock()
+      if hasResolved {
+        lock.unlock()
+        return
+      }
+
+      hasResolved = true
+      inactivityTimer?.cancel()
+      inactivityTimer = nil
+      cancelGraceTimer?.cancel()
+      cancelGraceTimer = nil
+
+      let pending = continuation
+      continuation = nil
+      let taskToCancel = attemptTask
+      attemptTask = nil
+
+      if pending == nil {
+        resolvedResult = .failure(CancellationError())
+      }
+
+      lock.unlock()
+      taskToCancel?.cancel()
+      pending?.resume(throwing: CancellationError())
+    }
+
+    private func finishFromAttempt(with result: Result<Void, any Error>) {
+      lock.lock()
+      if hasResolved {
+        lock.unlock()
+        return
+      }
+
+      hasResolved = true
+      inactivityTimer?.cancel()
+      inactivityTimer = nil
+      cancelGraceTimer?.cancel()
+      cancelGraceTimer = nil
+      attemptTask = nil
+
+      let pending = continuation
+      continuation = nil
+      let effectiveResult: Result<Void, any Error>
+      if isCallerCancelled {
+        effectiveResult = .failure(CancellationError())
+      } else {
+        effectiveResult = result
+      }
+
+      if pending == nil {
+        resolvedResult = effectiveResult
+      }
+
+      lock.unlock()
+      pending?.resume(with: effectiveResult)
+    }
+  }
+}
+
+@available(iOS 18, *)
+private actor ModernExportSessionActor {
+  func run(
+    request: VideoAssetExporter.ExportRequest,
+    onProgress: @escaping @Sendable (Double) -> Void
+  ) async throws {
+    try Task.checkCancellation()
+    guard
+      let session = AVAssetExportSession(
+        asset: request.composition,
+        presetName: request.presetName
+      )
+    else {
+      throw VideoMergeError.exportFailed("Preset \(request.presetName) unavailable.")
+    }
+
+    session.videoComposition = request.videoComposition
+    session.audioMix = request.audioMix
+    session.shouldOptimizeForNetworkUse = false
+    if let timeRange = request.timeRange {
+      session.timeRange = timeRange
+    }
+
+    // Obtain the Sendable `states` sequence synchronously on this actor before spawning the
+    // detached progress observer or invoking `export(to:as:)` so non-Sendable
+    // `AVAssetExportSession` is never accessed concurrently across tasks.
+    let states = session.states(updateInterval: 0.1)
+    let progressTask = Task.detached {
+      for await state in states {
+        if case .exporting(let progress) = state {
+          onProgress(progress.fractionCompleted)
+        }
+      }
+    }
+
+    do {
+      try await session.export(to: request.outputURL, as: request.fileType)
+      progressTask.cancel()
+      _ = await progressTask.result
+      onProgress(1.0)
+    } catch {
+      progressTask.cancel()
+      _ = await progressTask.result
+      throw error
     }
   }
 }

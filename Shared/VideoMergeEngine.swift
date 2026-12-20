@@ -1273,30 +1273,28 @@ public actor VideoMergeEngine {
         throw VideoMergeError.unreadableVideo
       }
 
-      async let audioTracksTask = asset.loadTracks(withMediaType: .audio)
-      async let trackTimeRangeTask = videoTrack.load(.timeRange)
-      async let trackSegmentsTask = videoTrack.load(.segments)
-      async let assetDurationTask = asset.load(.duration)
-      async let naturalSizeTask = videoTrack.load(.naturalSize)
-      async let preferredTransformTask = videoTrack.load(.preferredTransform)
-      async let frameRateTask = videoTrack.load(.nominalFrameRate)
-      async let videoFormatsTask = videoTrack.load(.formatDescriptions)
-
-      let rawAudioTrack = try await audioTracksTask.first
       let effectiveAudioTrack: AVAssetTrack?
       if clip.isMuted {
         effectiveAudioTrack = nil
       } else {
-        effectiveAudioTrack = rawAudioTrack
+        effectiveAudioTrack = try await asset.loadTracks(withMediaType: .audio).first
       }
 
-      let trackTimeRange = try await trackTimeRangeTask
-      let trackSegments = (try? await trackSegmentsTask) ?? []
-      let assetDuration = try await assetDurationTask
-      let naturalSize = try await naturalSizeTask
-      let preferredTransform = try await preferredTransformTask
-      let frameRate = try await frameRateTask
-      let videoFormats = try await videoFormatsTask
+      let (
+        trackTimeRange,
+        naturalSize,
+        preferredTransform,
+        frameRate,
+        videoFormats
+      ) = try await videoTrack.load(
+        .timeRange,
+        .naturalSize,
+        .preferredTransform,
+        .nominalFrameRate,
+        .formatDescriptions
+      )
+      let trackSegments = (try? await videoTrack.load(.segments)) ?? []
+      let assetDuration = try await asset.load(.duration)
 
       let audioCodecType: FourCharCode?
       if let effectiveAudioTrack {
@@ -3604,18 +3602,17 @@ public actor VideoMergeEngine {
       return nil
     }
 
-    async let durationTask = asset.load(.duration)
-    async let trackTimeRangeTask = videoTrack.load(.timeRange)
-    async let trackSegmentsTask = videoTrack.load(.segments)
-    async let naturalSizeTask = videoTrack.load(.naturalSize)
-    async let preferredTransformTask = videoTrack.load(.preferredTransform)
-    async let nominalFrameRateTask = videoTrack.load(.nominalFrameRate)
-    async let creationDateTask = loadCreationDate(from: asset)
-    async let locationTask = extractLocation(from: asset)
-
-    let assetDuration = try await durationTask
-    let trackTimeRange = try await trackTimeRangeTask
-    let trackSegments = (try? await trackSegmentsTask) ?? []
+    let assetDuration = try await asset.load(.duration)
+    let (
+      trackTimeRange,
+      naturalSize,
+      preferredTransform
+    ) = try await videoTrack.load(
+      .timeRange,
+      .naturalSize,
+      .preferredTransform
+    )
+    let trackSegments = (try? await videoTrack.load(.segments)) ?? []
 
     guard
       let effectiveRange = Self.effectiveVideoTimeRange(
@@ -3628,14 +3625,10 @@ public actor VideoMergeEngine {
       throw VideoMergeError.unreadableVideo
     }
 
-    async let thumbnailTask = generateThumbnail(for: asset, at: effectiveRange.start)
-
-    let naturalSize = try await naturalSizeTask
-    let preferredTransform = try await preferredTransformTask
-    let nominalFrameRate = try? await nominalFrameRateTask
-    let creationDate = await creationDateTask
-    let location = await locationTask
-    let thumbnail = await thumbnailTask
+    let nominalFrameRate = try? await videoTrack.load(.nominalFrameRate)
+    let creationDate = await loadCreationDate(from: asset)
+    let location = await extractLocation(from: asset)
+    let thumbnail = await generateThumbnail(for: asset, at: effectiveRange.start)
 
     let resolvedFilename: String?
     if let meaningfulSuggestedName = Self.meaningfulClipFilename(provider.suggestedName) {

@@ -13,7 +13,9 @@ import UniformTypeIdentifiers
 enum TestVideoFixtureFactory {
   private static let defaultAudioSampleRate: Double = 44_100
   private static let audioChunkSize = 4_410  // 0.1s chunks at 44.1 kHz
-  private static let writeWatchdogSeconds: TimeInterval = 30.0
+  private static let writeWatchdogSeconds: TimeInterval = 20.0
+  private static let cancelGraceSeconds: TimeInterval = 2.0
+  private static let maxTimeoutRetries = 1
 
   struct RGBAColor: Sendable {
     let r: UInt8
@@ -29,6 +31,7 @@ enum TestVideoFixtureFactory {
   enum FixtureError: Error {
     case pixelBufferCreationFailed
     case writerFailed(String)
+    case writerTimedOut(String)
     case audioFormatFailed
   }
 
@@ -67,7 +70,7 @@ enum TestVideoFixtureFactory {
       totalAudioSamples = 0
     }
 
-    return try await writeVideoFile(
+    return try await writeVideoFileWithRetry(
       in: directory,
       filename: filename,
       size: size,
@@ -104,7 +107,7 @@ enum TestVideoFixtureFactory {
     audioSampleCount: Int
   ) async throws -> URL {
     let includeAudio = audioSampleCount > 0
-    return try await writeVideoFile(
+    return try await writeVideoFileWithRetry(
       in: directory,
       filename: filename,
       size: size,
@@ -123,6 +126,63 @@ enum TestVideoFixtureFactory {
       creationDate: nil,
       locationISO6709: nil
     )
+  }
+
+  @concurrent
+  private static func writeVideoFileWithRetry(
+    in directory: URL,
+    filename: String,
+    size: CGSize,
+    totalFrames: Int,
+    frameStep: CMTimeValue,
+    videoTimescale: CMTimeScale,
+    assignExplicitMediaTimeScale: Bool,
+    color: RGBAColor,
+    transform: CGAffineTransform,
+    includeAudio: Bool,
+    audioSampleRate: Double,
+    totalAudioSamples: Int,
+    audioStartOffsetSamples: Int,
+    audioSineAmplitude: Double,
+    isHDRHLG: Bool,
+    creationDate: Date?,
+    locationISO6709: String?
+  ) async throws -> URL {
+    let totalAttempts = maxTimeoutRetries + 1
+    for attemptIndex in 0..<totalAttempts {
+      try Task.checkCancellation()
+      do {
+        return try await writeVideoFile(
+          in: directory,
+          filename: filename,
+          size: size,
+          totalFrames: totalFrames,
+          frameStep: frameStep,
+          videoTimescale: videoTimescale,
+          assignExplicitMediaTimeScale: assignExplicitMediaTimeScale,
+          color: color,
+          transform: transform,
+          includeAudio: includeAudio,
+          audioSampleRate: audioSampleRate,
+          totalAudioSamples: totalAudioSamples,
+          audioStartOffsetSamples: audioStartOffsetSamples,
+          audioSineAmplitude: audioSineAmplitude,
+          isHDRHLG: isHDRHLG,
+          creationDate: creationDate,
+          locationISO6709: locationISO6709
+        )
+      } catch FixtureError.writerTimedOut(let reason) {
+        try Task.checkCancellation()
+        if attemptIndex < totalAttempts - 1 {
+          try await Task.sleep(for: .milliseconds(50))
+          continue
+        }
+
+        throw FixtureError.writerTimedOut(reason)
+      }
+    }
+
+    throw FixtureError.writerFailed("Exhausted fixture write attempts")
   }
 
   @concurrent
@@ -145,11 +205,17 @@ enum TestVideoFixtureFactory {
     creationDate: Date?,
     locationISO6709: String?
   ) async throws -> URL {
+    try Task.checkCancellation()
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let outputURL = directory.appendingPathComponent(filename)
     try? FileManager.default.removeItem(at: outputURL)
 
-    let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
+    let stagingURL = directory.appendingPathComponent(
+      ".fixture-tmp-\(UUID().uuidString).mov"
+    )
+    try? FileManager.default.removeItem(at: stagingURL)
+
+    let writer = try AVAssetWriter(outputURL: stagingURL, fileType: .mov)
 
     var metadataItems: [AVMetadataItem] = []
     if let creationDate {
@@ -213,46 +279,41 @@ enum TestVideoFixtureFactory {
 
     let pixelBuffer = try makeSolidPixelBuffer(width: width, height: height, color: color)
 
-    var writeCompleted = false
-    defer {
-      if !writeCompleted {
-        if writer.status == .writing {
-          writer.cancelWriting()
-        }
+    do {
+      try await writeAndFinishOnSerialQueue(
+        writer: writer,
+        stagingURL: stagingURL,
+        videoInput: videoInput,
+        audioInput: audioInput,
+        pixelBuffer: pixelBuffer,
+        totalFrames: totalFrames,
+        frameStep: frameStep,
+        videoTimescale: videoTimescale,
+        audioSampleRate: audioSampleRate,
+        totalAudioSamples: totalAudioSamples,
+        audioStartOffsetSamples: audioStartOffsetSamples,
+        audioSineAmplitude: audioSineAmplitude
+      )
 
-        try? FileManager.default.removeItem(at: outputURL)
+      try Task.checkCancellation()
+
+      if FileManager.default.fileExists(atPath: outputURL.path) {
+        _ = try FileManager.default.replaceItemAt(outputURL, withItemAt: stagingURL)
+      } else {
+        try FileManager.default.moveItem(at: stagingURL, to: outputURL)
       }
+
+      return outputURL
+    } catch {
+      try? FileManager.default.removeItem(at: stagingURL)
+      try? FileManager.default.removeItem(at: outputURL)
+      throw error
     }
-
-    try await writeInterleavedOnSerialQueue(
-      writer: writer,
-      videoInput: videoInput,
-      audioInput: audioInput,
-      pixelBuffer: pixelBuffer,
-      totalFrames: totalFrames,
-      frameStep: frameStep,
-      videoTimescale: videoTimescale,
-      audioSampleRate: audioSampleRate,
-      totalAudioSamples: totalAudioSamples,
-      audioStartOffsetSamples: audioStartOffsetSamples,
-      audioSineAmplitude: audioSineAmplitude
-    )
-
-    try Task.checkCancellation()
-
-    await writer.finishWriting()
-    try Task.checkCancellation()
-
-    if writer.status != .completed {
-      throw FixtureError.writerFailed(writer.error?.localizedDescription ?? "finishWriting failed")
-    }
-
-    writeCompleted = true
-    return outputURL
   }
 
-  private static func writeInterleavedOnSerialQueue(
+  private static func writeAndFinishOnSerialQueue(
     writer: AVAssetWriter,
+    stagingURL: URL,
     videoInput: AVAssetWriterInput,
     audioInput: AVAssetWriterInput?,
     pixelBuffer: CVPixelBuffer,
@@ -294,6 +355,7 @@ enum TestVideoFixtureFactory {
 
     let coordinator = SerialWriterCoordinator(
       writer: writer,
+      stagingURL: stagingURL,
       videoInput: videoInput,
       adaptor: adaptor,
       audioInput: audioInput,
@@ -306,7 +368,8 @@ enum TestVideoFixtureFactory {
       audioStartOffsetSamples: audioStartOffsetSamples,
       audioSineAmplitude: audioSineAmplitude,
       audioFormatDescription: audioFormatDescription,
-      watchdogSeconds: writeWatchdogSeconds
+      watchdogSeconds: writeWatchdogSeconds,
+      cancelGraceSeconds: cancelGraceSeconds
     )
 
     try await withTaskCancellationHandler {
@@ -343,13 +406,12 @@ enum TestVideoFixtureFactory {
     return (sampleBuffer, sampleCount)
   }
 
-  /// Coordinates `AVAssetWriter` multi-track writing on a single serial dispatch queue using
-  /// non-blocking `isReadyForMoreMediaData` checks, presentation-time interleaving when both tracks
-  /// are ready, KVO terminal-status fail-fast handling, task-cancellation propagation, and a
-  /// bounded watchdog so software H.264/HEVC lookahead buffers and `FigFormatWriter` interleave
-  /// queues never deadlock across single-task or multi-task encoders.
-  private nonisolated final class SerialWriterCoordinator: @unchecked Sendable {
+  /// Coordinates `AVAssetWriter` multi-track sample pumping and `finishWriting` finalization on a
+  /// single serial dispatch queue while running overall and cancellation-grace watchdogs on an
+  /// independent timer queue so wedged `FigAssetWriter` / `H264SW` callbacks never block resumption.
+  nonisolated final class SerialWriterCoordinator: @unchecked Sendable {
     private let writer: AVAssetWriter
+    private let stagingURL: URL
     private let videoInput: AVAssetWriterInput
     private let adaptor: AVAssetWriterInputPixelBufferAdaptor
     private let audioInput: AVAssetWriterInput?
@@ -363,25 +425,31 @@ enum TestVideoFixtureFactory {
     private let audioSineAmplitude: Double
     private let audioFormatDescription: CMAudioFormatDescription?
     private let watchdogSeconds: TimeInterval
+    private let cancelGraceSeconds: TimeInterval
+    private let finishWritingHook: (@Sendable (@escaping @Sendable () -> Void) -> Void)?
     private let queue = DispatchQueue(label: "TestVideoFixtureFactory.writer")
+    private let watchdogQueue = DispatchQueue(label: "TestVideoFixtureFactory.watchdog")
 
     private let continuationLock = NSLock()
     private var continuation: CheckedContinuation<Void, any Error>?
     private var pendingResult: Result<Void, any Error>?
     private var hasResumed = false
     private var isTaskCancelled = false
+    private var overallWatchdogItem: DispatchWorkItem?
+    private var cancelGraceItem: DispatchWorkItem?
 
     // Accessed exclusively on `queue`.
     private var statusObservation: NSKeyValueObservation?
-    private var watchdogItem: DispatchWorkItem?
     private var frameIndex = 0
     private var audioOffset = 0
     private var videoMarkedFinished = false
     private var audioMarkedFinished: Bool
     private var pumpStopped = false
+    private var hasTerminatedOnQueue = false
 
     init(
       writer: AVAssetWriter,
+      stagingURL: URL,
       videoInput: AVAssetWriterInput,
       adaptor: AVAssetWriterInputPixelBufferAdaptor,
       audioInput: AVAssetWriterInput?,
@@ -394,9 +462,12 @@ enum TestVideoFixtureFactory {
       audioStartOffsetSamples: Int,
       audioSineAmplitude: Double,
       audioFormatDescription: CMAudioFormatDescription?,
-      watchdogSeconds: TimeInterval
+      watchdogSeconds: TimeInterval,
+      cancelGraceSeconds: TimeInterval,
+      finishWritingHook: (@Sendable (@escaping @Sendable () -> Void) -> Void)? = nil
     ) {
       self.writer = writer
+      self.stagingURL = stagingURL
       self.videoInput = videoInput
       self.adaptor = adaptor
       self.audioInput = audioInput
@@ -409,7 +480,9 @@ enum TestVideoFixtureFactory {
       self.audioStartOffsetSamples = audioStartOffsetSamples
       self.audioSineAmplitude = audioSineAmplitude
       self.audioFormatDescription = audioFormatDescription
-      self.watchdogSeconds = watchdogSeconds
+      self.watchdogSeconds = max(0.01, watchdogSeconds)
+      self.cancelGraceSeconds = max(0.01, cancelGraceSeconds)
+      self.finishWritingHook = finishWritingHook
       if audioInput == nil {
         self.audioMarkedFinished = true
       } else {
@@ -418,7 +491,7 @@ enum TestVideoFixtureFactory {
     }
 
     func start(with continuation: CheckedContinuation<Void, any Error>) {
-      guard bindContinuation(continuation) else {
+      guard bindContinuationAndArmWatchdog(continuation) else {
         return
       }
 
@@ -429,7 +502,15 @@ enum TestVideoFixtureFactory {
 
     func cancelFromTaskCancellation() {
       continuationLock.lock()
+      if hasResumed {
+        continuationLock.unlock()
+        return
+      }
+
       isTaskCancelled = true
+      overallWatchdogItem?.cancel()
+      overallWatchdogItem = nil
+      scheduleCancelGraceTimerLocked()
       continuationLock.unlock()
 
       queue.async {
@@ -437,7 +518,7 @@ enum TestVideoFixtureFactory {
       }
     }
 
-    private func bindContinuation(
+    private func bindContinuationAndArmWatchdog(
       _ continuation: CheckedContinuation<Void, any Error>
     ) -> Bool {
       continuationLock.lock()
@@ -453,8 +534,58 @@ enum TestVideoFixtureFactory {
       }
 
       self.continuation = continuation
+      if isTaskCancelled {
+        scheduleCancelGraceTimerLocked()
+        continuationLock.unlock()
+        return false
+      }
+
+      scheduleOverallWatchdogLocked()
       continuationLock.unlock()
       return true
+    }
+
+    private func scheduleOverallWatchdogLocked() {
+      overallWatchdogItem?.cancel()
+      let item = DispatchWorkItem { [weak self] in
+        self?.handleOverallWatchdogTimeout()
+      }
+      overallWatchdogItem = item
+      watchdogQueue.asyncAfter(deadline: .now() + watchdogSeconds, execute: item)
+    }
+
+    private func scheduleCancelGraceTimerLocked() {
+      if cancelGraceItem != nil {
+        return
+      }
+
+      let item = DispatchWorkItem { [weak self] in
+        self?.handleCancelGraceTimeout()
+      }
+      cancelGraceItem = item
+      watchdogQueue.asyncAfter(deadline: .now() + cancelGraceSeconds, execute: item)
+    }
+
+    private func handleOverallWatchdogTimeout() {
+      let timeoutError = FixtureError.writerTimedOut(
+        "Timed out after \(watchdogSeconds)s waiting for AVAssetWriter"
+      )
+      let didWin = resumeContinuationOnce(with: .failure(timeoutError))
+      if didWin {
+        queue.async {
+          self.cleanupAbortedWriterOnQueue()
+        }
+      }
+    }
+
+    private func handleCancelGraceTimeout() {
+      let didWin = resumeContinuationOnce(with: .failure(CancellationError()))
+      if didWin {
+        try? FileManager.default.removeItem(at: stagingURL)
+        queue.async {
+          self.cleanupAbortedWriterOnQueue()
+        }
+      }
     }
 
     private func currentTaskIsCancelled() -> Bool {
@@ -466,7 +597,7 @@ enum TestVideoFixtureFactory {
 
     private func startOnQueue() {
       dispatchPrecondition(condition: .onQueue(queue))
-      guard !pumpStopped else {
+      guard !hasTerminatedOnQueue, !pumpStopped else {
         return
       }
 
@@ -490,20 +621,6 @@ enum TestVideoFixtureFactory {
         return
       }
 
-      let timeoutWork = DispatchWorkItem { [weak self] in
-        guard let self else {
-          return
-        }
-
-        self.stopAndFailOnQueue(
-          FixtureError.writerFailed(
-            "Timed out after \(self.watchdogSeconds)s waiting for AVAssetWriter readiness"
-          )
-        )
-      }
-      watchdogItem = timeoutWork
-      queue.asyncAfter(deadline: .now() + watchdogSeconds, execute: timeoutWork)
-
       videoInput.requestMediaDataWhenReady(on: queue) { [weak self] in
         self?.pumpOnQueue()
       }
@@ -521,6 +638,10 @@ enum TestVideoFixtureFactory {
           return
         }
 
+        if self.hasTerminatedOnQueue || self.pumpStopped {
+          return
+        }
+
         let currentStatus = self.writer.status
         if currentStatus == .failed || currentStatus == .cancelled {
           let failure =
@@ -535,11 +656,11 @@ enum TestVideoFixtureFactory {
 
     private func pumpOnQueue() {
       dispatchPrecondition(condition: .onQueue(queue))
-      if pumpStopped {
+      if pumpStopped || hasTerminatedOnQueue {
         return
       }
 
-      while !pumpStopped {
+      while !pumpStopped, !hasTerminatedOnQueue {
         if currentTaskIsCancelled() {
           stopAndFailOnQueue(CancellationError())
           return
@@ -568,7 +689,8 @@ enum TestVideoFixtureFactory {
 
         if videoMarkedFinished, audioMarkedFinished {
           pumpStopped = true
-          resumeOnce(with: .success(()))
+          invalidateStatusObservationOnQueue()
+          beginFinishWritingOnQueue()
           return
         }
 
@@ -654,41 +776,117 @@ enum TestVideoFixtureFactory {
       }
     }
 
-    private func stopAndFailOnQueue(_ error: any Error) {
+    private func beginFinishWritingOnQueue() {
       dispatchPrecondition(condition: .onQueue(queue))
-      guard !pumpStopped else {
+      if let finishWritingHook {
+        finishWritingHook { [weak self] in
+          self?.handleFinishWritingCompletion()
+        }
+      } else {
+        writer.finishWriting { [weak self] in
+          self?.handleFinishWritingCompletion()
+        }
+      }
+    }
+
+    private func handleFinishWritingCompletion() {
+      queue.async { [weak self] in
+        self?.completeFinishWritingOnQueue()
+      }
+    }
+
+    private func completeFinishWritingOnQueue() {
+      dispatchPrecondition(condition: .onQueue(queue))
+      guard !hasTerminatedOnQueue else {
         return
       }
 
+      hasTerminatedOnQueue = true
+      invalidateStatusObservationOnQueue()
+
+      if currentTaskIsCancelled() {
+        try? FileManager.default.removeItem(at: stagingURL)
+        _ = resumeContinuationOnce(with: .failure(CancellationError()))
+        return
+      }
+
+      if writer.status == .completed {
+        _ = resumeContinuationOnce(with: .success(()))
+      } else {
+        let failure =
+          writer.error
+          ?? FixtureError.writerFailed(
+            "finishWriting failed with status \(writer.status.rawValue)"
+          )
+        try? FileManager.default.removeItem(at: stagingURL)
+        _ = resumeContinuationOnce(with: .failure(failure))
+      }
+    }
+
+    private func cleanupAbortedWriterOnQueue() {
+      dispatchPrecondition(condition: .onQueue(queue))
+      guard !hasTerminatedOnQueue else {
+        try? FileManager.default.removeItem(at: stagingURL)
+        return
+      }
+
+      hasTerminatedOnQueue = true
       pumpStopped = true
-      invalidateObserversOnQueue()
+      invalidateStatusObservationOnQueue()
 
       if writer.status == .writing {
         writer.cancelWriting()
       }
 
-      resumeOnce(with: .failure(error))
+      try? FileManager.default.removeItem(at: stagingURL)
     }
 
-    private func invalidateObserversOnQueue() {
+    private func stopAndFailOnQueue(_ error: any Error) {
       dispatchPrecondition(condition: .onQueue(queue))
-      statusObservation?.invalidate()
-      statusObservation = nil
-      watchdogItem?.cancel()
-      watchdogItem = nil
-    }
-
-    private func resumeOnce(with result: Result<Void, any Error>) {
-      dispatchPrecondition(condition: .onQueue(queue))
-      invalidateObserversOnQueue()
-
-      continuationLock.lock()
-      if hasResumed {
-        continuationLock.unlock()
+      guard !hasTerminatedOnQueue else {
         return
       }
 
+      hasTerminatedOnQueue = true
+      pumpStopped = true
+      invalidateStatusObservationOnQueue()
+
+      if writer.status == .writing {
+        writer.cancelWriting()
+      }
+
+      try? FileManager.default.removeItem(at: stagingURL)
+
+      let effectiveError: any Error
+      if currentTaskIsCancelled() {
+        effectiveError = CancellationError()
+      } else {
+        effectiveError = error
+      }
+
+      _ = resumeContinuationOnce(with: .failure(effectiveError))
+    }
+
+    private func invalidateStatusObservationOnQueue() {
+      dispatchPrecondition(condition: .onQueue(queue))
+      statusObservation?.invalidate()
+      statusObservation = nil
+    }
+
+    @discardableResult
+    private func resumeContinuationOnce(with result: Result<Void, any Error>) -> Bool {
+      continuationLock.lock()
+      if hasResumed {
+        continuationLock.unlock()
+        return false
+      }
+
       hasResumed = true
+      overallWatchdogItem?.cancel()
+      overallWatchdogItem = nil
+      cancelGraceItem?.cancel()
+      cancelGraceItem = nil
+
       let activeContinuation = continuation
       continuation = nil
       if activeContinuation == nil {
@@ -697,6 +895,7 @@ enum TestVideoFixtureFactory {
 
       continuationLock.unlock()
       activeContinuation?.resume(with: result)
+      return true
     }
   }
 
