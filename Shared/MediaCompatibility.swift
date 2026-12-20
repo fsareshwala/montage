@@ -1158,20 +1158,96 @@ public nonisolated final class PhotoAssetResourceCompatibility: Sendable {
   public static let maxStagedBaseNameUTF8Count = 120
   public static let maxStagedExtensionLength = 16
 
+  private static let knownAudiovisualExtensions: Set<String> = [
+    "3g2",
+    "3gp",
+    "avi",
+    "flv",
+    "h264",
+    "hevc",
+    "m2ts",
+    "m2v",
+    "m4p",
+    "m4v",
+    "mkv",
+    "mov",
+    "mp4",
+    "mpeg",
+    "mpg",
+    "mts",
+    "mxf",
+    "ogv",
+    "qt",
+    "ts",
+    "vob",
+    "webm",
+    "wmv",
+  ]
+
+  private static let knownStillImageSiblingExtensions: Set<String> = [
+    "heic",
+    "heif",
+    "jpeg",
+    "jpg",
+    "png",
+  ]
+
+  /// Returns `true` when `candidate` is a 1–16 character ASCII alphanumeric extension recognized
+  /// as an audiovisual media container or stream, combining `UTType.types(tag:tagClass:conformingTo:)`
+  /// with an explicit AVFoundation container allowlist so dual-registered tags like `"ts"` resolve
+  /// as MPEG-2 Transport Stream rather than TypeScript.
+  public static func isRecognizedAudiovisualExtension(_ candidate: String) -> Bool {
+    if !isValidASCIIExtensionToken(candidate) {
+      return false
+    }
+
+    let lowercased = candidate.lowercased()
+    if knownAudiovisualExtensions.contains(lowercased) {
+      return true
+    }
+
+    let matchingTypes = UTType.types(
+      tag: lowercased,
+      tagClass: .filenameExtension,
+      conformingTo: .audiovisualContent
+    )
+    return matchingTypes.contains { contentType in
+      if contentType.isDynamic {
+        return false
+      } else {
+        return true
+      }
+    }
+  }
+
+  /// Returns `true` when `candidate` is a recognized audiovisual extension or a Live Photo
+  /// still-image sibling extension (such as `"heic"` or `"jpg"`), used when normalizing
+  /// `PHAssetResource` filename stems for PhotoKit asset matching.
+  public static func isRecognizedMediaStemExtension(_ candidate: String) -> Bool {
+    if isRecognizedAudiovisualExtension(candidate) {
+      return true
+    }
+
+    if !isValidASCIIExtensionToken(candidate) {
+      return false
+    }
+
+    let lowercased = candidate.lowercased()
+    return knownStillImageSiblingExtensions.contains(lowercased)
+  }
+
   /// Extracts a safe, length-bounded local base name and extension for staging files inside a flat
   /// directory without splitting Unicode extended grapheme clusters, preserving leading-dot
-  /// extension-only filenames (such as `".avi"` or `".ts"`) on `fallbackBaseName` and stripping
-  /// leading dots from staged stems so staged files are never hidden dotfiles.
+  /// extension-only audiovisual filenames (such as `".avi"` or `".ts"`) on `fallbackBaseName`,
+  /// stripping leading dots from hidden stems, and appending `defaultExtension` when no recognized
+  /// audiovisual container extension is present.
   public static func stagedFileComponents(
     for sanitizedFilename: String?,
     fallbackBaseName: String,
     defaultExtension: String = "mov"
   ) -> (baseName: String, fileExtension: String) {
     let safeFallbackBaseName = sanitizedFallbackBaseName(fallbackBaseName)
-    let resolvedDefaultExtension = resolvedStagedExtension(
-      rawExtension: "",
-      defaultExtension: defaultExtension
-    )
+    let resolvedDefaultExtension = resolvedDefaultStagedExtension(defaultExtension)
     guard let sanitizedFilename else {
       return (baseName: safeFallbackBaseName, fileExtension: resolvedDefaultExtension)
     }
@@ -1186,24 +1262,27 @@ public nonisolated final class PhotoAssetResourceCompatibility: Sendable {
       return (baseName: safeFallbackBaseName, fileExtension: resolvedDefaultExtension)
     }
 
-    if trimmedFilename.hasPrefix("."), !leadingDotStripped.contains(".") {
-      let fileExtension = resolvedStagedExtension(
-        rawExtension: leadingDotStripped,
-        defaultExtension: resolvedDefaultExtension
-      )
-      return (baseName: safeFallbackBaseName, fileExtension: fileExtension)
+    if trimmedFilename.hasPrefix("."),
+      !leadingDotStripped.contains("."),
+      isRecognizedAudiovisualExtension(leadingDotStripped)
+    {
+      return (baseName: safeFallbackBaseName, fileExtension: leadingDotStripped)
     }
 
     let nsFilename = leadingDotStripped as NSString
     let rawExtension = nsFilename.pathExtension
       .trimmingCharacters(in: .whitespacesAndNewlines)
-    let fileExtension = resolvedStagedExtension(
-      rawExtension: rawExtension,
-      defaultExtension: resolvedDefaultExtension
-    )
+    let rawStem: String
+    let fileExtension: String
+    if isRecognizedAudiovisualExtension(rawExtension) {
+      rawStem = nsFilename.deletingPathExtension
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      fileExtension = rawExtension
+    } else {
+      rawStem = leadingDotStripped
+      fileExtension = resolvedDefaultExtension
+    }
 
-    let rawStem = nsFilename.deletingPathExtension
-      .trimmingCharacters(in: .whitespacesAndNewlines)
     let baseName = boundedStagedBaseName(
       rawStem,
       fallbackBaseName: safeFallbackBaseName
@@ -1225,23 +1304,22 @@ public nonisolated final class PhotoAssetResourceCompatibility: Sendable {
     return stripped
   }
 
-  private static func resolvedStagedExtension(
-    rawExtension: String,
-    defaultExtension: String
-  ) -> String {
-    if isValidStagedExtension(rawExtension) {
-      return rawExtension
-    }
-
-    let trimmedDefault = defaultExtension.trimmingCharacters(in: .whitespacesAndNewlines)
-    if isValidStagedExtension(trimmedDefault) {
+  private static func resolvedDefaultStagedExtension(_ defaultExtension: String) -> String {
+    let trimmedDefault = String(
+      defaultExtension
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+        .drop { character in
+          return character == "."
+        }
+    )
+    if isRecognizedAudiovisualExtension(trimmedDefault) {
       return trimmedDefault
     }
 
     return "mov"
   }
 
-  private static func isValidStagedExtension(_ candidate: String) -> Bool {
+  private static func isValidASCIIExtensionToken(_ candidate: String) -> Bool {
     if candidate.isEmpty {
       return false
     }

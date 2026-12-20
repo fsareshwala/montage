@@ -4,6 +4,8 @@ import CoreGraphics
 import CoreMedia
 import CoreVideo
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 /// Generates real synthetic QuickTime `.mov` video fixtures on disk using `AVAssetWriter`
 /// so video merging, transitions, orientation normalization, auto-trim, and Share Extension
@@ -508,5 +510,216 @@ enum TestVideoFixtureFactory {
     }
 
     return sampleBuffer
+  }
+
+  /// Generates a valid RIFF MJPEG `.avi` video fixture on disk so extension-sensitive `AVURLAsset`
+  /// AVI demuxing can be tested end-to-end without external binary assets.
+  @concurrent
+  static func makeMJPEGAVIVideo(
+    in directory: URL,
+    filename: String,
+    size: CGSize = CGSize(width: 96, height: 64),
+    duration: TimeInterval = 1.0,
+    fps: Int32 = 10,
+    color: RGBAColor = .blue
+  ) async throws -> URL {
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let outputURL = directory.appendingPathComponent(filename)
+    try? FileManager.default.removeItem(at: outputURL)
+
+    let width = max(16, Int(size.width))
+    let height = max(16, Int(size.height))
+    let effectiveFPS = max(1, Int(fps))
+    let totalFrames = max(2, Int((duration * Double(effectiveFPS)).rounded()))
+    let jpegFrame = try makeSolidJPEGData(width: width, height: height, color: color)
+    let frameSize = jpegFrame.count
+    let paddedFrameSize: Int
+    if frameSize % 2 == 1 {
+      paddedFrameSize = frameSize + 1
+    } else {
+      paddedFrameSize = frameSize
+    }
+
+    var avih = Data()
+    appendUInt32LE(UInt32(1_000_000 / effectiveFPS), to: &avih)
+    appendUInt32LE(UInt32(paddedFrameSize * effectiveFPS), to: &avih)
+    appendUInt32LE(0, to: &avih)
+    appendUInt32LE(0x10, to: &avih)
+    appendUInt32LE(UInt32(totalFrames), to: &avih)
+    appendUInt32LE(0, to: &avih)
+    appendUInt32LE(1, to: &avih)
+    appendUInt32LE(UInt32(paddedFrameSize), to: &avih)
+    appendUInt32LE(UInt32(width), to: &avih)
+    appendUInt32LE(UInt32(height), to: &avih)
+    for _ in 0..<4 {
+      appendUInt32LE(0, to: &avih)
+    }
+
+    var strh = Data()
+    strh.append(contentsOf: "vids".utf8)
+    strh.append(contentsOf: "MJPG".utf8)
+    appendUInt32LE(0, to: &strh)
+    appendUInt16LE(0, to: &strh)
+    appendUInt16LE(0, to: &strh)
+    appendUInt32LE(0, to: &strh)
+    appendUInt32LE(1, to: &strh)
+    appendUInt32LE(UInt32(effectiveFPS), to: &strh)
+    appendUInt32LE(0, to: &strh)
+    appendUInt32LE(UInt32(totalFrames), to: &strh)
+    appendUInt32LE(UInt32(paddedFrameSize), to: &strh)
+    appendUInt32LE(10_000, to: &strh)
+    appendUInt32LE(0, to: &strh)
+    appendInt16LE(0, to: &strh)
+    appendInt16LE(0, to: &strh)
+    appendInt16LE(Int16(width), to: &strh)
+    appendInt16LE(Int16(height), to: &strh)
+
+    var strf = Data()
+    appendUInt32LE(40, to: &strf)
+    appendInt32LE(Int32(width), to: &strf)
+    appendInt32LE(Int32(height), to: &strf)
+    appendUInt16LE(1, to: &strf)
+    appendUInt16LE(24, to: &strf)
+    strf.append(contentsOf: "MJPG".utf8)
+    appendUInt32LE(UInt32(frameSize), to: &strf)
+    appendInt32LE(0, to: &strf)
+    appendInt32LE(0, to: &strf)
+    appendUInt32LE(0, to: &strf)
+    appendUInt32LE(0, to: &strf)
+
+    var strlPayload = Data()
+    appendChunk(fourCC: "strh", payload: strh, to: &strlPayload)
+    appendChunk(fourCC: "strf", payload: strf, to: &strlPayload)
+
+    var hdrlPayload = Data()
+    appendChunk(fourCC: "avih", payload: avih, to: &hdrlPayload)
+    appendList(listType: "strl", payload: strlPayload, to: &hdrlPayload)
+
+    var moviPayload = Data()
+    var idx1Payload = Data()
+    var chunkOffsetFromMoviTag: UInt32 = 4
+
+    for _ in 0..<totalFrames {
+      appendChunk(fourCC: "00dc", payload: jpegFrame, to: &moviPayload)
+      idx1Payload.append(contentsOf: "00dc".utf8)
+      appendUInt32LE(0x10, to: &idx1Payload)
+      appendUInt32LE(chunkOffsetFromMoviTag, to: &idx1Payload)
+      appendUInt32LE(UInt32(frameSize), to: &idx1Payload)
+      chunkOffsetFromMoviTag += UInt32(8 + paddedFrameSize)
+    }
+
+    var aviPayload = Data()
+    appendList(listType: "hdrl", payload: hdrlPayload, to: &aviPayload)
+    appendList(listType: "movi", payload: moviPayload, to: &aviPayload)
+    appendChunk(fourCC: "idx1", payload: idx1Payload, to: &aviPayload)
+
+    var riffData = Data()
+    riffData.append(contentsOf: "RIFF".utf8)
+    appendUInt32LE(UInt32(4 + aviPayload.count), to: &riffData)
+    riffData.append(contentsOf: "AVI ".utf8)
+    riffData.append(aviPayload)
+
+    try riffData.write(to: outputURL, options: .atomic)
+    return outputURL
+  }
+
+  private static func makeSolidJPEGData(
+    width: Int,
+    height: Int,
+    color: RGBAColor
+  ) throws -> Data {
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    let bitmapInfo = CGImageAlphaInfo.noneSkipLast.rawValue
+    guard
+      let context = CGContext(
+        data: nil,
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bytesPerRow: width * 4,
+        space: colorSpace,
+        bitmapInfo: bitmapInfo
+      )
+    else {
+      throw FixtureError.pixelBufferCreationFailed
+    }
+
+    context.setFillColor(
+      red: CGFloat(color.r) / 255.0,
+      green: CGFloat(color.g) / 255.0,
+      blue: CGFloat(color.b) / 255.0,
+      alpha: 1.0
+    )
+    context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+
+    guard let cgImage = context.makeImage() else {
+      throw FixtureError.pixelBufferCreationFailed
+    }
+
+    let mutableData = NSMutableData()
+    guard
+      let destination = CGImageDestinationCreateWithData(
+        mutableData as CFMutableData,
+        UTType.jpeg.identifier as CFString,
+        1,
+        nil
+      )
+    else {
+      throw FixtureError.pixelBufferCreationFailed
+    }
+
+    CGImageDestinationAddImage(destination, cgImage, nil)
+    guard CGImageDestinationFinalize(destination) else {
+      throw FixtureError.pixelBufferCreationFailed
+    }
+
+    return mutableData as Data
+  }
+
+  private static func appendUInt16LE(_ value: UInt16, to data: inout Data) {
+    var littleEndian = value.littleEndian
+    withUnsafeBytes(of: &littleEndian) { rawBytes in
+      data.append(contentsOf: rawBytes)
+    }
+  }
+
+  private static func appendInt16LE(_ value: Int16, to data: inout Data) {
+    var littleEndian = value.littleEndian
+    withUnsafeBytes(of: &littleEndian) { rawBytes in
+      data.append(contentsOf: rawBytes)
+    }
+  }
+
+  private static func appendUInt32LE(_ value: UInt32, to data: inout Data) {
+    var littleEndian = value.littleEndian
+    withUnsafeBytes(of: &littleEndian) { rawBytes in
+      data.append(contentsOf: rawBytes)
+    }
+  }
+
+  private static func appendInt32LE(_ value: Int32, to data: inout Data) {
+    var littleEndian = value.littleEndian
+    withUnsafeBytes(of: &littleEndian) { rawBytes in
+      data.append(contentsOf: rawBytes)
+    }
+  }
+
+  private static func appendChunk(fourCC: String, payload: Data, to data: inout Data) {
+    data.append(contentsOf: fourCC.utf8)
+    appendUInt32LE(UInt32(payload.count), to: &data)
+    data.append(payload)
+    if payload.count % 2 == 1 {
+      data.append(0)
+    }
+  }
+
+  private static func appendList(listType: String, payload: Data, to data: inout Data) {
+    data.append(contentsOf: "LIST".utf8)
+    appendUInt32LE(UInt32(4 + payload.count), to: &data)
+    data.append(contentsOf: listType.utf8)
+    data.append(payload)
+    if payload.count % 2 == 1 {
+      data.append(0)
+    }
   }
 }

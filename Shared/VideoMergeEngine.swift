@@ -3088,37 +3088,6 @@ public actor VideoMergeEngine {
     return resolvedClips
   }
 
-  private nonisolated static let knownMediaExtensions: Set<String> = [
-    "3g2",
-    "3gp",
-    "avi",
-    "flv",
-    "h264",
-    "heic",
-    "heif",
-    "hevc",
-    "jpg",
-    "jpeg",
-    "m2ts",
-    "m2v",
-    "m4p",
-    "m4v",
-    "mkv",
-    "mov",
-    "mp4",
-    "mpeg",
-    "mpg",
-    "mts",
-    "mxf",
-    "ogv",
-    "png",
-    "qt",
-    "ts",
-    "vob",
-    "webm",
-    "wmv",
-  ]
-
   nonisolated static func normalizedMediaStem(for rawFilename: String) -> String {
     guard let lastComponent = PhotoAssetResourceCompatibility.sanitizedFilename(rawFilename) else {
       return ""
@@ -3135,14 +3104,14 @@ public actor VideoMergeEngine {
 
     if !leadingDotStripped.contains("."),
       lastComponent.hasPrefix("."),
-      isRecognizedMediaExtension(leadingDotStripped.lowercased())
+      PhotoAssetResourceCompatibility.isRecognizedMediaStemExtension(leadingDotStripped)
     {
       return ""
     }
 
     let nsComponent = lastComponent as NSString
-    let ext = nsComponent.pathExtension.lowercased()
-    if !ext.isEmpty, isRecognizedMediaExtension(ext) {
+    let ext = nsComponent.pathExtension
+    if !ext.isEmpty, PhotoAssetResourceCompatibility.isRecognizedMediaStemExtension(ext) {
       let stripped = nsComponent.deletingPathExtension
       let strippedWithoutDots = stripped.trimmingCharacters(in: CharacterSet(charactersIn: "."))
       if !strippedWithoutDots.isEmpty {
@@ -3153,20 +3122,6 @@ public actor VideoMergeEngine {
     }
 
     return lastComponent.lowercased()
-  }
-
-  private nonisolated static func isRecognizedMediaExtension(_ lowercasedExtension: String) -> Bool {
-    if knownMediaExtensions.contains(lowercasedExtension) {
-      return true
-    }
-
-    if let contentType = UTType(filenameExtension: lowercasedExtension),
-      contentType.conforms(to: .audiovisualContent)
-    {
-      return true
-    }
-
-    return false
   }
 
   private nonisolated struct CandidateMatchEvaluation {

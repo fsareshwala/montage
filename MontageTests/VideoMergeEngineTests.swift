@@ -4118,6 +4118,315 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     #expect(resolvedContainers[1].assetLocalIdentifier == "ASSET-CAMERA-TS")
   }
 
+  @Test("loadClips imports hidden extensionless, dotted non-media, and container-only (.avi, .ts) video and Live Photo fixtures without -11828 and matches PHAsset stems")
+  func loadClipsImportsHiddenExtensionlessDottedAndContainerFixturesWithoutFormatErrors()
+    async throws
+  {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    #expect(VideoMergeEngine.normalizedMediaStem(for: ".hidden") == ".hidden")
+    #expect(VideoMergeEngine.normalizedMediaStem(for: ".hidden.mov") == ".hidden")
+    #expect(VideoMergeEngine.normalizedMediaStem(for: "..hidden") == "..hidden")
+    #expect(VideoMergeEngine.normalizedMediaStem(for: ".clip") == ".clip")
+    #expect(VideoMergeEngine.normalizedMediaStem(for: ".IMG1234") == ".img1234")
+    #expect(VideoMergeEngine.normalizedMediaStem(for: "2026.12.19") == "2026.12.19")
+    #expect(VideoMergeEngine.normalizedMediaStem(for: "2026.12.19.MOV") == "2026.12.19")
+    #expect(VideoMergeEngine.normalizedMediaStem(for: "clip.v1") == "clip.v1")
+    #expect(VideoMergeEngine.normalizedMediaStem(for: "clip.v1.mp4") == "clip.v1")
+    #expect(VideoMergeEngine.normalizedMediaStem(for: "family.1") == "family.1")
+    #expect(VideoMergeEngine.normalizedMediaStem(for: "video.bak") == "video.bak")
+    #expect(VideoMergeEngine.normalizedMediaStem(for: ".hidden.v1") == ".hidden.v1")
+    #expect(VideoMergeEngine.normalizedMediaStem(for: ".hidden.v1.mov") == ".hidden.v1")
+    #expect(VideoMergeEngine.normalizedMediaStem(for: ".avi") == "")
+    #expect(VideoMergeEngine.normalizedMediaStem(for: ".ts") == "")
+
+    let sourceDir = dir.appendingPathComponent("sources", isDirectory: true)
+    try FileManager.default.createDirectory(at: sourceDir, withIntermediateDirectories: true)
+
+    let baseDate = Date(timeIntervalSince1970: 1_770_000_000)
+    let movTemplateURL = try await TestVideoFixtureFactory.makeVideo(
+      in: sourceDir,
+      filename: "template_source.mov",
+      size: CGSize(width: 96, height: 64),
+      duration: 1.5,
+      color: .blue,
+      includeAudio: true,
+      creationDate: baseDate
+    )
+    let movTemplateBytes = try Data(contentsOf: movTemplateURL)
+
+    let movieSourceNames = [
+      ".hidden",
+      ".clip",
+      "2026.12.19",
+      "clip.v1",
+      "video.bak",
+      ".hidden.v1",
+    ]
+    var providers: [NSItemProvider] = []
+    for sourceName in movieSourceNames {
+      let sourceURL = sourceDir.appendingPathComponent(sourceName)
+      try? FileManager.default.removeItem(at: sourceURL)
+      try FileManager.default.copyItem(at: movTemplateURL, to: sourceURL)
+      providers.append(makeMovieItemProvider(url: sourceURL, suggestedName: nil))
+    }
+
+    let aviURL = try await TestVideoFixtureFactory.makeMJPEGAVIVideo(
+      in: sourceDir,
+      filename: ".avi",
+      size: CGSize(width: 96, height: 64),
+      duration: 1.2,
+      color: .red
+    )
+    providers.append(makeMovieItemProvider(url: aviURL, suggestedName: nil))
+
+    // Verify `.ts` staging via `copyFileRepresentation` preserves `.ts` despite Darwin UTType's
+    // TypeScript registration (iOS AVURLAsset only demuxes MPEG-TS inside HLS, not local file URLs).
+    let tsSourceURL = sourceDir.appendingPathComponent(".ts")
+    let tsStageDir = dir.appendingPathComponent("ts_stage", isDirectory: true)
+    try FileManager.default.createDirectory(at: tsStageDir, withIntermediateDirectories: true)
+    let tsPayload = Data([0x47, 0x40, 0x00, 0x10]) + Data(repeating: 0xFF, count: 184)
+    try tsPayload.write(to: tsSourceURL, options: .atomic)
+
+    let liveHiddenProvider = NSItemProvider()
+    liveHiddenProvider.suggestedName = ".IMG1234"
+    liveHiddenProvider.registerDataRepresentation(
+      forTypeIdentifier: UTType.livePhoto.identifier,
+      visibility: .all
+    ) { completion in
+      completion(Data(), nil)
+      return nil
+    }
+
+    let liveDottedProvider = NSItemProvider()
+    liveDottedProvider.suggestedName = "family.1"
+    liveDottedProvider.registerDataRepresentation(
+      forTypeIdentifier: UTType.livePhoto.identifier,
+      visibility: .all
+    ) { completion in
+      completion(Data(), nil)
+      return nil
+    }
+    providers.append(liveHiddenProvider)
+    providers.append(liveDottedProvider)
+
+    let liveFilenames = LockedValue([".IMG1234", "family.1"])
+    let liveExtractor = LivePhotoVideoExtractor(
+      providerResourceResolver: { provider in
+        let resolvedRawName =
+          provider.suggestedName
+          ?? liveFilenames.withLock { remaining in
+            if remaining.isEmpty {
+              return "LivePhoto"
+            } else {
+              return remaining.removeFirst()
+            }
+          }
+        return LivePhotoVideoExtractor.PairedVideoResourceHandle(
+          rawFilename: resolvedRawName,
+          requestData: { dataHandler, completion in
+            dataHandler(movTemplateBytes)
+            completion(nil)
+            return 901
+          }
+        )
+      },
+      cancelDataRequestHandler: { _ in }
+    )
+
+    // Give all QuickTime candidates identical capture timestamps, durations, and dimensions outside
+    // the +-30s timestamp query window so fallback PHAsset matching relies directly on
+    // `normalizedMediaStem` disambiguation without false extension stripping or stem clearing.
+    let libraryDate = baseDate.addingTimeInterval(-300)
+    let candidates: [VideoMergeEngine.PhotoAssetCandidate] = [
+      VideoMergeEngine.PhotoAssetCandidate(
+        localIdentifier: "ASSET-HIDDEN",
+        duration: 1.5,
+        pixelWidth: 96,
+        pixelHeight: 64,
+        creationDate: libraryDate,
+        location: nil
+      ) {
+        [".hidden.mov"]
+      },
+      VideoMergeEngine.PhotoAssetCandidate(
+        localIdentifier: "ASSET-CLIP",
+        duration: 1.5,
+        pixelWidth: 96,
+        pixelHeight: 64,
+        creationDate: libraryDate,
+        location: nil
+      ) {
+        [".clip.mov"]
+      },
+      VideoMergeEngine.PhotoAssetCandidate(
+        localIdentifier: "ASSET-DATED",
+        duration: 1.5,
+        pixelWidth: 96,
+        pixelHeight: 64,
+        creationDate: libraryDate,
+        location: nil
+      ) {
+        ["2026.12.19.MOV"]
+      },
+      VideoMergeEngine.PhotoAssetCandidate(
+        localIdentifier: "ASSET-CLIP-V1",
+        duration: 1.5,
+        pixelWidth: 96,
+        pixelHeight: 64,
+        creationDate: libraryDate,
+        location: nil
+      ) {
+        ["clip.v1.mp4"]
+      },
+      VideoMergeEngine.PhotoAssetCandidate(
+        localIdentifier: "ASSET-VIDEO-BAK",
+        duration: 1.5,
+        pixelWidth: 96,
+        pixelHeight: 64,
+        creationDate: libraryDate,
+        location: nil
+      ) {
+        ["video.bak.mov"]
+      },
+      VideoMergeEngine.PhotoAssetCandidate(
+        localIdentifier: "ASSET-HIDDEN-V1",
+        duration: 1.5,
+        pixelWidth: 96,
+        pixelHeight: 64,
+        creationDate: libraryDate,
+        location: nil
+      ) {
+        [".hidden.v1.mov"]
+      },
+      VideoMergeEngine.PhotoAssetCandidate(
+        localIdentifier: "ASSET-STEMLESS-AVI",
+        duration: 1.2,
+        pixelWidth: 96,
+        pixelHeight: 64,
+        creationDate: baseDate.addingTimeInterval(45),
+        location: nil
+      ) {
+        ["MVI_2040.AVI"]
+      },
+      VideoMergeEngine.PhotoAssetCandidate(
+        localIdentifier: "ASSET-LIVE-IMG1234",
+        duration: 0.0,
+        pixelWidth: 1440,
+        pixelHeight: 960,
+        creationDate: libraryDate,
+        location: nil,
+        isLivePhoto: true
+      ) {
+        [".IMG1234.HEIC", ".IMG1234.MOV"]
+      },
+      VideoMergeEngine.PhotoAssetCandidate(
+        localIdentifier: "ASSET-LIVE-FAMILY1",
+        duration: 0.0,
+        pixelWidth: 1440,
+        pixelHeight: 960,
+        creationDate: libraryDate,
+        location: nil,
+        isLivePhoto: true
+      ) {
+        ["family.1.HEIC", "family.1.MOV"]
+      },
+    ]
+
+    let photoMock = MockPhotoLibraryController(
+      initialStatus: .authorized,
+      promptResult: .authorized,
+      resolver: { clips in
+        return VideoMergeEngine.matchClipsToCandidates(
+          clips: clips,
+          directCandidatesByID: [:],
+          timestampedCandidates: [],
+          authorizationStatus: .authorized,
+          fallbackCandidatesLoader: { _ in
+            return candidates
+          }
+        )
+      }
+    )
+
+    let engine = VideoMergeEngine(
+      photoLibrary: photoMock,
+      livePhotoExtractor: liveExtractor
+    )
+    let copiedTS = try await engine.copyFileRepresentation(
+      from: makeMovieItemProvider(url: tsSourceURL, suggestedName: nil),
+      typeIdentifier: UTType.movie.identifier,
+      index: 7,
+      destinationDirectory: tsStageDir
+    )
+    #expect(copiedTS.copiedURL.lastPathComponent == "07_Video.ts")
+    #expect(copiedTS.originalFilename == ".ts")
+
+    let loaded = try await engine.loadClips(from: providers)
+    defer {
+      engine.cleanupTemporaryFiles(for: loaded)
+    }
+
+    #expect(loaded.count == 9)
+    #expect(loaded[0].fileURL.lastPathComponent == "00_hidden.mov")
+    #expect(loaded[0].filename == ".hidden")
+    #expect(loaded[0].assetLocalIdentifier == "ASSET-HIDDEN")
+
+    #expect(loaded[1].fileURL.lastPathComponent == "01_clip.mov")
+    #expect(loaded[1].filename == ".clip")
+    #expect(loaded[1].assetLocalIdentifier == "ASSET-CLIP")
+
+    #expect(loaded[2].fileURL.lastPathComponent == "02_2026.12.19.mov")
+    #expect(loaded[2].filename == "2026.12.19")
+    #expect(loaded[2].assetLocalIdentifier == "ASSET-DATED")
+
+    #expect(loaded[3].fileURL.lastPathComponent == "03_clip.v1.mov")
+    #expect(loaded[3].filename == "clip.v1")
+    #expect(loaded[3].assetLocalIdentifier == "ASSET-CLIP-V1")
+
+    #expect(loaded[4].fileURL.lastPathComponent == "04_video.bak.mov")
+    #expect(loaded[4].filename == "video.bak")
+    #expect(loaded[4].assetLocalIdentifier == "ASSET-VIDEO-BAK")
+
+    #expect(loaded[5].fileURL.lastPathComponent == "05_hidden.v1.mov")
+    #expect(loaded[5].filename == ".hidden.v1")
+    #expect(loaded[5].assetLocalIdentifier == "ASSET-HIDDEN-V1")
+
+    #expect(loaded[6].fileURL.lastPathComponent == "06_Video.avi")
+    #expect(loaded[6].filename == nil)
+    #expect(loaded[6].duration > 1.0)
+    #expect(loaded[6].naturalSize == CGSize(width: 96, height: 64))
+
+    let timestampedAVIClip = ClipItem(
+      fileURL: loaded[6].fileURL,
+      duration: loaded[6].duration,
+      naturalSize: loaded[6].naturalSize,
+      creationDate: baseDate.addingTimeInterval(45),
+      filename: loaded[6].filename
+    )
+    let matchedAVI = VideoMergeEngine.matchClipsToCandidates(
+      clips: [timestampedAVIClip],
+      directCandidatesByID: [:],
+      timestampedCandidates: candidates,
+      authorizationStatus: .authorized,
+      fallbackCandidatesLoader: { _ in
+        return []
+      }
+    )
+    #expect(matchedAVI[0].assetLocalIdentifier == "ASSET-STEMLESS-AVI")
+
+    #expect(loaded[7].fileURL.lastPathComponent == "07_IMG1234.mov")
+    #expect(loaded[7].filename == ".IMG1234")
+    #expect(loaded[7].assetLocalIdentifier == "ASSET-LIVE-IMG1234")
+
+    #expect(loaded[8].fileURL.lastPathComponent == "08_family.1.mov")
+    #expect(loaded[8].filename == "family.1")
+    #expect(loaded[8].assetLocalIdentifier == "ASSET-LIVE-FAMILY1")
+  }
+
   @Test("computeOutlierAttenuationGains preserves passthrough within 6 dB and caps loud outlier reduction at 6 dB")
   func computeOutlierAttenuationGainsMath() {
     // Spread <= 6 dB -> untouched unity gains so lossless Passthrough stays eligible.
