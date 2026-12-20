@@ -5209,9 +5209,18 @@ extension MediaPipelineTests.VideoMergeEngineTests {
 
     // 2. Cancelling loadClips while NSItemProvider.loadFileRepresentation is in flight cancels the
     // returned Progress immediately and skips FileManager.copyItem on late provider callbacks.
+    // Note: Foundation's `-[NSProgress cancel]` sets `progress.isCancelled = true` synchronously
+    // and dispatches `progress.cancellationHandler` asynchronously on a global GCD queue (after
+    // `NSItemProvider`'s internal work queue attaches the registered loader's child `Progress`).
+    let inputRoot = VideoMergeEngine.inputStagingRootURL
+    let beforeFileCancelEntries = Set(
+      (try? FileManager.default.contentsOfDirectory(atPath: inputRoot.path)) ?? []
+    )
+    let returnedFileProgress = LockedValue<Progress?>(nil)
     let fileProgressCancelled = LockedValue(false)
     let pendingFileCompletion = LockedValue<(@Sendable (URL?, Bool, (any Error)?) -> Void)?>(nil)
     let (fileStartedStream, fileStartedContinuation) = AsyncStream<Void>.makeStream()
+    let (fileCancelledStream, fileCancelledContinuation) = AsyncStream<Void>.makeStream()
 
     let delayedMovieProvider = NSItemProvider()
     delayedMovieProvider.suggestedName = "IMG_CANCEL_MOVIE"
@@ -5221,8 +5230,10 @@ extension MediaPipelineTests.VideoMergeEngineTests {
       visibility: .all
     ) { completion in
       let progress = Progress(totalUnitCount: 100)
+      returnedFileProgress.value = progress
       progress.cancellationHandler = {
         fileProgressCancelled.value = true
+        fileCancelledContinuation.yield()
       }
       pendingFileCompletion.value = { url, coordinated, error in
         completion(url, coordinated, error)
@@ -5243,28 +5254,56 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     await #expect(throws: CancellationError.self) {
       _ = try await loadTask.value
     }
+    await awaitStreamSignalForTesting(
+      from: fileCancelledStream,
+      description: "delayedMovieProvider Progress.cancellationHandler"
+    )
+    #expect(returnedFileProgress.value?.isCancelled == true)
     #expect(fileProgressCancelled.value == true)
 
     // Firing the provider's completion handler late with a valid sourceURL must not leave any
     // copied file or staged session directory behind.
     pendingFileCompletion.value?(audioClipURL, false, nil)
-    try await Task.sleep(for: .milliseconds(30))
+    try await Task.sleep(for: .milliseconds(50))
+    let afterFileCancelEntries = Set(
+      (try? FileManager.default.contentsOfDirectory(atPath: inputRoot.path)) ?? []
+    )
+    #expect(afterFileCancelEntries.subtracting(beforeFileCancelEntries).isEmpty)
 
-    // 3. Cancelling LivePhotoVideoExtractor.loadLivePhotoObject cancels Progress and skips
-    // PhotoKit fallback in extractPairedVideo.
+    // 3. Cancelling LivePhotoVideoExtractor.loadLivePhotoObject cancels Progress synchronously in
+    // both post-bind and pre-bind races, delivers Foundation's async `cancellationHandler`,
+    // ignores late completion callbacks, and skips PhotoKit fallback in extractPairedVideo.
+    let liveFallbackInvoked = LockedValue(false)
+    let liveCancelExtractor = LivePhotoVideoExtractor(
+      providerResourceResolver: nil,
+      fallbackAssetResourceResolver: { _ in
+        liveFallbackInvoked.value = true
+        return nil
+      },
+      cancelDataRequestHandler: { _ in }
+    )
+
+    let returnedLiveProgress = LockedValue<Progress?>(nil)
     let liveProgressCancelled = LockedValue(false)
+    let lateLiveCompletion = LockedValue<
+      (@Sendable ((any NSItemProviderReading)?, (any Error)?) -> Void)?
+    >(nil)
     let (liveStartedStream, liveStartedContinuation) = AsyncStream<Void>.makeStream()
-    let delayedLiveProvider = CancellableMockLivePhotoItemProvider {
+    let (liveCancelledStream, liveCancelledContinuation) = AsyncStream<Void>.makeStream()
+    let delayedLiveProvider = CancellableMockLivePhotoItemProvider { completion in
       let progress = Progress(totalUnitCount: 100)
+      returnedLiveProgress.value = progress
+      lateLiveCompletion.value = completion
       progress.cancellationHandler = {
         liveProgressCancelled.value = true
+        liveCancelledContinuation.yield()
       }
       liveStartedContinuation.yield()
       return progress
     }
 
     let liveTask = Task {
-      try await LivePhotoVideoExtractor.shared.extractPairedVideo(
+      try await liveCancelExtractor.extractPairedVideo(
         from: delayedLiveProvider,
         assetLocalIdentifier: "ASSET-SHOULD-NOT-FALLBACK",
         allowPhotoLibraryFallback: true,
@@ -5281,7 +5320,68 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     await #expect(throws: CancellationError.self) {
       _ = try await liveTask.value
     }
+    #expect(returnedLiveProgress.value?.isCancelled == true)
+    #expect(liveFallbackInvoked.value == false)
+    await awaitStreamSignalForTesting(
+      from: liveCancelledStream,
+      description: "delayedLiveProvider Progress.cancellationHandler"
+    )
     #expect(liveProgressCancelled.value == true)
+
+    // Late NSItemProvider completion callbacks after cancellation are safely ignored.
+    lateLiveCompletion.value?(nil, VideoMergeError.unreadableVideo)
+
+    // Pre-bind race: Task cancels inside loadObject BEFORE loadObject returns Progress to bind(_:).
+    let preBindLiveProgress = LockedValue<Progress?>(nil)
+    let preBindLiveCancelled = LockedValue(false)
+    let preBindLiveTaskRef = LockedValue<
+      Task<(copiedURL: URL, originalFilename: String), any Error>?
+    >(nil)
+    let (preBindLiveProceedStream, preBindLiveProceedContinuation) = AsyncStream<Void>.makeStream()
+    let (preBindLiveReadyStream, preBindLiveReadyContinuation) = AsyncStream<Void>.makeStream()
+    let (preBindLiveCancelledStream, preBindLiveCancelledContinuation) =
+      AsyncStream<Void>.makeStream()
+
+    let preBindLiveProvider = CancellableMockLivePhotoItemProvider { _ in
+      let progress = Progress(totalUnitCount: 100)
+      preBindLiveProgress.value = progress
+      progress.cancellationHandler = {
+        preBindLiveCancelled.value = true
+        preBindLiveCancelledContinuation.yield()
+      }
+      preBindLiveTaskRef.value?.cancel()
+      preBindLiveReadyContinuation.yield()
+      return progress
+    }
+
+    let preBindLiveTask = Task {
+      var proceedIterator = preBindLiveProceedStream.makeAsyncIterator()
+      _ = await proceedIterator.next()
+      return try await liveCancelExtractor.extractPairedVideo(
+        from: preBindLiveProvider,
+        assetLocalIdentifier: "ASSET-SHOULD-NOT-FALLBACK",
+        allowPhotoLibraryFallback: true,
+        index: 1,
+        destinationDirectory: dir
+      )
+    }
+    preBindLiveTaskRef.value = preBindLiveTask
+    preBindLiveProceedContinuation.yield()
+
+    await awaitStreamSignalForTesting(
+      from: preBindLiveReadyStream,
+      description: "preBindLiveProvider loadObject ready"
+    )
+    await #expect(throws: CancellationError.self) {
+      _ = try await preBindLiveTask.value
+    }
+    #expect(preBindLiveProgress.value?.isCancelled == true)
+    #expect(liveFallbackInvoked.value == false)
+    await awaitStreamSignalForTesting(
+      from: preBindLiveCancelledStream,
+      description: "preBindLiveProvider Progress.cancellationHandler"
+    )
+    #expect(preBindLiveCancelled.value == true)
 
     // 4. SystemPhotoLibraryController.requestVideoAssetWithCancellation cancels PHImageRequestID
     // in both post-bind and pre-bind races and ignores duplicate callbacks without double-resuming.
@@ -5717,9 +5817,11 @@ private nonisolated final class SimulatedFallbackAssetRecord: NSObject {
 private nonisolated final class CancellableMockLivePhotoItemProvider: NSItemProvider,
   @unchecked Sendable
 {
-  private let loadHandler: @Sendable () -> Progress
+  typealias CompletionHandler = @Sendable ((any NSItemProviderReading)?, (any Error)?) -> Void
 
-  init(loadHandler: @escaping @Sendable () -> Progress) {
+  private let loadHandler: @Sendable (@escaping CompletionHandler) -> Progress
+
+  init(loadHandler: @escaping @Sendable (@escaping CompletionHandler) -> Progress) {
     self.loadHandler = loadHandler
     super.init()
   }
@@ -5730,8 +5832,8 @@ private nonisolated final class CancellableMockLivePhotoItemProvider: NSItemProv
 
   override func loadObject(
     ofClass aClass: any NSItemProviderReading.Type,
-    completionHandler: @escaping @Sendable ((any NSItemProviderReading)?, (any Error)?) -> Void
+    completionHandler: @escaping CompletionHandler
   ) -> Progress {
-    return loadHandler()
+    return loadHandler(completionHandler)
   }
 }
