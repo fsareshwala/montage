@@ -38,8 +38,9 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   `AVVideoComposition` + `AVAudioMix` cut to any Auto-Trim endpoint with `forwardPlaybackEndTime`
   set so the scrubber matches trimmed runtime) directly from staged files—zero temp export,
   uninterrupted full-screen transitions, live teardown-before-rebuild when foreground settings or
-  newly resolved Slo-Mo metadata change preview inputs (leaving unchanged foreground returns
-  uninterrupted, and exiting full-screen to **Preview Unavailable** on build errors while remaining
+  newly resolved Slo-Mo metadata change preview inputs (including while expanded to full-screen,
+  leaving unchanged foreground returns uninterrupted, and exiting full-screen to
+  **Preview Unavailable** on build errors without stale `.task` rebuilds while remaining
   recoverable on subsequent updates), and deterministic teardown on sheet dismiss.
 - Stages `MontageInput` / `MontageExports` in the App Group container (`AGENTS.md §3`, iCloud-backup
   excluded, grapheme-bounding on-disk staging stems and extensions well below APFS `NAME_MAX` /

@@ -135,6 +135,8 @@ final class MontagePreviewViewModel: ObservableObject {
 
   private let itemBuilder: () async throws -> AVPlayerItem
   private(set) var activeInputs: PreviewInputs
+  private var lastObservedViewInputs: PreviewInputs?
+  private var inputsCancellable: AnyCancellable?
   private var hasStartedLoad = false
   private(set) var isStoppedForDismissal = false
   private var activeBuildRevision: UInt64 = 0
@@ -146,10 +148,18 @@ final class MontagePreviewViewModel: ObservableObject {
 
   init(
     initialInputs: PreviewInputs = PreviewInputs(),
+    inputsPublisher: AnyPublisher<PreviewInputs, Never>? = nil,
     itemBuilder: @escaping () async throws -> AVPlayerItem
   ) {
     self.activeInputs = initialInputs
+    self.lastObservedViewInputs = initialInputs
     self.itemBuilder = itemBuilder
+
+    if let inputsPublisher {
+      self.inputsCancellable = inputsPublisher.sink { [weak self] updatedInputs in
+        _ = self?.updateInputs(updatedInputs)
+      }
+    }
   }
 
   deinit {
@@ -209,8 +219,36 @@ final class MontagePreviewViewModel: ObservableObject {
     return task
   }
 
+  func handleViewAppearOrTask(inputs: PreviewInputs) {
+    if !hasStartedLoad {
+      lastObservedViewInputs = inputs
+      _ = updateInputs(inputs)
+      return
+    }
+
+    if let lastObservedViewInputs, lastObservedViewInputs == inputs {
+      return
+    }
+
+    lastObservedViewInputs = inputs
+    _ = updateInputs(inputs)
+  }
+
+  func handleViewInputsChange(inputs: PreviewInputs) {
+    lastObservedViewInputs = inputs
+    _ = updateInputs(inputs)
+  }
+
+  fileprivate func recordRenderedViewInputsIfActive(_ viewInputs: PreviewInputs) {
+    if hasStartedLoad, viewInputs == activeInputs {
+      lastObservedViewInputs = viewInputs
+    }
+  }
+
   func stopAndReleasePlayer() {
     isStoppedForDismissal = true
+    inputsCancellable?.cancel()
+    inputsCancellable = nil
     activeBuildRevision += 1
     buildTask?.cancel()
     buildTask = nil
@@ -220,12 +258,19 @@ final class MontagePreviewViewModel: ObservableObject {
 
   fileprivate func bindPlayerViewController(_ controller: PreviewPlayerViewController?) {
     boundPlayerViewController = controller
+    if let controller, controller.player !== player {
+      controller.player = player
+    }
   }
 
   private func releasePlayerResources() {
     if let observer = endObserverBox.value {
       NotificationCenter.default.removeObserver(observer)
       endObserverBox.value = nil
+    }
+
+    if boundPlayerViewController?.player != nil {
+      boundPlayerViewController?.player = nil
     }
 
     let activePlayer = player ?? playerBox.value
@@ -261,6 +306,10 @@ final class MontagePreviewViewModel: ObservableObject {
       endObserverBox.value = observer
       playerBox.value = previewPlayer
       player = previewPlayer
+      if boundPlayerViewController?.player !== previewPlayer {
+        boundPlayerViewController?.player = previewPlayer
+      }
+
       isLoading = false
       buildTask = nil
       buildTaskBox.value = nil
@@ -297,19 +346,21 @@ struct MontagePreviewView: View {
 
   init(
     inputs: PreviewInputs = PreviewInputs(),
+    inputsPublisher: AnyPublisher<PreviewInputs, Never>? = nil,
     durationLabel: String,
     itemBuilder: @escaping () async throws -> AVPlayerItem,
     onDismiss: @escaping () -> Void
   ) {
-    self.init(
-      previewModel: MontagePreviewViewModel(
+    _previewModel = StateObject(
+      wrappedValue: MontagePreviewViewModel(
         initialInputs: inputs,
+        inputsPublisher: inputsPublisher,
         itemBuilder: itemBuilder
-      ),
-      inputs: inputs,
-      durationLabel: durationLabel,
-      onDismiss: onDismiss
+      )
     )
+    self.inputs = inputs
+    self.durationLabel = durationLabel
+    self.onDismiss = onDismiss
   }
 
   init(
@@ -401,6 +452,7 @@ struct MontagePreviewView: View {
       ZStack {
         MontagePlayerViewControllerRepresentable(
           previewModel: previewModel,
+          viewInputs: inputs,
           player: previewModel.player,
           isPreviewUnavailable: isPreviewUnavailable,
           onContainerDismiss: {
@@ -449,10 +501,10 @@ struct MontagePreviewView: View {
     }
     .environment(\.colorScheme, containerColorScheme)
     .task {
-      await previewModel.loadPreviewIfNeeded(for: inputs)
+      previewModel.handleViewAppearOrTask(inputs: inputs)
     }
     .compatibleOnChange(of: inputs) { updatedInputs in
-      previewModel.updateInputs(updatedInputs)
+      previewModel.handleViewInputsChange(inputs: updatedInputs)
     }
   }
 
@@ -464,6 +516,7 @@ struct MontagePreviewView: View {
 
 fileprivate struct MontagePlayerViewControllerRepresentable: UIViewControllerRepresentable {
   let previewModel: MontagePreviewViewModel
+  let viewInputs: PreviewInputs
   let player: AVPlayer?
   let isPreviewUnavailable: Bool
   let onContainerDismiss: () -> Void
@@ -483,12 +536,14 @@ fileprivate struct MontagePlayerViewControllerRepresentable: UIViewControllerRep
     controller.exitsFullScreenWhenPlaybackEnds = false
     controller.videoGravity = .resizeAspect
     previewModel.bindPlayerViewController(controller)
+    previewModel.recordRenderedViewInputsIfActive(viewInputs)
     return controller
   }
 
   func updateUIViewController(_ uiViewController: PreviewPlayerViewController, context: Context) {
     uiViewController.onContainerDismiss = onContainerDismiss
     previewModel.bindPlayerViewController(uiViewController)
+    previewModel.recordRenderedViewInputsIfActive(viewInputs)
     if uiViewController.player !== player {
       uiViewController.player = player
     }
