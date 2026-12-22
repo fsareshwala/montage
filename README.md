@@ -39,26 +39,80 @@ GPS metadata, and any transitions, auto-trimming, or source cleanup you've turne
 
 ## Screenshots
 
-|                                                                                                                                             1. Select Clips                                                                                                                                             |                                                                                                                                            2. Share to Montage                                                                                                                                            |                                                                                                                                              3. Reorder and Merge                                                                                                                                              |                                                                                                                                                4. Configure Defaults                                                                                                                                                 |
-| :-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------: | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------: | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------: | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------: |
+|                                                                1. Select Clips                                                                 |                                                               2. Share to Montage                                                                |                                                               3. Reorder and Merge                                                                |                                                                  4. Configure Defaults                                                                  |
+| :--------------------------------------------------------------------------------------------------------------------------------------------: | :----------------------------------------------------------------------------------------------------------------------------------------------: | :-----------------------------------------------------------------------------------------------------------------------------------------------: | :-----------------------------------------------------------------------------------------------------------------------------------------------------: |
 | <img alt="Select clips in Apple Photos and tap Share" src="https://github.com/user-attachments/assets/252cd44c-f7cf-43c9-9eaf-5ee667a3a6cb" /> | <img alt="Choose Montage from the iOS Photos Share Sheet" src="https://github.com/user-attachments/assets/ccbb5f79-3685-4dcd-85f2-a5302a13d541"> | <img alt="Reorder clips and tap Merge and Save in Montage" src="https://github.com/user-attachments/assets/b6b3fcba-0bd2-4a42-a8a0-b1173bde208f"> | <img alt="Configure Montage default preferences in the host app" src="https://github.com/user-attachments/assets/4e155dbd-bdf0-4bea-aded-551619361fae"> |
 
 ## Features
 
-| Feature                            | Details                                                                                                                                                                                                                                                                                                           |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Share Sheet & In-App Merging**   | Combine up to 30 videos or Live Photos from the iOS Photos Share Sheet or **Select Videos to Merge** in the app. Drag to reorder, swipe left to remove, or tap **+ Add** to pick more clips without starting over.                                                                                                |
-| **Instant Previews**               | Press and hold any clip to watch a looping preview. Tap the `▶` summary pill at the top to preview the full montage before saving, without waiting on a temporary export.                                                                                                                                         |
-| **Lossless When Clips Match**      | Stitches clips without re-encoding when dimensions, orientation, codec, and color space match and no transitions, audio leveling, Slo-Mo scaling, or trim cuts apply. Re-encodes up to 60 fps when formats differ.                                                                                                |
-| **Default Clip Order**             | Load clips in Selection Order (the order you tapped them) or Chronological (oldest to newest by capture timestamp).                                                                                                                                                                                               |
-| **Live Photos, Slo-Mo & HDR**      | Extracts the video portion of Live Photos (skipping static photos), keeps Slo-Mo speed ramps in sync with audio, and handles mixed HDR (HLG/PQ) and SDR clips without washing out colors.                                                                                                                         |
-| **Audio Leveling & Per-Clip Mute** | Turns down loud outlier clips by up to 6 dB when volume jumps across a batch while leaving balanced clips untouched. Mute or unmute individual clips from the press-and-hold menu or VoiceOver actions.                                                                                                           |
-| **Mixed Orientations**             | Sets the output frame from the first clip (portrait, landscape, or square), fits mismatched clips with black bars instead of cropping or stretching, and highlights mismatched rows with a live warning.                                                                                                          |
-| **Transitions**                    | Instant cuts (None, default) or 0.5-second transitions (Cross Dissolve, Dip to Black, Slide) with audio crossfades.                                                                                                                                                                                               |
-| **Original Date & GPS**            | Always copies the first clip's capture date, time, and GPS coordinates onto the saved video so it stays in chronological order in Apple Photos.                                                                                                                                                                   |
-| **Auto-Trim & Single-Clip Trim**   | Optionally trims outputs down to the nearest completed 5-, 15-, or 30-second mark with a short audio fade-out and a per-merge **Auto-Trim** switch above the save button. Also trims a single clip (**Trim and Save**), leaves shorter videos untouched, and warns when any clip loses over half or gets cut out. |
-| **Protected Source Cleanup**       | Optionally prompts to move used source clips to Recently Deleted only after the new video is saved. Favorites, clips in user albums, and trailing clips cut out by Auto-Trim are never deleted.                                                                                                                   |
-| **Native iOS Design**              | Built for iOS 15+ with Dynamic Type, VoiceOver actions, haptics, and Liquid Glass on iOS 26+. Uses Apple's system photo picker and only asks for Photo Library access when saving.                                                                                                                                |
+### Share Sheet and In-App Merging
+
+Combine up to 30 videos or Live Photos from the iOS Photos Share Sheet or **Select Videos to Merge**
+in the app. Drag to reorder, swipe left to remove, or tap **+ Add** to pick more clips without
+starting over.
+
+### Default Clip Order
+
+Clips can load in Selection Order (the order you tapped them, default) or Chronological (oldest to
+newest by capture timestamp).
+
+### Instant Previews
+
+Press and hold any clip to watch a looping preview. Tap the `▶` summary pill at the top to preview
+the full montage before saving, without waiting on a temporary export.
+
+### Live Photos, Slo-Mo, and HDR
+
+Selecting Live Photos extracts their video portion and skips any static photos in the batch. Slo-Mo
+speed ramps stay in sync with audio, and mixed HDR (HLG/PQ) and SDR clips are handled without
+washing out colors.
+
+### Original Date and GPS
+
+Every saved video copies the first clip's capture date, time, and GPS coordinates so it stays in
+chronological order in Apple Photos.
+
+### Auto-Trim and Single-Clip Trim
+
+Turn on Auto-Trim to cut outputs down to the nearest completed 5-, 15-, or 30-second mark with a
+short audio fade-out, using the per-merge **Auto-Trim** switch above the save button whenever you
+want to override your default. It also works on a single clip (**Trim and Save**), leaves shorter
+videos untouched, and warns when any clip loses more than half its length or gets cut out
+completely.
+
+### Transitions
+
+Join clips with instant cuts (None, default) or 0.5-second transitions (Cross Dissolve, Dip to
+Black, or Slide) with audio crossfades.
+
+### Lossless When Clips Match
+
+Clips with matching dimensions, orientation, codec, and color space are stitched without re-encoding
+when no transitions, audio leveling, Slo-Mo scaling, or trim cuts apply. When formats differ,
+Montage re-encodes at up to 60 fps.
+
+### Audio Leveling and Per-Clip Mute
+
+Montage turns down loud outlier clips by up to 6 dB when volume jumps across a batch while leaving
+balanced clips untouched. You can also mute or unmute individual clips from the press-and-hold menu
+or VoiceOver actions.
+
+### Mixed Orientations
+
+The first clip sets the output frame (portrait, landscape, or square). Any clips that don't match
+are fitted with black bars instead of cropped or stretched, and their rows are highlighted with a
+live warning as you reorder.
+
+### Protected Source Cleanup
+
+After a save succeeds, an optional iOS prompt can move the used source clips to Recently Deleted.
+Favorites, clips in user albums, and trailing clips cut out by Auto-Trim are never deleted.
+
+### Native iOS Design
+
+Montage runs on iOS 15+ with Dynamic Type, VoiceOver actions, haptics, and Liquid Glass on iOS 26+.
+Selecting clips uses Apple's system photo picker, so the app only asks for Photo Library access when
+saving.
 
 ## Montage Is Not a Video Editor
 
