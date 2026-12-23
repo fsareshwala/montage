@@ -95,8 +95,11 @@ struct HostAppPresentationTests {
     #expect(HostAppContent.sourceCleanupDescription.contains("albums"))
   }
 
-  @Test("HostAppContent external links point to valid GitHub HTTPS URLs")
+  @Test("HostAppContent external links point to valid App Store and GitHub HTTPS URLs")
   func externalLinksAreValidHTTPS() {
+    #expect(HostAppContent.appStoreURL.scheme == "https")
+    #expect(HostAppContent.appStoreURL.host == "apps.apple.com")
+    #expect(HostAppContent.appStoreURL.absoluteString.hasSuffix("/id6837926533"))
     #expect(HostAppContent.githubURL.scheme == "https")
     #expect(HostAppContent.githubURL.host == "github.com")
     #expect(HostAppContent.issuesURL.scheme == "https")

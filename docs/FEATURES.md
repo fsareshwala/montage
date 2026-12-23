@@ -191,8 +191,9 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
 - Defers Photo Library permission until Save. `PhotoAccessPresentation` hides **Status** for
   `.notDetermined` / `.authorized` and shows neutral guidance (+ **Open Settings** for `.limited` /
   `.denied`) otherwise.
-- Host `Form` includes `About` (`Privacy Policy`, `Share Montage`, `Bugs or Feature Requests`,
-  `Source Code` — explicit `Color.primary` titles with accent icons) and
+- Host `Form` includes `About` (`Privacy Policy`, `Share Montage` sharing
+  `HostAppContent.appStoreURL` (`https://apps.apple.com/app/id6837926533`), `Bugs or Feature
+  Requests`, `Source Code` — explicit `Color.primary` titles with accent icons) and
   `Other Apps from the Developer` (`Forecash`, `Clean Dial`). `PrivacyPolicyView.policyText`
   (verbatim-synced with `PRIVACY.md` in `HostAppPresentationTests`) covers on-device processing, App
   Group temp staging/cleanup (`§1`), `PHPicker` vs. save-time PhotoKit matching (Slo-Mo/Live Photo

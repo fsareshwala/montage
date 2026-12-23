@@ -161,6 +161,7 @@ enum HostAppContent {
 
   static let otherAppsSectionTitle = "Other Apps from the Developer"
 
+  static let appStoreURL = URL(string: "https://apps.apple.com/app/id6837926533")!
   static let githubURL = URL(string: "https://github.com/fsareshwala/montage")!
   static let issuesURL = URL(string: "https://github.com/fsareshwala/montage/issues")!
 
@@ -453,7 +454,7 @@ struct ContentView: View {
       }
 
       CompatibleShareLink(
-        item: HostAppContent.githubURL,
+        item: HostAppContent.appStoreURL,
         message: HostAppContent.shareMontageMessage
       ) {
         SettingActionLabel(
