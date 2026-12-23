@@ -12,6 +12,8 @@ Merge** in Montage), drag them into order, preview the result, and save the comb
 your library with the first clip's original capture date and GPS location. Montage can also prompt
 to delete the source clips afterward while skipping favorites and clips saved in albums.
 
+Available on the App Store as [Montage](https://apps.apple.com/app/id6837926533).
+
 ## The Problem
 
 After a trip, birthday, or afternoon with kids, you often end up with a handful of short 10–30
