@@ -134,6 +134,12 @@ There are no ads, watermarks, or subscriptions.
 | Optional auto-trim to 5s, 15s, or 30s marks (including single-clip trims) with warnings before heavy cuts | Manual timeline trimming                                                    |
 | On-device processing, open source (MIT), no ads, watermarks, subscriptions, or cross-app tracking         | Often freemium, watermarked, or ad-supported                                |
 
+## Long-Term Goal
+
+Joining a few clips while keeping their capture date and GPS location is a workflow that belongs in
+Apple Photos itself. Montage fills that gap today. However, a goal of the project is for the app to
+be deprecated in the future once Apple Photos supports merging clips natively.
+
 ## How to Use
 
 1. In Apple Photos, select up to 30 videos or Live Photos, tap Share, and choose Montage (tap More
