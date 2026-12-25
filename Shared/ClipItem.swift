@@ -561,8 +561,16 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
     }
   }
 
+  private var hasSingleClipManualTrim: Bool {
+    if clips.count == 1, clips[0].isManuallyTrimmed {
+      return true
+    } else {
+      return false
+    }
+  }
+
   public func canSave(with configuration: MergeConfiguration) -> Bool {
-    if configuration.canProcess(clipDurations: clips.map(\.duration)) {
+    if configuration.canProcess(clips: clips) {
       return true
     }
 
@@ -616,7 +624,8 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
       return nil
     }
 
-    if singleClipTrimPlan(for: configuration) != nil
+    if hasSingleClipManualTrim
+      || singleClipTrimPlan(for: configuration) != nil
       || hasUnresolvedHighFrameRateSingleClipTrimCandidate(for: configuration)
     {
       return nil
@@ -624,22 +633,23 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
 
     if !configuration.autoTrimEnabled {
       return
-        "Select at least 2 videos to merge, or turn on Auto-Trim below to trim a single clip."
+        "Select at least 2 videos to merge, press and hold the clip to trim it, or turn on Auto-Trim below to trim a single clip."
     }
 
     if clips[0].duration + MergeConfiguration.autoTrimTolerance
       < configuration.autoTrimInterval.seconds
     {
       return
-        "This clip is shorter than the \(configuration.autoTrimInterval.displayName) trim interval. Select at least 2 videos to merge."
+        "This clip is shorter than the \(configuration.autoTrimInterval.displayName) trim interval. Select at least 2 videos to merge, or press and hold the clip to trim it."
     } else {
       return
-        "This clip already matches the \(configuration.autoTrimInterval.markLabel) interval with no extra footage to trim. Select at least 2 videos to merge."
+        "This clip already matches the \(configuration.autoTrimInterval.markLabel) interval with no extra footage to trim. Select at least 2 videos to merge, or press and hold the clip to trim it."
     }
   }
 
   public func actionButtonTitle(for configuration: MergeConfiguration) -> String {
-    if singleClipTrimPlan(for: configuration) != nil
+    if hasSingleClipManualTrim
+      || singleClipTrimPlan(for: configuration) != nil
       || hasUnresolvedHighFrameRateSingleClipTrimCandidate(for: configuration)
     {
       return "Trim and Save"
@@ -649,7 +659,8 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
   }
 
   public func actionButtonSymbol(for configuration: MergeConfiguration) -> String {
-    if singleClipTrimPlan(for: configuration) != nil
+    if hasSingleClipManualTrim
+      || singleClipTrimPlan(for: configuration) != nil
       || hasUnresolvedHighFrameRateSingleClipTrimCandidate(for: configuration)
     {
       return "scissors"
@@ -664,7 +675,7 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
   }
 
   /// Replaces matching clips in place with save-time PhotoKit metadata and Slo-Mo segments while
-  /// preserving user ordering and per-clip mute selections.
+  /// preserving user ordering, per-clip mute selections, and manual trims.
   public mutating func updateResolvedClips(_ updatedClips: [ClipItem]) {
     var updatedByID: [UUID: ClipItem] = [:]
     updatedByID.reserveCapacity(updatedClips.count)
@@ -677,23 +688,51 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
         return existing
       }
 
-      if resolved.isMuted != existing.isMuted {
-        return resolved.withMuted(existing.isMuted)
-      } else {
-        return resolved
-      }
+      return Self.mergingUserEdits(from: existing, into: resolved)
     }
     allLoadedClips = allLoadedClips.map { existing in
       guard let resolved = updatedByID[existing.id] else {
         return existing
       }
 
-      if resolved.isMuted != existing.isMuted {
-        return resolved.withMuted(existing.isMuted)
+      return Self.mergingUserEdits(from: existing, into: resolved)
+    }
+  }
+
+  private static func mergingUserEdits(
+    from existing: ClipItem,
+    into resolved: ClipItem
+  ) -> ClipItem {
+    var merged = resolved
+    if merged.isMuted != existing.isMuted {
+      merged = merged.withMuted(existing.isMuted)
+    }
+
+    if let existingTrim = existing.manualTrimRange, merged.manualTrimRange == nil {
+      if !existing.hasTimeScaling,
+        merged.hasTimeScaling,
+        let segments = merged.scaledSegments
+      {
+        let mappedStart = TimeScaledSegment.targetOffset(
+          forSourceOffset: existingTrim.start,
+          in: segments
+        )
+        let mappedEnd = TimeScaledSegment.targetOffset(
+          forSourceOffset: existingTrim.end,
+          in: segments
+        )
+        let mappedTrim = ClipTrimRange.normalized(
+          start: mappedStart,
+          end: mappedEnd,
+          untrimmedDuration: merged.untrimmedDuration
+        )
+        merged = merged.withManualTrim(mappedTrim)
       } else {
-        return resolved
+        merged = merged.withManualTrim(existingTrim)
       }
     }
+
+    return merged
   }
 
   public mutating func append(_ newClips: [ClipItem]) {
@@ -756,6 +795,82 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
     clips[index] = clips[index].withMuted(nextMuted)
     return nextMuted
   }
+
+  /// Updates the manual trim window for `id`, returning the updated clip or `nil` when missing.
+  @discardableResult
+  public mutating func setManualTrim(
+    _ trimRange: ClipTrimRange?,
+    forClipWithID id: UUID
+  ) -> ClipItem? {
+    guard let index = clips.firstIndex(where: { $0.id == id }) else {
+      return nil
+    }
+
+    let updated = clips[index].withManualTrim(trimRange)
+    clips[index] = updated
+    return updated
+  }
+}
+
+/// Non-destructive manual start/end trim range expressed in seconds within a clip's untrimmed
+/// playback timeline.
+public nonisolated struct ClipTrimRange: Sendable, Equatable {
+  /// Minimum kept duration enforced by the manual trim scrubber.
+  public static let minimumDuration: TimeInterval = 1.0
+
+  /// Tolerance in seconds below which a boundary is treated as aligned to the untrimmed edge.
+  public static let boundaryTolerance: TimeInterval = 0.01
+
+  public let start: TimeInterval
+  public let end: TimeInterval
+
+  public var duration: TimeInterval {
+    return max(0, end - start)
+  }
+
+  public init(start: TimeInterval, end: TimeInterval) {
+    self.start = start
+    self.end = end
+  }
+
+  /// Clamps `start` and `end` against `untrimmedDuration` and `minimumDuration`, returning `nil`
+  /// when the clip is too short to trim or the window matches the full untrimmed clip.
+  public static func normalized(
+    start: TimeInterval,
+    end: TimeInterval,
+    untrimmedDuration: TimeInterval
+  ) -> ClipTrimRange? {
+    guard
+      untrimmedDuration.isFinite,
+      untrimmedDuration > minimumDuration + boundaryTolerance,
+      start.isFinite,
+      end.isFinite
+    else {
+      return nil
+    }
+
+    let clampedStart = max(0, min(start, untrimmedDuration - minimumDuration))
+    let clampedEnd = max(clampedStart + minimumDuration, min(end, untrimmedDuration))
+
+    let trimsStart = clampedStart > boundaryTolerance
+    let trimsEnd = clampedEnd < untrimmedDuration - boundaryTolerance
+    if trimsStart || trimsEnd {
+      return ClipTrimRange(start: clampedStart, end: clampedEnd)
+    } else {
+      return nil
+    }
+  }
+
+  /// Compact kept-window label (e.g. `0:02–0:14`, falling back to tenths for sub-half-second cuts).
+  public func formattedBadge(untrimmedDuration: TimeInterval) -> String {
+    let wholeStart = DurationFormatter.format(start)
+    let wholeEnd = DurationFormatter.format(end)
+    if wholeStart == "0:00" && wholeEnd == DurationFormatter.format(untrimmedDuration) {
+      return "\(DurationFormatter.formatTenths(start))–\(DurationFormatter.formatTenths(end))"
+    } else {
+      return "\(wholeStart)–\(wholeEnd)"
+    }
+  }
 }
 
 /// Lightweight representation of a video clip selected for merging.
@@ -766,6 +881,9 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
   public let hasResolvedPhotoAsset: Bool
   public let duration: TimeInterval
   public let mediaDuration: CMTime
+  public let untrimmedDuration: TimeInterval
+  public let untrimmedMediaDuration: CMTime
+  public let manualTrimRange: ClipTrimRange?
   public let sourceVideoTimeRange: CMTimeRange
   public let thumbnail: UIImage?
   public let naturalSize: CGSize
@@ -794,7 +912,8 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     filename: String? = nil,
     nominalFrameRate: Float? = nil,
     isMuted: Bool = false,
-    scaledSegments: [TimeScaledSegment]? = nil
+    scaledSegments: [TimeScaledSegment]? = nil,
+    manualTrimRange: ClipTrimRange? = nil
   ) {
     self.init(
       id: id,
@@ -813,6 +932,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       nominalFrameRate: nominalFrameRate,
       isMuted: isMuted,
       scaledSegments: scaledSegments,
+      manualTrimRange: manualTrimRange,
       hasAttemptedSloMoEnrichment: scaledSegments != nil
     )
   }
@@ -834,6 +954,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     nominalFrameRate: Float? = nil,
     isMuted: Bool = false,
     scaledSegments: [TimeScaledSegment]? = nil,
+    manualTrimRange: ClipTrimRange? = nil,
     hasAttemptedSloMoEnrichment: Bool
   ) {
     self.id = id
@@ -865,6 +986,8 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
 
     self.sourceVideoTimeRange = resolvedSourceRange
 
+    let baseUntrimmedDuration: TimeInterval
+    let baseUntrimmedMediaDuration: CMTime
     if let rawSegments = scaledSegments, resolvedSourceRange.isValid {
       let clamped = TimeScaledSegment.clampedSegments(
         rawSegments,
@@ -881,17 +1004,39 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
         clampedTotal.seconds > 0
       {
         self.scaledSegments = clamped
-        self.mediaDuration = clampedTotal
-        self.duration = clampedTotal.seconds
+        baseUntrimmedMediaDuration = clampedTotal
+        baseUntrimmedDuration = clampedTotal.seconds
       } else {
         self.scaledSegments = nil
-        self.mediaDuration = resolvedSourceRange.duration
-        self.duration = resolvedSourceRange.duration.seconds
+        baseUntrimmedMediaDuration = resolvedSourceRange.duration
+        baseUntrimmedDuration = resolvedSourceRange.duration.seconds
       }
     } else {
       self.scaledSegments = scaledSegments
-      self.mediaDuration = initialMediaDuration
-      self.duration = duration
+      baseUntrimmedMediaDuration = initialMediaDuration
+      baseUntrimmedDuration = duration
+    }
+
+    let normalizedTrim = manualTrimRange.flatMap { range in
+      return ClipTrimRange.normalized(
+        start: range.start,
+        end: range.end,
+        untrimmedDuration: baseUntrimmedDuration
+      )
+    }
+    self.untrimmedDuration = baseUntrimmedDuration
+    self.untrimmedMediaDuration = baseUntrimmedMediaDuration
+    self.manualTrimRange = normalizedTrim
+
+    if let normalizedTrim {
+      self.duration = normalizedTrim.duration
+      self.mediaDuration = CMTime(
+        seconds: normalizedTrim.duration,
+        preferredTimescale: MergeConfiguration.compositionTimescale
+      )
+    } else {
+      self.duration = baseUntrimmedDuration
+      self.mediaDuration = baseUntrimmedMediaDuration
     }
 
     self.thumbnail = thumbnail
@@ -967,6 +1112,30 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     return nominalFrameRate >= 90
   }
 
+  /// Indicates whether the user has applied a manual start/end trim range to this clip.
+  public var isManuallyTrimmed: Bool {
+    if manualTrimRange != nil {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  /// Indicates whether the clip is long enough to support manual trimming (`> 1.0s`).
+  public var canManualTrim: Bool {
+    return untrimmedDuration > ClipTrimRange.minimumDuration + ClipTrimRange.boundaryTolerance
+  }
+
+  /// Total seconds shaved off the clip by manual trimming.
+  public var manuallyTrimmedDuration: TimeInterval {
+    return max(0, untrimmedDuration - duration)
+  }
+
+  /// Compact badge describing the active manual trim window (e.g. `0:02–0:14`), if trimmed.
+  public var formattedManualTrimBadge: String? {
+    return manualTrimRange?.formattedBadge(untrimmedDuration: untrimmedDuration)
+  }
+
   /// Returns a copy of this clip enriched with resolved PhotoKit asset metadata while preserving
   /// any existing creation date or location when PhotoKit values are absent.
   public func updatingPhotoAsset(
@@ -979,8 +1148,8 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       fileURL: fileURL,
       assetLocalIdentifier: localIdentifier,
       hasResolvedPhotoAsset: true,
-      duration: duration,
-      mediaDuration: mediaDuration,
+      duration: untrimmedDuration,
+      mediaDuration: untrimmedMediaDuration,
       sourceVideoTimeRange: sourceVideoTimeRange,
       thumbnail: thumbnail,
       naturalSize: naturalSize,
@@ -991,6 +1160,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       nominalFrameRate: nominalFrameRate,
       isMuted: isMuted,
       scaledSegments: scaledSegments,
+      manualTrimRange: manualTrimRange,
       hasAttemptedSloMoEnrichment: hasAttemptedSloMoEnrichment
     )
   }
@@ -1002,8 +1172,8 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       fileURL: fileURL,
       assetLocalIdentifier: assetLocalIdentifier,
       hasResolvedPhotoAsset: hasResolvedPhotoAsset,
-      duration: duration,
-      mediaDuration: mediaDuration,
+      duration: untrimmedDuration,
+      mediaDuration: untrimmedMediaDuration,
       sourceVideoTimeRange: sourceVideoTimeRange,
       thumbnail: thumbnail,
       naturalSize: naturalSize,
@@ -1014,6 +1184,32 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       nominalFrameRate: nominalFrameRate,
       isMuted: muted,
       scaledSegments: scaledSegments,
+      manualTrimRange: manualTrimRange,
+      hasAttemptedSloMoEnrichment: hasAttemptedSloMoEnrichment
+    )
+  }
+
+  /// Returns a copy of this clip with `manualTrimRange` applied non-destructively against the
+  /// clip's untrimmed duration while preserving identity and metadata.
+  public func withManualTrim(_ trimRange: ClipTrimRange?) -> ClipItem {
+    ClipItem(
+      id: id,
+      fileURL: fileURL,
+      assetLocalIdentifier: assetLocalIdentifier,
+      hasResolvedPhotoAsset: hasResolvedPhotoAsset,
+      duration: untrimmedDuration,
+      mediaDuration: untrimmedMediaDuration,
+      sourceVideoTimeRange: sourceVideoTimeRange,
+      thumbnail: thumbnail,
+      naturalSize: naturalSize,
+      preferredTransform: preferredTransform,
+      creationDate: creationDate,
+      location: location,
+      filename: filename,
+      nominalFrameRate: nominalFrameRate,
+      isMuted: isMuted,
+      scaledSegments: scaledSegments,
+      manualTrimRange: trimRange,
       hasAttemptedSloMoEnrichment: hasAttemptedSloMoEnrichment
     )
   }
@@ -1038,6 +1234,29 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       return markingSloMoEnrichmentAttempted()
     }
 
+    let resolvedManualTrim: ClipTrimRange?
+    if let existingTrim = manualTrimRange {
+      if !hasTimeScaling {
+        let mappedStart = TimeScaledSegment.targetOffset(
+          forSourceOffset: existingTrim.start,
+          in: clamped
+        )
+        let mappedEnd = TimeScaledSegment.targetOffset(
+          forSourceOffset: existingTrim.end,
+          in: clamped
+        )
+        resolvedManualTrim = ClipTrimRange.normalized(
+          start: mappedStart,
+          end: mappedEnd,
+          untrimmedDuration: totalTarget.seconds
+        )
+      } else {
+        resolvedManualTrim = existingTrim
+      }
+    } else {
+      resolvedManualTrim = nil
+    }
+
     return ClipItem(
       id: id,
       fileURL: fileURL,
@@ -1055,6 +1274,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       nominalFrameRate: nominalFrameRate,
       isMuted: isMuted,
       scaledSegments: clamped,
+      manualTrimRange: resolvedManualTrim,
       hasAttemptedSloMoEnrichment: true
     )
   }
@@ -1069,8 +1289,8 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       fileURL: fileURL,
       assetLocalIdentifier: assetLocalIdentifier,
       hasResolvedPhotoAsset: hasResolvedPhotoAsset,
-      duration: duration,
-      mediaDuration: mediaDuration,
+      duration: untrimmedDuration,
+      mediaDuration: untrimmedMediaDuration,
       sourceVideoTimeRange: sourceVideoTimeRange,
       thumbnail: thumbnail,
       naturalSize: naturalSize,
@@ -1081,6 +1301,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       nominalFrameRate: nominalFrameRate,
       isMuted: isMuted,
       scaledSegments: scaledSegments,
+      manualTrimRange: manualTrimRange,
       hasAttemptedSloMoEnrichment: true
     )
   }
@@ -1123,5 +1344,25 @@ public nonisolated enum DurationFormatter {
     }
 
     return format(seconds)
+  }
+
+  /// Formats a duration with tenths of a second precision (e.g. `0:02.4`, `1:02:15.4`).
+  public static func formatTenths(_ seconds: TimeInterval) -> String {
+    guard seconds.isFinite, seconds >= 0 else {
+      return "0:00.0"
+    }
+
+    let totalTenths = Int((seconds * 10.0).rounded())
+    let tenths = totalTenths % 10
+    let totalSeconds = totalTenths / 10
+    let hours = totalSeconds / 3600
+    let minutes = (totalSeconds % 3600) / 60
+    let remainingSeconds = totalSeconds % 60
+
+    if hours > 0 {
+      return String(format: "%d:%02d:%02d.%d", hours, minutes, remainingSeconds, tenths)
+    } else {
+      return String(format: "%d:%02d.%d", minutes, remainingSeconds, tenths)
+    }
   }
 }

@@ -58,10 +58,13 @@ starting over.
 Clips can load in Selection Order (the order you tapped them, default) or Chronological (oldest to
 newest by capture timestamp).
 
-### Instant Previews
+### Instant Previews and Quick Clip Trim
 
-Press and hold any clip to watch a looping preview. Tap the `▶` summary pill at the top to preview
-the full montage before saving, without waiting on a temporary export.
+Press and hold any clip to watch a looping preview, mute it, or choose **Trim Clip…** to shave off
+shaky starts and ends with a simple dual-handle scrubber (1-second minimum, non-destructive until
+you save). Trimming a single clip lets you save right away even when Auto-Trim is off. Tap the `▶`
+summary pill at the top to preview the full montage before saving, without waiting on a temporary
+export.
 
 ### Live Photos, Slo-Mo, and HDR
 
@@ -145,8 +148,8 @@ be deprecated in the future once Apple Photos supports merging clips natively.
 1. In Apple Photos, select up to 30 videos or Live Photos, tap Share, and choose Montage (tap More
    if it isn't visible yet). You can also open Montage and tap **Select Videos to Merge**.
 2. Drag clips to change their order, swipe left to remove one, or tap **+ Add** to pick more. Press
-   and hold a clip to preview or mute it, or tap the `▶` pill at the top to preview the combined
-   video.
+   and hold a clip to preview, trim, or mute it, or tap the `▶` pill at the top to preview the
+   combined video.
 3. Toggle **Auto-Trim** above the button if you want to turn trimming on or off for this save, then
    tap **Merge and Save** (or **Trim and Save** when trimming a single clip).
 4. If **Post-Merge Source Cleanup** is enabled, confirm the iOS prompt to move the used source clips

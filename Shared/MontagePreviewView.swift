@@ -14,6 +14,7 @@ nonisolated struct PreviewClipInput: Equatable, Sendable {
   let sourceURL: URL
   let duration: TimeInterval
   let mediaDuration: CMTime
+  let manualTrimRange: ClipTrimRange?
   let sourceVideoTimeRange: CMTimeRange
   let naturalSize: CGSize
   let preferredTransform: CGAffineTransform
@@ -26,6 +27,7 @@ nonisolated struct PreviewClipInput: Equatable, Sendable {
     self.sourceURL = clip.fileURL
     self.duration = clip.duration
     self.mediaDuration = clip.mediaDuration
+    self.manualTrimRange = clip.manualTrimRange
     self.sourceVideoTimeRange = clip.sourceVideoTimeRange
     self.naturalSize = clip.naturalSize
     self.preferredTransform = clip.preferredTransform
@@ -48,6 +50,10 @@ nonisolated struct PreviewClipInput: Equatable, Sendable {
     }
 
     if !areEqualTimes(lhs.mediaDuration, rhs.mediaDuration) {
+      return false
+    }
+
+    if lhs.manualTrimRange != rhs.manualTrimRange {
       return false
     }
 

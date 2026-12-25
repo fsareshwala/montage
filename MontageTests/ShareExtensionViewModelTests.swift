@@ -2647,6 +2647,63 @@ struct ClipListSnapshotStateTests {
       ) == [.clip(lastClip.id)]
     )
   }
+
+  @Test("presentClipTrim, applyManualTrim, and resetManualTrim update state, lock interaction, and survive PhotoKit resolution")
+  @MainActor
+  func manualTrimViewModelLifecycle() async {
+    let suiteName = "com.sareshwala.faraaz.montage.tests.manual-trim-vm.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defaults.removePersistentDomain(forName: suiteName)
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let settings = AppSettings(defaults: defaults)
+    settings.autoTrimEnabled = false
+    let clip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/single_vm_trim.mov"),
+      duration: 6.0,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+    let engine = MockVideoMergeEngine(initialClips: [clip])
+    let viewModel = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: engine,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+
+    await viewModel.loadSharedClips()
+    #expect(viewModel.canSave == false)
+
+    viewModel.presentClipTrim(forClipWithID: clip.id)
+    #expect(viewModel.trimmingClip?.id == clip.id)
+    #expect(viewModel.isInteractionDisabled == true)
+
+    let trimRange = ClipTrimRange(start: 1.5, end: 4.5)
+    viewModel.applyManualTrim(trimRange, forClipWithID: clip.id)
+    #expect(viewModel.trimmingClip == nil)
+    #expect(viewModel.isInteractionDisabled == false)
+    #expect(viewModel.clipState.clips[0].manualTrimRange == trimRange)
+    #expect(abs(viewModel.estimatedOutputDuration - 3.0) < 0.01)
+    #expect(viewModel.canSave == true)
+
+    // PhotoKit metadata refresh without manualTrimRange must preserve the user's trim.
+    let resolvedClip = clip.updatingPhotoAsset(
+      localIdentifier: "PH-TRIM-1",
+      creationDate: Date(timeIntervalSince1970: 1_750_000_000),
+      location: nil
+    )
+    viewModel.clipState.updateResolvedClips([resolvedClip])
+    #expect(viewModel.clipState.clips[0].manualTrimRange == trimRange)
+    #expect(viewModel.clipState.clips[0].assetLocalIdentifier == "PH-TRIM-1")
+
+    viewModel.resetManualTrim(forClipWithID: clip.id)
+    #expect(viewModel.clipState.clips[0].isManuallyTrimmed == false)
+    #expect(viewModel.canSave == false)
+  }
 }
 
 // MARK: - Deterministic Mock Engine

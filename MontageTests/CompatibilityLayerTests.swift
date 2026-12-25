@@ -338,7 +338,8 @@ extension MediaPipelineTests.CompatibilityLayerTests {
       fileURL: URL(fileURLWithPath: "/tmp/plain.mov"),
       duration: 14.0,
       thumbnail: nil,
-      naturalSize: CGSize(width: 1920, height: 1080)
+      naturalSize: CGSize(width: 1920, height: 1080),
+      manualTrimRange: ClipTrimRange(start: 2.0, end: 12.0)
     )
     let neutralTrimImpact = ClipTrimImpact(
       clipID: plainClip.id,
@@ -362,11 +363,61 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     #expect(contentView?.thumbnailImageView.isHidden == true)
     #expect(contentView?.placeholderIconView.isHidden == false)
     #expect(contentView?.orientationStack.isHidden == true)
+    #expect(contentView?.manualTrimStack.isHidden == false)
+    #expect(contentView?.manualTrimLabel.text == "0:02–0:12")
+    #expect(contentView?.accessibilityLabel?.contains("trimmed to 0:02–0:12") == true)
     #expect(contentView?.trimStack.isHidden == false)
     #expect(contentView?.trimLabel.text == "0:04 trimmed")
     #expect(contentView?.trimLabel.textColor == .secondaryLabel)
     #expect(contentView?.trimIconView.tintColor == .secondaryLabel)
     #expect(contentView?.accessibilityLabel?.contains("0:04 trimmed") == true)
+
+    // Verify shifting a fixed-length trim window triggers snapshot diff reconfiguration.
+    let shiftedPlainClip = plainClip.withManualTrim(ClipTrimRange(start: 4.0, end: 14.0))
+    let beforeShiftState = ClipListSnapshotState(
+      clipState: ShareClipListState(clips: [plainClip]),
+      configuration: MergeConfiguration(),
+      errorMessage: nil,
+      isInteractionDisabled: false,
+      isAddingClips: false,
+      canAddMoreClips: true
+    )
+    let afterShiftState = ClipListSnapshotState(
+      clipState: ShareClipListState(clips: [shiftedPlainClip]),
+      configuration: MergeConfiguration(),
+      errorMessage: nil,
+      isInteractionDisabled: false,
+      isAddingClips: false,
+      canAddMoreClips: true
+    )
+    #expect(afterShiftState != beforeShiftState)
+    #expect(
+      afterShiftState.reconfiguredRows(
+        comparedTo: beforeShiftState,
+        previousRowIDs: Set(beforeShiftState.rowIdentifiers)
+      ) == [.clip(plainClip.id)]
+    )
+
+    // Verify ClipTrimScrubberMath clamping and ClipTrimView hosting.
+    #expect(
+      ClipTrimScrubberMath.clampedStart(9.5, currentEnd: 10.0, untrimmedDuration: 10.0) == 9.0
+    )
+    #expect(
+      ClipTrimScrubberMath.clampedEnd(1.5, currentStart: 1.0, untrimmedDuration: 10.0) == 2.0
+    )
+    #expect(
+      abs(ClipTrimScrubberMath.time(forHorizontalOffset: 100, trackWidth: 200, untrimmedDuration: 10.0) - 5.0)
+        < 0.001
+    )
+    #expect(
+      abs(ClipTrimScrubberMath.horizontalOffset(forTime: 2.5, trackWidth: 200, untrimmedDuration: 10.0) - 50.0)
+        < 0.001
+    )
+    #expect(ClipTrimScrubberMath.sampleTimes(count: 12, untrimmedDuration: 10.0).count == 8)
+    expectRendersSafely(
+      ClipTrimView(clip: plainClip, onCancel: {}, onApply: { _ in }),
+      in: CGSize(width: 390, height: 844)
+    )
 
     // Reconfigure with a heavy/single-clip warning trim impact and verify amber warning styling.
     let heavyTrimImpact = ClipTrimImpact(
@@ -758,11 +809,27 @@ extension MediaPipelineTests.CompatibilityLayerTests {
 
     let unmutedMenu = controller.makeContextMenu(for: baseClip)
     let unmutedActions = unmutedMenu.children.compactMap { $0 as? UIAction }
-    #expect(unmutedActions.map(\.title) == ["Mute Clip", "Remove Clip"])
+    #expect(unmutedActions.map(\.title) == ["Trim Clip…", "Mute Clip", "Remove Clip"])
+    #expect(unmutedActions[0].attributes.contains(.disabled) == false)
+
+    let trimmedClip = baseClip.withManualTrim(ClipTrimRange(start: 1.0, end: 3.0))
+    let trimmedMenu = controller.makeContextMenu(for: trimmedClip)
+    let trimmedActions = trimmedMenu.children.compactMap { $0 as? UIAction }
+    #expect(trimmedActions.map(\.title) == ["Trim Clip…", "Reset Trim", "Mute Clip", "Remove Clip"])
+
+    let tooShortClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/too_short.mov"),
+      duration: 0.8,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+    let shortMenu = controller.makeContextMenu(for: tooShortClip)
+    let shortActions = shortMenu.children.compactMap { $0 as? UIAction }
+    #expect(shortActions[0].title == "Trim Clip…")
+    #expect(shortActions[0].attributes.contains(.disabled) == true)
 
     let mutedMenu = controller.makeContextMenu(for: mutedClip)
     let mutedActions = mutedMenu.children.compactMap { $0 as? UIAction }
-    #expect(mutedActions.map(\.title) == ["Unmute Clip", "Remove Clip"])
+    #expect(mutedActions.map(\.title) == ["Trim Clip…", "Unmute Clip", "Remove Clip"])
 
     let secondClip = ClipItem(
       fileURL: URL(fileURLWithPath: "/tmp/mute_test_2.mov"),

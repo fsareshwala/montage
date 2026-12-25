@@ -846,6 +846,122 @@ public nonisolated struct TimeScaledSegment: Sendable, Equatable {
 
     return total
   }
+
+  /// Slices `segments` to the target playback window `[startSeconds, endSeconds]`, dropping
+  /// segments outside the window and proportionally slicing partially overlapped segments.
+  public static func slicedSegments(
+    _ segments: [TimeScaledSegment],
+    toTargetStart startSeconds: TimeInterval,
+    targetEnd endSeconds: TimeInterval,
+    timescale: CMTimeScale = 600
+  ) -> [TimeScaledSegment] {
+    let clampedStart = max(0, startSeconds)
+    let clampedEnd = max(clampedStart, endSeconds)
+    guard clampedEnd - clampedStart > 0.0005 else {
+      return []
+    }
+
+    var sliced: [TimeScaledSegment] = []
+    sliced.reserveCapacity(segments.count)
+    var cursorSeconds: TimeInterval = 0
+    let minimumDurationSeconds = max(0.001, 1.0 / Double(max(1, timescale)))
+    let epsilon: TimeInterval = 0.0005
+
+    for segment in segments {
+      let segmentTargetSeconds = max(0, segment.targetDuration.seconds)
+      guard
+        segmentTargetSeconds > 0,
+        segment.sourceRange.isValid,
+        segment.sourceRange.duration.isNumeric,
+        CMTimeCompare(segment.sourceRange.duration, .zero) > 0
+      else {
+        continue
+      }
+
+      let segmentStart = cursorSeconds
+      let segmentEnd = cursorSeconds + segmentTargetSeconds
+      cursorSeconds = segmentEnd
+
+      let overlapStart = max(segmentStart, clampedStart)
+      let overlapEnd = min(segmentEnd, clampedEnd)
+      let overlapDuration = overlapEnd - overlapStart
+      guard overlapDuration > epsilon else {
+        continue
+      }
+
+      if abs(overlapStart - segmentStart) <= epsilon && abs(overlapEnd - segmentEnd) <= epsilon {
+        sliced.append(segment)
+        continue
+      }
+
+      let sourceDurationSeconds = segment.sourceRange.duration.seconds
+      let startFraction = max(0, min(1, (overlapStart - segmentStart) / segmentTargetSeconds))
+      let durationFraction = max(0, min(1, overlapDuration / segmentTargetSeconds))
+      let slicedSourceStart = CMTimeAdd(
+        segment.sourceRange.start,
+        CMTime(seconds: sourceDurationSeconds * startFraction, preferredTimescale: timescale)
+      )
+      let slicedSourceDuration = CMTime(
+        seconds: max(minimumDurationSeconds, sourceDurationSeconds * durationFraction),
+        preferredTimescale: timescale
+      )
+      let rawSlicedSource = CMTimeRange(start: slicedSourceStart, duration: slicedSourceDuration)
+      let intersection = CMTimeRangeGetIntersection(
+        rawSlicedSource,
+        otherRange: segment.sourceRange
+      )
+      guard
+        intersection.isValid,
+        !intersection.isEmpty,
+        intersection.duration.isNumeric,
+        CMTimeCompare(intersection.duration, .zero) > 0
+      else {
+        continue
+      }
+
+      let slicedTargetDuration = CMTime(
+        seconds: max(0.001, overlapDuration),
+        preferredTimescale: timescale
+      )
+      sliced.append(
+        TimeScaledSegment(
+          sourceRange: intersection,
+          targetDuration: slicedTargetDuration
+        )
+      )
+    }
+
+    return sliced
+  }
+
+  /// Maps a raw source offset (measured relative to `segments.first?.sourceRange.start`) onto
+  /// the corresponding target playback offset across `segments`.
+  public static func targetOffset(
+    forSourceOffset sourceOffsetSeconds: TimeInterval,
+    in segments: [TimeScaledSegment]
+  ) -> TimeInterval {
+    let targetOffset = max(0, sourceOffsetSeconds)
+    var sourceCursor: TimeInterval = 0
+    var targetCursor: TimeInterval = 0
+
+    for segment in segments {
+      let segmentSource = max(0, segment.sourceRange.duration.seconds)
+      let segmentTarget = max(0, segment.targetDuration.seconds)
+      guard segmentSource > 0, segmentTarget > 0 else {
+        continue
+      }
+
+      if targetOffset <= sourceCursor + segmentSource {
+        let fraction = max(0, min(1, (targetOffset - sourceCursor) / segmentSource))
+        return targetCursor + (segmentTarget * fraction)
+      }
+
+      sourceCursor += segmentSource
+      targetCursor += segmentTarget
+    }
+
+    return targetCursor
+  }
 }
 
 // MARK: - Video Composition Builder Compatibility

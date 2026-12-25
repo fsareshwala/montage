@@ -237,7 +237,7 @@ final class ClipPreviewViewController: UIViewController {
       videoTrackRange = (try? await sourceVideoTrack.load(.timeRange)) ?? .invalid
     }
 
-    let clampedSegments = TimeScaledSegment.clampedSegments(
+    var clampedSegments = TimeScaledSegment.clampedSegments(
       segments,
       to: videoTrackRange,
       timescale: MergeConfiguration.compositionTimescale
@@ -247,6 +247,20 @@ final class ClipPreviewViewController: UIViewController {
     }
     guard hasScaledSegment, !Task.isCancelled else {
       return sourceAsset
+    }
+
+    if let manualTrim = clip.manualTrimRange {
+      let sliced = TimeScaledSegment.slicedSegments(
+        clampedSegments,
+        toTargetStart: manualTrim.start,
+        targetEnd: manualTrim.end,
+        timescale: MergeConfiguration.compositionTimescale
+      )
+      guard !sliced.isEmpty else {
+        return sourceAsset
+      }
+
+      clampedSegments = sliced
     }
 
     let preferredTransform =
@@ -430,7 +444,26 @@ final class ClipPreviewViewController: UIViewController {
       let asset = AVURLAsset(url: clip.fileURL)
       let templateItem = AVPlayerItem(asset: asset)
       templateItem.preferredForwardBufferDuration = 1.0
-      self.playerLooper = AVPlayerLooper(player: player, templateItem: templateItem)
+      if let manualTrim = clip.manualTrimRange {
+        let baseStart: CMTime
+        if clip.sourceVideoTimeRange.isValid {
+          baseStart = clip.sourceVideoTimeRange.start
+        } else {
+          baseStart = .zero
+        }
+
+        let loopRange = CMTimeRange(
+          start: CMTimeAdd(baseStart, CMTime(seconds: manualTrim.start, preferredTimescale: 600)),
+          duration: CMTime(seconds: manualTrim.duration, preferredTimescale: 600)
+        )
+        self.playerLooper = AVPlayerLooper(
+          player: player,
+          templateItem: templateItem,
+          timeRange: loopRange
+        )
+      } else {
+        self.playerLooper = AVPlayerLooper(player: player, templateItem: templateItem)
+      }
     }
   }
 

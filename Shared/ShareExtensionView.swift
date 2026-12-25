@@ -91,6 +91,17 @@ struct ShareExtensionView: View {
         }
       )
     }
+    .sheet(item: $viewModel.trimmingClip) { clip in
+      ClipTrimView(
+        clip: clip,
+        onCancel: {
+          viewModel.dismissClipTrim()
+        },
+        onApply: { trimRange in
+          viewModel.applyManualTrim(trimRange, forClipWithID: clip.id)
+        }
+      )
+    }
     .task {
       await viewModel.loadSharedClips()
     }
@@ -197,7 +208,9 @@ struct ShareExtensionView: View {
       onReorder: viewModel.reorderClips,
       onRemove: viewModel.removeClip,
       onToggleMute: viewModel.toggleMuteClip,
-      onAddClips: viewModel.presentVideoPicker
+      onAddClips: viewModel.presentVideoPicker,
+      onTrimClip: viewModel.presentClipTrim,
+      onResetTrimClip: viewModel.resetManualTrim
     )
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .ignoresSafeArea(edges: [.top, .horizontal])

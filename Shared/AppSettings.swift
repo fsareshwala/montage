@@ -264,6 +264,26 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
     }
   }
 
+  /// Returns `true` when the provided clips can be processed: 2 or more clips to merge, or
+  /// 1 clip eligible for Auto-Trim or carrying a manual trim range.
+  public func canProcess(clips: [ClipItem]) -> Bool {
+    if clips.count >= 2 {
+      return true
+    }
+
+    if clips.count == 1 {
+      if clips[0].isManuallyTrimmed {
+        return true
+      }
+
+      if singleClipTrimPlan(for: clips[0].duration) != nil {
+        return true
+      }
+    }
+
+    return false
+  }
+
   /// Returns a copy of this configuration with `autoTrimEnabled` overridden while preserving
   /// all other preferences.
   public func withAutoTrimEnabled(_ enabled: Bool) -> MergeConfiguration {

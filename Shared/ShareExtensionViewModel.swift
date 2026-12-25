@@ -129,6 +129,7 @@ final class ShareExtensionViewModel: ObservableObject {
   @Published var isAddingClips = false
   @Published var isShowingVideoPicker = false
   @Published var isShowingMontagePreview = false
+  @Published var trimmingClip: ClipItem?
   @Published var isAutoTrimEnabledForMerge: Bool {
     didSet {
       publishPreviewInputsIfNeeded()
@@ -310,7 +311,13 @@ final class ShareExtensionViewModel: ObservableObject {
   }
 
   var isInteractionDisabled: Bool {
-    if isMerging || isCompleted || isAddingClips || isShowingVideoPicker || isShowingMontagePreview {
+    if isMerging
+      || isCompleted
+      || isAddingClips
+      || isShowingVideoPicker
+      || isShowingMontagePreview
+      || trimmingClip != nil
+    {
       return true
     } else {
       return false
@@ -855,6 +862,69 @@ final class ShareExtensionViewModel: ObservableObject {
     )
   }
 
+  func presentClipTrim(forClipWithID id: UUID) {
+    guard !isInteractionDisabled, !hasFinalizedSession else {
+      return
+    }
+
+    guard let clip = clipState.clips.first(where: { $0.id == id }), clip.canManualTrim else {
+      return
+    }
+
+    refreshSessionHeartbeat()
+    selectionFeedbackTrigger += 1
+    trimmingClip = clip
+  }
+
+  func dismissClipTrim() {
+    trimmingClip = nil
+  }
+
+  func applyManualTrim(_ trimRange: ClipTrimRange?, forClipWithID id: UUID) {
+    trimmingClip = nil
+    guard !isInteractionDisabled, !hasFinalizedSession else {
+      return
+    }
+
+    guard let previousClip = clipState.clips.first(where: { $0.id == id }) else {
+      return
+    }
+
+    let previousTrim = previousClip.manualTrimRange
+    guard let updatedClip = clipState.setManualTrim(trimRange, forClipWithID: id) else {
+      return
+    }
+
+    guard updatedClip.manualTrimRange != previousTrim else {
+      return
+    }
+
+    errorMessage = nil
+    refreshSessionHeartbeat()
+    selectionFeedbackTrigger += 1
+
+    let isReset: Bool
+    if updatedClip.manualTrimRange == nil {
+      isReset = true
+    } else {
+      isReset = false
+    }
+
+    let trimmedCount = clipState.clips.filter(\.isManuallyTrimmed).count
+    analytics.log(
+      .shareClipTrimmed(
+        isReset: isReset,
+        trimmedClipCount: trimmedCount,
+        clipCount: clipState.clips.count
+      )
+    )
+    recordActiveWarningsIfNeeded()
+  }
+
+  func resetManualTrim(forClipWithID id: UUID) {
+    applyManualTrim(nil, forClipWithID: id)
+  }
+
   @discardableResult
   func startMerge() -> Task<Void, Never>? {
     guard !isInteractionDisabled, !hasFinalizedSession else {
@@ -1117,7 +1187,8 @@ final class ShareExtensionViewModel: ObservableObject {
               hadOrientationMismatch: hasOrientationMismatch,
               reorderedCount: self.reorderActionCount,
               removedCount: self.removeActionCount,
-              addedClipsCount: self.addedClipsTotalCount
+              addedClipsCount: self.addedClipsTotalCount,
+              manuallyTrimmedClipCount: mergeClips.filter(\.isManuallyTrimmed).count
             )
           )
         )
@@ -1178,7 +1249,7 @@ final class ShareExtensionViewModel: ObservableObject {
   }
 
   func handleExtensionDisappear() {
-    guard !isShowingVideoPicker, !isShowingMontagePreview else {
+    guard !isShowingVideoPicker, !isShowingMontagePreview, trimmingClip == nil else {
       return
     }
 
@@ -1190,6 +1261,7 @@ final class ShareExtensionViewModel: ObservableObject {
   func handleHostDismissal() {
     isShowingVideoPicker = false
     isShowingMontagePreview = false
+    trimmingClip = nil
     if finalizeDismissedSessionIfNeeded() {
       onCancel()
     }
@@ -1473,7 +1545,8 @@ final class ShareExtensionViewModel: ObservableObject {
           configuration: configuration,
           isAutoTrimSkippedOverride: isAutoTrimSkippedOverride,
           hasOrientationMismatch: hasOrientationMismatch,
-          hasHeavyTrimWarning: hasHeavyTrimWarning
+          hasHeavyTrimWarning: hasHeavyTrimWarning,
+          manuallyTrimmedClipCount: clips.filter(\.isManuallyTrimmed).count
         )
       )
     )

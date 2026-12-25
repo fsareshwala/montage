@@ -28,11 +28,16 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
 - **Removal:** Partial-swipe **Remove**, full-swipe, or VoiceOver **Remove** deletes the staged file
   immediately, updates `§2`/`§6` warnings live, and shows **No Clips Remaining** + **Close** when
   empty.
-- **Context-menu preview & mute:** `UIContextMenuConfiguration` (excluding drag handles) zooms from
-  the thumbnail with an instant poster frame and aspect-matched looping `ClipPreviewViewController`
-  (`AVQueuePlayer` + `AVPlayerLooper` + `AVPlayerLayer`, 1s buffer, unbaked Slo-Mo ramps `§2`,
-  immediate teardown on dismiss), plus **Mute Clip** / **Unmute Clip** (also on VoiceOver; neutral
-  `Muted` badge, omits clip audio in previews/exports) and **Remove Clip**.
+- **Context-menu preview, trim, & mute:** `UIContextMenuConfiguration` (excluding drag handles)
+  zooms from the thumbnail with an instant poster frame and aspect-matched looping
+  `ClipPreviewViewController` (`AVQueuePlayer` + `AVPlayerLooper` + `AVPlayerLayer`, 1s buffer,
+  unbaked Slo-Mo ramps `§2`, loop-scoped to any manual trim range, immediate teardown on dismiss),
+  plus **Trim Clip…** (presents `ClipTrimView` modal sheet with dual-handle filmstrip scrubber,
+  `<= 8` `120x120` thumbnails, `1.0s` minimum kept duration, coalesced frame scrubbing, and
+  **Reset Trim**; kept duration becomes the row headline with a `0:XX–0:YY` scissors badge and
+  single manually trimmed clips enable **Trim and Save** regardless of Auto-Trim), **Reset Trim**
+  (when trimmed), **Mute Clip** / **Unmute Clip** (also on VoiceOver; neutral `Muted` badge, omits
+  clip audio in previews/exports), and **Remove Clip**.
 - **Whole-montage preview:** Summary pill presents `MontagePreviewView` (`AVPlayerViewController`,
   PiP disabled) playing `VideoMergeEngine.makePreviewComposition` (`AVComposition` +
   `AVVideoComposition` + `AVAudioMix` cut to any Auto-Trim endpoint with `forwardPlaybackEndTime`
@@ -58,12 +63,13 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
 - **Files:** `ShareExtension/` (`Info.plist`, `ShareViewController.swift`),
   `Montage/ContentView.swift`, `Shared/` (`ShareExtensionView.swift`,
   `ClipListCollectionView.swift`, `VideoLibraryPickerView.swift`, `MontagePreviewView.swift`,
-  `ShareExtensionViewModel.swift`, `ClipListRowViews.swift`, `ClipPreviewViewController.swift`,
-  `AppSettings.swift`, `ClipItem.swift`, `VideoMergeEngine.swift`, `MediaCompatibility.swift`,
-  `UICompatibility.swift`), `ios-shared` (`UICompatibility`), `MontageTests/`
-  (`CompatibilityLayerTests.swift`, `MergeConfigurationAndClipTests.swift`,
-  `ShareExtensionViewModelTests.swift`, `VideoMergeEngineTests.swift`), `MontageUITests/`
-  (`HostAppUITests.swift`, `PhotosShareSheetUITests.swift`).
+  `ClipTrimView.swift`, `ShareExtensionViewModel.swift`, `ClipListRowViews.swift`,
+  `ClipPreviewViewController.swift`, `AppSettings.swift`, `ClipItem.swift`,
+  `VideoMergeEngine.swift`, `MediaCompatibility.swift`, `UICompatibility.swift`), `ios-shared`
+  (`UICompatibility`), `MontageTests/` (`CompatibilityLayerTests.swift`,
+  `MergeConfigurationAndClipTests.swift`, `ShareExtensionViewModelTests.swift`,
+  `VideoMergeEngineTests.swift`), `MontageUITests/` (`HostAppUITests.swift`,
+  `PhotosShareSheetUITests.swift`).
 
 ### 2. Mixed Orientation Normalization, Slo-Mo Ramps, HDR/SDR Color Fidelity, Loud-Outlier Audio Leveling, & Passthrough Fast Path
 
@@ -101,8 +107,8 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   micro-ramps).
 - **Passthrough fast path:** Requires matching dimensions, `preferredTransform`, video codec, color
   profile (`SDR` or uniform `HDR`), and audio presence/codec alongside `TransitionStyle.none`, no
-  Slo-Mo scaling, no outlier attenuation, and no Auto-Trim cut; preserves track transform and
-  otherwise falls back per `AGENTS.md §3`.
+  Slo-Mo scaling, no manual per-clip trim, no outlier attenuation, and no Auto-Trim cut; preserves
+  track transform and otherwise falls back per `AGENTS.md §3`.
 - **Mismatch warning:** `ClipOrientationAudit` compares clips against Clip 1 (`portrait`,
   `landscape`, `square`), showing a non-blocking **Incompatible Orientations** banner (describing
   a blurred background or black bars per the active setting) and row highlights (amber tint, orange
@@ -267,13 +273,13 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   files on disk, awaiting Firebase's worker queue, and rescheduling only if background-flushable
   records remain).
 - Emits 7 user properties (`pref_clip_order`, `pref_transition_style`, `pref_blurred_fill`,
-  `pref_auto_trim`, `pref_trim_interval`, `pref_source_cleanup`, `photo_auth_status`) and 23 events
+  `pref_auto_trim`, `pref_trim_interval`, `pref_source_cleanup`, `photo_auth_status`) and 24 events
   covering host screens/settings/direct-merge/access/rating/links, sheet
   opens/origins/timings/dismissals, warnings
-  (`orientation`, `heavy_trim`, `single_clip_trim`), clip curation/previews/Auto-Trim, merge
-  starts/outcomes (preset tiers `passthrough` / `highest_quality` / `1080p`, passthrough
-  eligibility/fallback, latency, trimmed duration, blurred-fill state, date/location booleans
-  without timestamps/GPS), source cleanup, and sanitized error categories.
+  (`orientation`, `heavy_trim`, `single_clip_trim`), clip curation/trimming/previews/Auto-Trim,
+  merge starts/outcomes (preset tiers `passthrough` / `highest_quality` / `1080p`, passthrough
+  eligibility/fallback, latency, trimmed duration, blurred-fill state, manually trimmed clip count,
+  date/location booleans without timestamps/GPS), source cleanup, and sanitized error categories.
 - `Shared/PrivacyInfo.xcprivacy` declares unlinked analytics (`ProductInteraction`,
   `CoarseLocation`, `DeviceID`, `PerformanceData`, `OtherDiagnosticData`) and Required Reason APIs
   (`UserDefaults`, `FileTimestamp`, `SystemBootTime`), mirrored in `PRIVACY.md`,

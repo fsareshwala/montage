@@ -6180,6 +6180,294 @@ extension MediaPipelineTests.VideoMergeEngineTests {
 
     return outputURL
   }
+
+  // MARK: - Quick Per-Clip Manual Trim
+
+  @Test("Single-clip manual trim exports exact middle window with Auto-Trim OFF")
+  func manualTrimSingleClipExportsExactSegment() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    // 0.0–1.5s red, 1.5–3.5s green, 3.5–5.0s blue
+    let triColorURL = try await Self.makeTriColorTemporalVideo(
+      in: dir,
+      filename: "tricolor_5s.mov",
+      size: CGSize(width: 160, height: 90),
+      fps: 15
+    )
+    let trimmedClip = makeClipItem(from: triColorURL, duration: 5.0)
+      .withManualTrim(ClipTrimRange(start: 1.5, end: 3.5))
+
+    let outputURL = dir.appendingPathComponent("single_manual_trimmed.mov")
+    let engine = VideoMergeEngine()
+    let reportedDuration = try await engine.mergeToFile(
+      clips: [trimmedClip],
+      configuration: MergeConfiguration(autoTrimEnabled: false),
+      outputURL: outputURL
+    )
+    #expect(abs(reportedDuration - 2.0) < 0.15)
+
+    let exportedDuration = try await AVURLAsset(url: outputURL).load(.duration).seconds
+    #expect(abs(exportedDuration - 2.0) < 0.25)
+
+    for timestamp in [0.25, 1.0, 1.75] {
+      let frame = try await Self.extractFrame(at: timestamp, from: outputURL)
+      let center = try #require(Self.centerRGB(of: frame))
+      #expect(center.g > 150)
+      #expect(center.r < 90)
+      #expect(center.b < 90)
+    }
+  }
+
+  @Test("Manual trim disables passthrough and exports combined trimmed duration for multi-clip merges")
+  func manualTrimMultiClipDisablesPassthrough() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let url1 = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "mt1.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 4.0,
+      fps: 15,
+      color: .red,
+      includeAudio: true
+    )
+    let url2 = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "mt2.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 4.0,
+      fps: 15,
+      color: .blue,
+      includeAudio: true
+    )
+
+    let clip1 = makeClipItem(from: url1, duration: 4.0)
+      .withManualTrim(ClipTrimRange(start: 1.0, end: 3.0))
+    let clip2 = makeClipItem(from: url2, duration: 4.0)
+      .withManualTrim(ClipTrimRange(start: 0.5, end: 2.5))
+
+    let engine = VideoMergeEngine()
+    let config = MergeConfiguration(transitionStyle: .none, autoTrimEnabled: false)
+    #expect(
+      try await engine.canUsePassthroughExport(clips: [clip1, clip2], configuration: config) == false
+    )
+
+    let outputURL = dir.appendingPathComponent("multi_manual_trimmed.mov")
+    let reportedDuration = try await engine.mergeToFile(
+      clips: [clip1, clip2],
+      configuration: config,
+      outputURL: outputURL
+    )
+    #expect(abs(reportedDuration - 4.0) < 0.25)
+
+    let exportedAsset = AVURLAsset(url: outputURL)
+    let exportedDuration = try await exportedAsset.load(.duration).seconds
+    #expect(abs(exportedDuration - 4.0) < 0.25)
+    #expect(try await exportedAsset.loadTracks(withMediaType: .audio).count == 1)
+  }
+
+  @Test("TimeScaledSegment.slicedSegments handles Slo-Mo ramp and 1x tail manual trims")
+  func manualTrimSlicesSloMoSegments() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let rawURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "slomo_manual_trim.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 3.0,
+      fps: 60,
+      color: .green,
+      includeAudio: true
+    )
+    // 1x [0..1s] -> 1s, 0.25x [1..2s] -> 4s, 1x [2..3s] -> 1s (total 6.0s target)
+    let segments = [
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(start: .zero, duration: CMTime(seconds: 1.0, preferredTimescale: 600)),
+        targetDuration: CMTime(seconds: 1.0, preferredTimescale: 600)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(seconds: 1.0, preferredTimescale: 600),
+          duration: CMTime(seconds: 1.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 4.0, preferredTimescale: 600)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(seconds: 2.0, preferredTimescale: 600),
+          duration: CMTime(seconds: 1.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 1.0, preferredTimescale: 600)
+      ),
+    ]
+
+    // Trim strictly inside the 1x tail [5.0..6.0] -> 1.0s unscaled composition.
+    let tailSliced = TimeScaledSegment.slicedSegments(
+      segments,
+      toTargetStart: 5.0,
+      targetEnd: 6.0
+    )
+    #expect(tailSliced.count == 1)
+    #expect(tailSliced[0].isTimeScaled == false)
+    #expect(abs(tailSliced[0].sourceRange.start.seconds - 2.0) < 0.01)
+
+    let tailClip = makeClipItem(from: rawURL, duration: 3.0)
+      .updatingScaledSegments(segments)
+      .withManualTrim(ClipTrimRange(start: 5.0, end: 6.0))
+    let engine = VideoMergeEngine()
+    let tailPreview = try await engine.makePreviewComposition(
+      clips: [tailClip],
+      configuration: MergeConfiguration()
+    )
+    #expect(abs(tailPreview.composition.duration.seconds - 1.0) < 0.05)
+
+    // Trim across the 0.25x slow-mo window [2.0..4.0] -> 2.0s scaled export.
+    let midClip = makeClipItem(from: rawURL, duration: 3.0)
+      .updatingScaledSegments(segments)
+      .withManualTrim(ClipTrimRange(start: 2.0, end: 4.0))
+    let midOutputURL = dir.appendingPathComponent("slomo_mid_trim.mov")
+    let midDuration = try await engine.mergeToFile(
+      clips: [midClip],
+      configuration: MergeConfiguration(),
+      outputURL: midOutputURL
+    )
+    #expect(abs(midDuration - 2.0) < 0.15)
+  }
+
+  private static func makeTriColorTemporalVideo(
+    in directory: URL,
+    filename: String,
+    size: CGSize,
+    fps: Int32
+  ) async throws -> URL {
+    let outputURL = directory.appendingPathComponent(filename)
+    try? FileManager.default.removeItem(at: outputURL)
+
+    let width = Int(size.width)
+    let height = Int(size.height)
+    let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
+    let videoSettings: [String: Any] = [
+      AVVideoCodecKey: AVVideoCodecType.h264,
+      AVVideoWidthKey: width,
+      AVVideoHeightKey: height,
+      AVVideoCompressionPropertiesKey: [
+        AVVideoAllowFrameReorderingKey: false,
+      ],
+    ]
+    let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+    let pixelBufferAttributes: [String: Any] = [
+      kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA),
+      kCVPixelBufferWidthKey as String: width,
+      kCVPixelBufferHeightKey as String: height,
+      kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
+    ]
+    let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+      assetWriterInput: videoInput,
+      sourcePixelBufferAttributes: pixelBufferAttributes
+    )
+    writer.add(videoInput)
+    guard writer.startWriting() else {
+      throw TestVideoFixtureFactory.FixtureError.writerFailed(
+        writer.error?.localizedDescription ?? "startWriting failed"
+      )
+    }
+
+    writer.startSession(atSourceTime: .zero)
+
+    let redBuffer = try makeSolidTestBuffer(
+      width: width,
+      height: height,
+      color: TestVideoFixtureFactory.RGBAColor(r: 230, g: 25, b: 25, a: 255)
+    )
+    let greenBuffer = try makeSolidTestBuffer(
+      width: width,
+      height: height,
+      color: TestVideoFixtureFactory.RGBAColor(r: 25, g: 220, b: 40, a: 255)
+    )
+    let blueBuffer = try makeSolidTestBuffer(
+      width: width,
+      height: height,
+      color: TestVideoFixtureFactory.RGBAColor(r: 25, g: 45, b: 230, a: 255)
+    )
+
+    let totalFrames = Int(5.0 * Double(fps))
+    for frameIndex in 0..<totalFrames {
+      while !videoInput.isReadyForMoreMediaData {
+        try await Task.sleep(for: .milliseconds(5))
+      }
+
+      let seconds = Double(frameIndex) / Double(fps)
+      let buffer: CVPixelBuffer
+      if seconds < 1.5 {
+        buffer = redBuffer
+      } else if seconds < 3.5 {
+        buffer = greenBuffer
+      } else {
+        buffer = blueBuffer
+      }
+
+      let pts = CMTime(value: CMTimeValue(frameIndex), timescale: fps)
+      adaptor.append(buffer, withPresentationTime: pts)
+    }
+
+    videoInput.markAsFinished()
+    await writer.finishWriting()
+    guard writer.status == .completed else {
+      throw TestVideoFixtureFactory.FixtureError.writerFailed(
+        writer.error?.localizedDescription ?? "finishWriting failed"
+      )
+    }
+
+    return outputURL
+  }
+
+  private static func makeSolidTestBuffer(
+    width: Int,
+    height: Int,
+    color: TestVideoFixtureFactory.RGBAColor
+  ) throws -> CVPixelBuffer {
+    var buffer: CVPixelBuffer?
+    let attrs: [String: Any] = [
+      kCVPixelBufferCGImageCompatibilityKey as String: true,
+      kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
+      kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
+    ]
+    CVPixelBufferCreate(
+      kCFAllocatorDefault,
+      width,
+      height,
+      kCVPixelFormatType_32BGRA,
+      attrs as CFDictionary,
+      &buffer
+    )
+    let pixelBuffer = try #require(buffer)
+    CVPixelBufferLockBaseAddress(pixelBuffer, [])
+    if let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) {
+      let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+      let ptr = baseAddress.assumingMemoryBound(to: UInt8.self)
+      for row in 0..<height {
+        for col in 0..<width {
+          let offset = row * bytesPerRow + col * 4
+          ptr[offset] = color.b
+          ptr[offset + 1] = color.g
+          ptr[offset + 2] = color.r
+          ptr[offset + 3] = color.a
+        }
+      }
+    }
+
+    CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
+    return pixelBuffer
+  }
 }
 
 // MARK: - Deterministic Mock Photo Library Controller

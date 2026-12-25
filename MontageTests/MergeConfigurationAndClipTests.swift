@@ -1088,4 +1088,116 @@ struct MergeConfigurationAndClipTests {
     #expect(fallback.assetLocalIdentifier == "ASSET-2")
     #expect(fallback.creationDate == existingDate)
   }
+
+  @Test("ClipTrimRange enforces 1s minimum kept duration, collapses full range, and formats badges")
+  func clipTrimRangeNormalizationAndFormatting() throws {
+    #expect(ClipTrimRange.minimumDuration == 1.0)
+    #expect(ClipTrimRange.normalized(start: 0, end: 1.0, untrimmedDuration: 1.0) == nil)
+    #expect(ClipTrimRange.normalized(start: 0, end: 0.8, untrimmedDuration: 0.8) == nil)
+    #expect(ClipTrimRange.normalized(start: 0, end: 10.0, untrimmedDuration: 10.0) == nil)
+    #expect(ClipTrimRange.normalized(start: 0.005, end: 9.995, untrimmedDuration: 10.0) == nil)
+
+    let clamped = try #require(
+      ClipTrimRange.normalized(start: 9.5, end: 9.8, untrimmedDuration: 10.0)
+    )
+    #expect(abs(clamped.start - 9.0) < 0.0001)
+    #expect(abs(clamped.end - 10.0) < 0.0001)
+    #expect(abs(clamped.duration - 1.0) < 0.0001)
+
+    let standard = try #require(
+      ClipTrimRange.normalized(start: 2.0, end: 14.0, untrimmedDuration: 20.0)
+    )
+    #expect(standard.formattedBadge(untrimmedDuration: 20.0) == "0:02–0:14")
+    expectValidUserFacingCopy(standard.formattedBadge(untrimmedDuration: 20.0))
+
+    let subHalfSecond = try #require(
+      ClipTrimRange.normalized(start: 0.3, end: 9.7, untrimmedDuration: 10.0)
+    )
+    #expect(subHalfSecond.formattedBadge(untrimmedDuration: 10.0) == "0:00.3–0:09.7")
+    #expect(DurationFormatter.formatTenths(2.4) == "0:02.4")
+    #expect(DurationFormatter.formatTenths(3735.4) == "1:02:15.4")
+    #expect(DurationFormatter.formatTenths(-1.0) == "0:00.0")
+  }
+
+  @Test("ClipItem.withManualTrim updates kept duration, preserves metadata across copies, and maps onto Slo-Mo")
+  func clipItemManualTrimAndSloMoMapping() throws {
+    let url = URL(fileURLWithPath: "/tmp/manual_trim.mov")
+    let trim = ClipTrimRange(start: 1.0, end: 3.0)
+    let raw = ClipItem(
+      fileURL: url,
+      duration: 5.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      nominalFrameRate: 120,
+      isMuted: false
+    )
+    #expect(raw.canManualTrim == true)
+    #expect(raw.isManuallyTrimmed == false)
+
+    let trimmed = raw.withManualTrim(trim)
+    #expect(trimmed.isManuallyTrimmed == true)
+    #expect(abs(trimmed.untrimmedDuration - 5.0) < 0.001)
+    #expect(abs(trimmed.duration - 2.0) < 0.001)
+    #expect(abs(trimmed.manuallyTrimmedDuration - 3.0) < 0.001)
+    #expect(trimmed.formattedManualTrimBadge == "0:01–0:03")
+
+    let muted = trimmed.withMuted(true)
+    #expect(muted.manualTrimRange == trim)
+    #expect(abs(muted.untrimmedDuration - 5.0) < 0.001)
+    #expect(abs(muted.duration - 2.0) < 0.001)
+
+    let photoEnriched = muted.updatingPhotoAsset(
+      localIdentifier: "PH-1",
+      creationDate: Date(timeIntervalSince1970: 1_750_000_000),
+      location: nil
+    )
+    #expect(photoEnriched.manualTrimRange == trim)
+    #expect(photoEnriched.isMuted == true)
+
+    // Mapping raw 1x trim [1.0, 3.0] onto a 0.25x Slo-Mo segment spanning source [0..5] -> target [0..20]
+    let slowSegments = [
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(start: .zero, duration: CMTime(seconds: 5.0, preferredTimescale: 600)),
+        targetDuration: CMTime(seconds: 20.0, preferredTimescale: 600)
+      ),
+    ]
+    let slowTrimmed = photoEnriched.updatingScaledSegments(slowSegments)
+    #expect(slowTrimmed.hasTimeScaling == true)
+    #expect(abs(slowTrimmed.untrimmedDuration - 20.0) < 0.01)
+    #expect(abs((slowTrimmed.manualTrimRange?.start ?? 0) - 4.0) < 0.02)
+    #expect(abs((slowTrimmed.manualTrimRange?.end ?? 0) - 12.0) < 0.02)
+    #expect(abs(slowTrimmed.duration - 8.0) < 0.02)
+
+    let reset = slowTrimmed.withManualTrim(nil)
+    #expect(reset.isManuallyTrimmed == false)
+    #expect(abs(reset.duration - 20.0) < 0.01)
+  }
+
+  @Test("Single manually trimmed clip enables Trim and Save even with Auto-Trim OFF")
+  func singleManuallyTrimmedClipEnablesSaveWithoutAutoTrim() throws {
+    let baseURL = URL(fileURLWithPath: "/tmp/single_manual.mov")
+    let clip = ClipItem(
+      fileURL: baseURL,
+      duration: 6.0,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+    let autoTrimOff = MergeConfiguration(autoTrimEnabled: false, autoTrimInterval: .thirtySeconds)
+    var state = ShareClipListState(clips: [clip])
+
+    #expect(state.canSave(with: autoTrimOff) == false)
+    #expect(state.actionButtonTitle(for: autoTrimOff) == "Merge and Save")
+    let offNotice = try #require(state.noticeMessage(for: autoTrimOff))
+    #expect(offNotice.contains("press and hold"))
+    expectValidUserFacingCopy(offNotice)
+
+    _ = state.setManualTrim(ClipTrimRange(start: 1.0, end: 4.0), forClipWithID: clip.id)
+    #expect(state.canSave(with: autoTrimOff) == true)
+    #expect(state.noticeMessage(for: autoTrimOff) == nil)
+    #expect(state.actionButtonTitle(for: autoTrimOff) == "Trim and Save")
+    #expect(state.actionButtonSymbol(for: autoTrimOff) == "scissors")
+
+    _ = state.setManualTrim(nil, forClipWithID: clip.id)
+    #expect(state.canSave(with: autoTrimOff) == false)
+    #expect(state.noticeMessage(for: autoTrimOff) != nil)
+    #expect(state.actionButtonTitle(for: autoTrimOff) == "Merge and Save")
+  }
 }

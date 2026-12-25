@@ -17,6 +17,8 @@ struct ClipListCollectionView: UIViewControllerRepresentable {
   let onRemove: (UUID) -> Void
   let onToggleMute: (UUID) -> Void
   let onAddClips: () -> Void
+  var onTrimClip: (UUID) -> Void = { _ in }
+  var onResetTrimClip: (UUID) -> Void = { _ in }
 
   func makeUIViewController(context: Context) -> ClipListCollectionViewController {
     let controller = ClipListCollectionViewController()
@@ -46,6 +48,8 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
   private var onRemove: ((UUID) -> Void)?
   private var onToggleMute: ((UUID) -> Void)?
   private var onAddClips: (() -> Void)?
+  private var onTrimClip: ((UUID) -> Void)?
+  private var onResetTrimClip: ((UUID) -> Void)?
   private weak var activePreviewController: ClipPreviewViewController?
   private let previewControllersByConfiguration =
     NSMapTable<UIContextMenuConfiguration, ClipPreviewViewController>.weakToWeakObjects()
@@ -100,6 +104,8 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     self.onRemove = props.onRemove
     self.onToggleMute = props.onToggleMute
     self.onAddClips = props.onAddClips
+    self.onTrimClip = props.onTrimClip
+    self.onResetTrimClip = props.onResetTrimClip
 
     guard isViewLoaded else {
       return
@@ -226,6 +232,27 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     onToggleMute?(clipID)
   }
 
+  private func performResetTrim(for clipID: UUID) {
+    guard !snapshotState.isInteractionDisabled else {
+      return
+    }
+
+    guard clipState.setManualTrim(nil, forClipWithID: clipID) != nil else {
+      return
+    }
+
+    snapshotState = ClipListSnapshotState(
+      clipState: clipState,
+      configuration: configuration,
+      errorMessage: clipState.noticeMessage(for: configuration),
+      isInteractionDisabled: snapshotState.isInteractionDisabled,
+      isAddingClips: snapshotState.isAddingClips,
+      canAddMoreClips: snapshotState.canAddMoreClips
+    )
+    applySnapshot(animatingDifferences: true)
+    onResetTrimClip?(clipID)
+  }
+
   // MARK: - Data Source
 
   private func configureBannerCell(
@@ -342,7 +369,34 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
           muteActionTitle = "Mute"
         }
 
-        cell.contentView.accessibilityCustomActions = [
+        var customActions: [UIAccessibilityCustomAction] = []
+        if displayState.configuration.clip.canManualTrim {
+          customActions.append(
+            UIAccessibilityCustomAction(name: "Trim Clip") { [weak self] _ in
+              guard let self else {
+                return false
+              }
+
+              self.onTrimClip?(clipID)
+              return true
+            }
+          )
+        }
+
+        if displayState.configuration.clip.isManuallyTrimmed {
+          customActions.append(
+            UIAccessibilityCustomAction(name: "Reset Trim") { [weak self] _ in
+              guard let self else {
+                return false
+              }
+
+              self.performResetTrim(for: clipID)
+              return true
+            }
+          )
+        }
+
+        customActions.append(
           UIAccessibilityCustomAction(name: muteActionTitle) { [weak self] _ in
             guard let self else {
               return false
@@ -350,7 +404,9 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
 
             self.performToggleMute(for: clipID)
             return true
-          },
+          }
+        )
+        customActions.append(
           UIAccessibilityCustomAction(name: "Remove") { [weak self] _ in
             guard let self else {
               return false
@@ -358,8 +414,9 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
 
             self.performRemoval(of: clipID, completion: nil)
             return true
-          },
-        ]
+          }
+        )
+        cell.contentView.accessibilityCustomActions = customActions
       }
 
       cell.invalidateIntrinsicContentSize()
@@ -789,6 +846,21 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
   }
 
   func makeContextMenu(for clip: ClipItem) -> UIMenu {
+    let trimAttributes: UIMenuElement.Attributes
+    if clip.canManualTrim {
+      trimAttributes = []
+    } else {
+      trimAttributes = [.disabled]
+    }
+
+    let trimAction = UIAction(
+      title: "Trim Clip…",
+      image: UIImage(systemName: "scissors"),
+      attributes: trimAttributes
+    ) { [weak self] _ in
+      self?.onTrimClip?(clip.id)
+    }
+
     let muteTitle: String
     let muteSymbol: String
     if clip.isMuted {
@@ -813,7 +885,21 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     ) { [weak self] _ in
       self?.performRemoval(of: clip.id, completion: nil)
     }
-    return UIMenu(children: [muteAction, removeAction])
+
+    var actions: [UIAction] = [trimAction]
+    if clip.isManuallyTrimmed {
+      let resetTrimAction = UIAction(
+        title: "Reset Trim",
+        image: UIImage(systemName: "arrow.counterclockwise")
+      ) { [weak self] _ in
+        self?.performResetTrim(for: clip.id)
+      }
+      actions.append(resetTrimAction)
+    }
+
+    actions.append(muteAction)
+    actions.append(removeAction)
+    return UIMenu(children: actions)
   }
 
   private func makeTargetedThumbnailPreview(

@@ -1,0 +1,898 @@
+import AVFoundation
+import Combine
+import CoreGraphics
+import CoreMedia
+import Foundation
+import SwiftUI
+import UICompatibility
+import UIKit
+
+/// Pure coordinate and clamping calculations backing the Quick Trim dual-handle scrubber.
+public nonisolated enum ClipTrimScrubberMath {
+  public static let maxThumbnailCount = 8
+  public static let thumbnailMaxSize = CGSize(width: 120, height: 120)
+
+  public static func clampedStart(
+    _ proposedStart: TimeInterval,
+    currentEnd: TimeInterval,
+    untrimmedDuration: TimeInterval,
+    minimumDuration: TimeInterval = ClipTrimRange.minimumDuration
+  ) -> TimeInterval {
+    guard untrimmedDuration.isFinite, untrimmedDuration > 0 else {
+      return 0
+    }
+
+    let maxStart = max(0, min(untrimmedDuration, currentEnd) - minimumDuration)
+    return max(0, min(proposedStart, maxStart))
+  }
+
+  public static func clampedEnd(
+    _ proposedEnd: TimeInterval,
+    currentStart: TimeInterval,
+    untrimmedDuration: TimeInterval,
+    minimumDuration: TimeInterval = ClipTrimRange.minimumDuration
+  ) -> TimeInterval {
+    guard untrimmedDuration.isFinite, untrimmedDuration > 0 else {
+      return 0
+    }
+
+    let minEnd = min(untrimmedDuration, max(0, currentStart) + minimumDuration)
+    return max(minEnd, min(proposedEnd, untrimmedDuration))
+  }
+
+  public static func time(
+    forHorizontalOffset x: CGFloat,
+    trackWidth: CGFloat,
+    untrimmedDuration: TimeInterval
+  ) -> TimeInterval {
+    guard trackWidth > 0, untrimmedDuration.isFinite, untrimmedDuration > 0 else {
+      return 0
+    }
+
+    let fraction = max(0.0, min(1.0, Double(x / trackWidth)))
+    return fraction * untrimmedDuration
+  }
+
+  public static func horizontalOffset(
+    forTime time: TimeInterval,
+    trackWidth: CGFloat,
+    untrimmedDuration: TimeInterval
+  ) -> CGFloat {
+    guard trackWidth > 0, untrimmedDuration.isFinite, untrimmedDuration > 0 else {
+      return 0
+    }
+
+    let fraction = max(0.0, min(1.0, time / untrimmedDuration))
+    return CGFloat(fraction) * trackWidth
+  }
+
+  public static func sampleTimes(
+    count: Int = maxThumbnailCount,
+    untrimmedDuration: TimeInterval
+  ) -> [CMTime] {
+    guard count > 0, untrimmedDuration.isFinite, untrimmedDuration > 0 else {
+      return []
+    }
+
+    let clampedCount = min(maxThumbnailCount, count)
+    if clampedCount == 1 {
+      return [CMTime(seconds: 0, preferredTimescale: MergeConfiguration.compositionTimescale)]
+    }
+
+    var times: [CMTime] = []
+    times.reserveCapacity(clampedCount)
+    for index in 0..<clampedCount {
+      let fraction = (Double(index) + 0.5) / Double(clampedCount)
+      let seconds = max(0, min(untrimmedDuration - 0.01, untrimmedDuration * fraction))
+      times.append(
+        CMTime(seconds: seconds, preferredTimescale: MergeConfiguration.compositionTimescale)
+      )
+    }
+
+    return times
+  }
+}
+
+/// Manages single-clip playback, coalesced frame scrubbing, low-memory filmstrip thumbnails, and
+/// deterministic teardown for `ClipTrimView`.
+@MainActor
+final class ClipTrimViewModel: ObservableObject {
+  let clip: ClipItem
+
+  @Published private(set) var startSeconds: TimeInterval
+  @Published private(set) var endSeconds: TimeInterval
+  @Published private(set) var playheadSeconds: TimeInterval
+  @Published private(set) var isPlaying = false
+  @Published private(set) var thumbnails: [UIImage] = []
+  @Published private(set) var player: AVPlayer?
+
+  private var mediaTask: Task<Void, Never>?
+  private var thumbnailTask: Task<Void, Never>?
+  private var timeObserverToken: Any?
+  private var isSeekInFlight = false
+  private var pendingSeekSeconds: TimeInterval?
+  private var isScrubbing = false
+  private var wasPlayingBeforeScrub = false
+  private var isStopped = false
+
+  private nonisolated let mediaTaskBox = LockedValue<Task<Void, Never>?>(nil)
+  private nonisolated let thumbnailTaskBox = LockedValue<Task<Void, Never>?>(nil)
+  private nonisolated let playerBox = LockedValue<AVPlayer?>(nil)
+  private nonisolated let timeObserverBox = LockedValue<UncheckedSendableBox<Any>?>(nil)
+
+  init(clip: ClipItem) {
+    self.clip = clip
+    let initialStart = clip.manualTrimRange?.start ?? 0
+    let initialEnd = clip.manualTrimRange?.end ?? clip.untrimmedDuration
+    self.startSeconds = initialStart
+    self.endSeconds = initialEnd
+    self.playheadSeconds = initialStart
+  }
+
+  deinit {
+    mediaTaskBox.value?.cancel()
+    thumbnailTaskBox.value?.cancel()
+    let existingPlayer = playerBox.value
+    if let observer = timeObserverBox.value {
+      existingPlayer?.removeTimeObserver(observer.value)
+    }
+
+    existingPlayer?.pause()
+    existingPlayer?.replaceCurrentItem(with: nil)
+  }
+
+  var untrimmedDuration: TimeInterval {
+    return clip.untrimmedDuration
+  }
+
+  var keptDuration: TimeInterval {
+    return max(0, endSeconds - startSeconds)
+  }
+
+  var hasActiveTrim: Bool {
+    if resolvedTrimRange != nil {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  var resolvedTrimRange: ClipTrimRange? {
+    return ClipTrimRange.normalized(
+      start: startSeconds,
+      end: endSeconds,
+      untrimmedDuration: clip.untrimmedDuration
+    )
+  }
+
+  func prepareMediaIfNeeded() {
+    guard !isStopped, player == nil, mediaTask == nil else {
+      return
+    }
+
+    let untrimmedClip = clip.withManualTrim(nil)
+    let task = Task { @MainActor [weak self] in
+      let previewAsset = await ClipPreviewViewController.makePreviewAsset(for: untrimmedClip)
+      guard let self, !Task.isCancelled, !self.isStopped else {
+        return
+      }
+
+      self.installPlayer(for: previewAsset)
+      self.startThumbnailGeneration(for: previewAsset)
+    }
+    mediaTask = task
+    mediaTaskBox.value = task
+  }
+
+  func togglePlayback() {
+    guard let player else {
+      return
+    }
+
+    if isPlaying {
+      player.pause()
+      isPlaying = false
+    } else {
+      if playheadSeconds >= endSeconds - 0.05 || playheadSeconds < startSeconds {
+        seek(to: startSeconds)
+      }
+
+      player.play()
+      isPlaying = true
+    }
+  }
+
+  func beginScrubbing() {
+    guard !isScrubbing else {
+      return
+    }
+
+    isScrubbing = true
+    wasPlayingBeforeScrub = isPlaying
+    if isPlaying {
+      player?.pause()
+      isPlaying = false
+    }
+  }
+
+  func updateStart(_ proposedStart: TimeInterval) {
+    let clamped = ClipTrimScrubberMath.clampedStart(
+      proposedStart,
+      currentEnd: endSeconds,
+      untrimmedDuration: untrimmedDuration
+    )
+    if abs(clamped - startSeconds) <= 0.001 {
+      return
+    }
+
+    startSeconds = clamped
+    playheadSeconds = clamped
+    scheduleCoalescedSeek(to: clamped)
+  }
+
+  func updateEnd(_ proposedEnd: TimeInterval) {
+    let clamped = ClipTrimScrubberMath.clampedEnd(
+      proposedEnd,
+      currentStart: startSeconds,
+      untrimmedDuration: untrimmedDuration
+    )
+    if abs(clamped - endSeconds) <= 0.001 {
+      return
+    }
+
+    endSeconds = clamped
+    playheadSeconds = clamped
+    scheduleCoalescedSeek(to: clamped)
+  }
+
+  func endScrubbing(resumingFromStart: Bool = true) {
+    guard isScrubbing else {
+      return
+    }
+
+    isScrubbing = false
+    if wasPlayingBeforeScrub {
+      wasPlayingBeforeScrub = false
+      if resumingFromStart {
+        playheadSeconds = startSeconds
+        scheduleCoalescedSeek(to: startSeconds)
+      }
+
+      player?.play()
+      isPlaying = true
+    }
+  }
+
+  func resetTrim() {
+    startSeconds = 0
+    endSeconds = untrimmedDuration
+    playheadSeconds = 0
+    scheduleCoalescedSeek(to: 0)
+  }
+
+  func stopAndReleasePlayer() {
+    isStopped = true
+    isPlaying = false
+    isScrubbing = false
+    wasPlayingBeforeScrub = false
+    pendingSeekSeconds = nil
+    isSeekInFlight = false
+
+    mediaTask?.cancel()
+    mediaTask = nil
+    mediaTaskBox.value = nil
+
+    thumbnailTask?.cancel()
+    thumbnailTask = nil
+    thumbnailTaskBox.value = nil
+
+    let activePlayer = player ?? playerBox.value
+    if let token = timeObserverToken {
+      activePlayer?.removeTimeObserver(token)
+      timeObserverToken = nil
+      timeObserverBox.value = nil
+    }
+
+    activePlayer?.pause()
+    activePlayer?.replaceCurrentItem(with: nil)
+    playerBox.value = nil
+    player = nil
+  }
+
+  // MARK: - Private Helpers
+
+  private func installPlayer(for asset: AVAsset) {
+    let item = AVPlayerItem(asset: asset)
+    item.preferredForwardBufferDuration = 1.0
+
+    let newPlayer = AVPlayer(playerItem: item)
+    newPlayer.automaticallyWaitsToMinimizeStalling = false
+    newPlayer.actionAtItemEnd = .pause
+    newPlayer.isMuted = clip.isMuted
+
+    player = newPlayer
+    playerBox.value = newPlayer
+
+    let interval = CMTime(seconds: 1.0 / 30.0, preferredTimescale: 600)
+    let observer = newPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) {
+      [weak self] time in
+      Task { @MainActor [weak self] in
+        self?.handlePlaybackTick(time)
+      }
+    }
+    timeObserverToken = observer
+    timeObserverBox.value = UncheckedSendableBox(observer)
+
+    seek(to: startSeconds)
+    newPlayer.play()
+    isPlaying = true
+  }
+
+  private func handlePlaybackTick(_ time: CMTime) {
+    guard !isStopped, !isScrubbing, time.isValid, time.isNumeric else {
+      return
+    }
+
+    let seconds = max(0, min(untrimmedDuration, time.seconds))
+    playheadSeconds = seconds
+
+    if isPlaying, seconds >= endSeconds - 0.02 {
+      playheadSeconds = startSeconds
+      seek(to: startSeconds)
+      player?.play()
+    }
+  }
+
+  private func seek(to seconds: TimeInterval) {
+    guard let player else {
+      return
+    }
+
+    let target = CMTime(
+      seconds: max(0, min(untrimmedDuration, seconds)),
+      preferredTimescale: MergeConfiguration.compositionTimescale
+    )
+    player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+  }
+
+  private func scheduleCoalescedSeek(to seconds: TimeInterval) {
+    guard let player else {
+      return
+    }
+
+    if isSeekInFlight {
+      pendingSeekSeconds = seconds
+      return
+    }
+
+    isSeekInFlight = true
+    let target = CMTime(
+      seconds: max(0, min(untrimmedDuration, seconds)),
+      preferredTimescale: MergeConfiguration.compositionTimescale
+    )
+    player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        guard let self, !self.isStopped else {
+          return
+        }
+
+        self.isSeekInFlight = false
+        if let queued = self.pendingSeekSeconds {
+          self.pendingSeekSeconds = nil
+          self.scheduleCoalescedSeek(to: queued)
+        }
+      }
+    }
+  }
+
+  private func startThumbnailGeneration(for asset: AVAsset) {
+    let times = ClipTrimScrubberMath.sampleTimes(
+      count: ClipTrimScrubberMath.maxThumbnailCount,
+      untrimmedDuration: untrimmedDuration
+    )
+    guard !times.isEmpty else {
+      return
+    }
+
+    let assetBox = UncheckedSendableBox(asset)
+    let task = Task { @MainActor [weak self] in
+      var loaded: [UIImage] = []
+      loaded.reserveCapacity(times.count)
+      for sampleTime in times {
+        if Task.isCancelled {
+          return
+        }
+
+        if let image = await VideoThumbnailGenerator.shared.generateThumbnail(
+          for: assetBox.value,
+          at: sampleTime,
+          maximumSize: ClipTrimScrubberMath.thumbnailMaxSize
+        ) {
+          loaded.append(image)
+        }
+      }
+
+      guard let self, !Task.isCancelled, !self.isStopped else {
+        return
+      }
+
+      self.thumbnails = loaded
+    }
+    thumbnailTask = task
+    thumbnailTaskBox.value = task
+  }
+}
+
+/// Focused modal sheet for trimming the start and end of a single clip without a timeline editor.
+struct ClipTrimView: View {
+  @StateObject private var trimModel: ClipTrimViewModel
+  private let onCancel: () -> Void
+  private let onApply: (ClipTrimRange?) -> Void
+
+  init(
+    clip: ClipItem,
+    onCancel: @escaping () -> Void,
+    onApply: @escaping (ClipTrimRange?) -> Void
+  ) {
+    _trimModel = StateObject(wrappedValue: ClipTrimViewModel(clip: clip))
+    self.onCancel = onCancel
+    self.onApply = onApply
+  }
+
+  var body: some View {
+    CompatibleNavigationContainer {
+      VStack(spacing: 20) {
+        videoPreviewSection
+        timingReadoutSection
+        scrubberSection
+        resetButtonSection
+        Spacer(minLength: 0)
+      }
+      .padding(.horizontal, 16)
+      .padding(.top, 12)
+      .padding(.bottom, 16)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .background(Color(.systemGroupedBackground))
+      .navigationTitle("Trim Clip")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("Cancel") {
+            trimModel.stopAndReleasePlayer()
+            onCancel()
+          }
+        }
+
+        ToolbarItem(placement: .confirmationAction) {
+          Button("Done") {
+            let result = trimModel.resolvedTrimRange
+            trimModel.stopAndReleasePlayer()
+            onApply(result)
+          }
+          .font(.body.weight(.semibold))
+        }
+      }
+    }
+    .onAppear {
+      trimModel.prepareMediaIfNeeded()
+    }
+    .onDisappear {
+      trimModel.stopAndReleasePlayer()
+    }
+  }
+
+  private var posterOpacity: Double {
+    if trimModel.player == nil {
+      return 1
+    } else {
+      return 0
+    }
+  }
+
+  private var playbackAccessibilityLabel: String {
+    if trimModel.isPlaying {
+      return "Pause preview"
+    } else {
+      return "Play preview"
+    }
+  }
+
+  private var videoPreviewSection: some View {
+    ZStack {
+      Color.black
+
+      if let poster = trimModel.clip.thumbnail {
+        Image(uiImage: poster)
+          .resizable()
+          .scaledToFit()
+          .opacity(posterOpacity)
+      }
+
+      if let activePlayer = trimModel.player {
+        TrimPlayerLayerRepresentable(player: activePlayer)
+      }
+
+      if !trimModel.isPlaying {
+        Image(systemName: "play.fill")
+          .font(.title2)
+          .foregroundStyle(.white)
+          .frame(width: 52, height: 52)
+          .background(Color.black.opacity(0.55), in: Circle())
+          .accessibilityHidden(true)
+      }
+    }
+    .aspectRatio(previewAspectRatio, contentMode: .fit)
+    .frame(maxWidth: .infinity, maxHeight: 380)
+    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    .contentShape(Rectangle())
+    .onTapGesture {
+      trimModel.togglePlayback()
+    }
+    .accessibilityElement(children: .ignore)
+    .accessibilityAddTraits(.isButton)
+    .accessibilityLabel(playbackAccessibilityLabel)
+  }
+
+  private var previewAspectRatio: CGFloat {
+    let size = trimModel.clip.orientedSize
+    if size.width > 0, size.height > 0 {
+      return size.width / size.height
+    } else {
+      return 16.0 / 9.0
+    }
+  }
+
+  private var timingReadoutSection: some View {
+    HStack {
+      timingColumn(
+        title: "Start",
+        value: DurationFormatter.formatTenths(trimModel.startSeconds),
+        alignment: .leading
+      )
+
+      Spacer()
+
+      timingColumn(
+        title: "Duration",
+        value: DurationFormatter.formatTenths(trimModel.keptDuration),
+        alignment: .center
+      )
+
+      Spacer()
+
+      timingColumn(
+        title: "End",
+        value: DurationFormatter.formatTenths(trimModel.endSeconds),
+        alignment: .trailing
+      )
+    }
+    .padding(.horizontal, 4)
+  }
+
+  private func timingColumn(
+    title: String,
+    value: String,
+    alignment: HorizontalAlignment
+  ) -> some View {
+    VStack(alignment: alignment, spacing: 2) {
+      Text(title)
+        .font(.caption)
+        .foregroundStyle(.secondary)
+
+      Text(value)
+        .font(.callout.weight(.semibold))
+        .monospacedDigit()
+        .foregroundStyle(.primary)
+    }
+  }
+
+  private var scrubberSection: some View {
+    ClipTrimRangeBar(
+      thumbnails: trimModel.thumbnails,
+      placeholderThumbnail: trimModel.clip.thumbnail,
+      untrimmedDuration: trimModel.untrimmedDuration,
+      startSeconds: trimModel.startSeconds,
+      endSeconds: trimModel.endSeconds,
+      playheadSeconds: trimModel.playheadSeconds,
+      onBeginScrub: {
+        trimModel.beginScrubbing()
+      },
+      onStartChange: { updated in
+        trimModel.updateStart(updated)
+      },
+      onEndChange: { updated in
+        trimModel.updateEnd(updated)
+      },
+      onEndScrub: {
+        trimModel.endScrubbing()
+      }
+    )
+    .frame(height: 56)
+  }
+
+  @ViewBuilder
+  private var resetButtonSection: some View {
+    if trimModel.hasActiveTrim {
+      Button {
+        trimModel.resetTrim()
+      } label: {
+        Label("Reset Trim", systemImage: "arrow.counterclockwise")
+          .font(.subheadline.weight(.semibold))
+          .frame(minHeight: 44)
+      }
+      .buttonStyle(.borderless)
+    }
+  }
+}
+
+private struct ClipTrimRangeBar: View {
+  private static let handleWidth: CGFloat = 16
+  private static let handleHitWidth: CGFloat = 44
+  private static let frameHeight: CGFloat = 52
+  private static let borderWidth: CGFloat = 3
+
+  let thumbnails: [UIImage]
+  let placeholderThumbnail: UIImage?
+  let untrimmedDuration: TimeInterval
+  let startSeconds: TimeInterval
+  let endSeconds: TimeInterval
+  let playheadSeconds: TimeInterval
+  let onBeginScrub: () -> Void
+  let onStartChange: (TimeInterval) -> Void
+  let onEndChange: (TimeInterval) -> Void
+  let onEndScrub: () -> Void
+
+  @State private var dragBaselineStart: TimeInterval?
+  @State private var dragBaselineEnd: TimeInterval?
+
+  var body: some View {
+    GeometryReader { geometry in
+      let trackWidth = max(1, geometry.size.width - (Self.handleWidth * 2))
+      let startX = ClipTrimScrubberMath.horizontalOffset(
+        forTime: startSeconds,
+        trackWidth: trackWidth,
+        untrimmedDuration: untrimmedDuration
+      )
+      let endX = ClipTrimScrubberMath.horizontalOffset(
+        forTime: endSeconds,
+        trackWidth: trackWidth,
+        untrimmedDuration: untrimmedDuration
+      )
+      let playheadX = ClipTrimScrubberMath.horizontalOffset(
+        forTime: playheadSeconds,
+        trackWidth: trackWidth,
+        untrimmedDuration: untrimmedDuration
+      )
+
+      ZStack(alignment: .leading) {
+        filmstripBackground(width: trackWidth)
+          .frame(width: trackWidth, height: Self.frameHeight)
+          .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+          .offset(x: Self.handleWidth)
+
+        // Dim leading trimmed-out portion.
+        if startX > 0 {
+          Color.black.opacity(0.58)
+            .frame(width: startX, height: Self.frameHeight)
+            .offset(x: Self.handleWidth)
+        }
+
+        // Dim trailing trimmed-out portion.
+        let trailingWidth = max(0, trackWidth - endX)
+        if trailingWidth > 0 {
+          Color.black.opacity(0.58)
+            .frame(width: trailingWidth, height: Self.frameHeight)
+            .offset(x: Self.handleWidth + endX)
+        }
+
+        // Playhead indicator inside the active window.
+        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+          .fill(Color.white)
+          .shadow(color: .black.opacity(0.4), radius: 1)
+          .frame(width: 3, height: Self.frameHeight + 4)
+          .offset(x: Self.handleWidth + playheadX - 1.5)
+          .accessibilityHidden(true)
+
+        // Active yellow selection border.
+        VStack(spacing: 0) {
+          Color(.systemYellow).frame(height: Self.borderWidth)
+          Spacer(minLength: 0)
+          Color(.systemYellow).frame(height: Self.borderWidth)
+        }
+        .frame(width: max(0, endX - startX), height: Self.frameHeight)
+        .offset(x: Self.handleWidth + startX)
+        .allowsHitTesting(false)
+
+        // Left start handle with 44pt minimum hit width.
+        trimHandle(symbolName: "chevron.compact.left", roundsLeft: true)
+          .frame(width: Self.handleHitWidth, height: Self.frameHeight)
+          .contentShape(Rectangle())
+          .position(
+            x: startX + (Self.handleWidth / 2),
+            y: Self.frameHeight / 2
+          )
+          .gesture(
+            DragGesture(minimumDistance: 0)
+              .onChanged { value in
+                if dragBaselineStart == nil {
+                  dragBaselineStart = startSeconds
+                  onBeginScrub()
+                }
+
+                let baseline = dragBaselineStart ?? startSeconds
+                let deltaSeconds = ClipTrimScrubberMath.time(
+                  forHorizontalOffset: abs(value.translation.width),
+                  trackWidth: trackWidth,
+                  untrimmedDuration: untrimmedDuration
+                )
+                let signedDelta: TimeInterval
+                if value.translation.width >= 0 {
+                  signedDelta = deltaSeconds
+                } else {
+                  signedDelta = -deltaSeconds
+                }
+
+                onStartChange(baseline + signedDelta)
+              }
+              .onEnded { _ in
+                dragBaselineStart = nil
+                onEndScrub()
+              }
+          )
+          .accessibilityElement(children: .ignore)
+          .accessibilityLabel("Trim Start")
+          .accessibilityValue(DurationFormatter.formatTenths(startSeconds))
+          .accessibilityAdjustableAction { direction in
+            onBeginScrub()
+            switch direction {
+            case .increment:
+              onStartChange(startSeconds + 0.5)
+            case .decrement:
+              onStartChange(startSeconds - 0.5)
+            @unknown default:
+              break
+            }
+
+            onEndScrub()
+          }
+
+        // Right end handle with 44pt minimum hit width.
+        trimHandle(symbolName: "chevron.compact.right", roundsLeft: false)
+          .frame(width: Self.handleHitWidth, height: Self.frameHeight)
+          .contentShape(Rectangle())
+          .position(
+            x: Self.handleWidth + endX + (Self.handleWidth / 2),
+            y: Self.frameHeight / 2
+          )
+          .gesture(
+            DragGesture(minimumDistance: 0)
+              .onChanged { value in
+                if dragBaselineEnd == nil {
+                  dragBaselineEnd = endSeconds
+                  onBeginScrub()
+                }
+
+                let baseline = dragBaselineEnd ?? endSeconds
+                let deltaSeconds = ClipTrimScrubberMath.time(
+                  forHorizontalOffset: abs(value.translation.width),
+                  trackWidth: trackWidth,
+                  untrimmedDuration: untrimmedDuration
+                )
+                let signedDelta: TimeInterval
+                if value.translation.width >= 0 {
+                  signedDelta = deltaSeconds
+                } else {
+                  signedDelta = -deltaSeconds
+                }
+
+                onEndChange(baseline + signedDelta)
+              }
+              .onEnded { _ in
+                dragBaselineEnd = nil
+                onEndScrub()
+              }
+          )
+          .accessibilityElement(children: .ignore)
+          .accessibilityLabel("Trim End")
+          .accessibilityValue(DurationFormatter.formatTenths(endSeconds))
+          .accessibilityAdjustableAction { direction in
+            onBeginScrub()
+            switch direction {
+            case .increment:
+              onEndChange(endSeconds + 0.5)
+            case .decrement:
+              onEndChange(endSeconds - 0.5)
+            @unknown default:
+              break
+            }
+
+            onEndScrub()
+          }
+      }
+      .frame(height: Self.frameHeight)
+    }
+  }
+
+  @ViewBuilder
+  private func filmstripBackground(width: CGFloat) -> some View {
+    if !thumbnails.isEmpty {
+      HStack(spacing: 0) {
+        ForEach(Array(thumbnails.enumerated()), id: \.offset) { _, image in
+          Image(uiImage: image)
+            .resizable()
+            .scaledToFill()
+            .frame(width: width / CGFloat(thumbnails.count), height: Self.frameHeight)
+            .clipped()
+        }
+      }
+    } else if let placeholderThumbnail {
+      Image(uiImage: placeholderThumbnail)
+        .resizable()
+        .scaledToFill()
+        .frame(width: width, height: Self.frameHeight)
+        .clipped()
+    } else {
+      Color(.secondarySystemFill)
+    }
+  }
+
+  private func trimHandle(symbolName: String, roundsLeft: Bool) -> some View {
+    let corners: UIRectCorner
+    if roundsLeft {
+      corners = [.topLeft, .bottomLeft]
+    } else {
+      corners = [.topRight, .bottomRight]
+    }
+
+    return ZStack {
+      TrimHandleShape(corners: corners, radius: 6)
+        .fill(Color(.systemYellow))
+        .frame(width: Self.handleWidth, height: Self.frameHeight)
+
+      Image(systemName: symbolName)
+        .font(.caption.weight(.bold))
+        .foregroundStyle(.black.opacity(0.75))
+    }
+  }
+}
+
+private struct TrimHandleShape: Shape {
+  let corners: UIRectCorner
+  let radius: CGFloat
+
+  func path(in rect: CGRect) -> Path {
+    let bezier = UIBezierPath(
+      roundedRect: rect,
+      byRoundingCorners: corners,
+      cornerRadii: CGSize(width: radius, height: radius)
+    )
+    return Path(bezier.cgPath)
+  }
+}
+
+private struct TrimPlayerLayerRepresentable: UIViewRepresentable {
+  let player: AVPlayer
+
+  func makeUIView(context: Context) -> TrimPlayerContainerView {
+    let view = TrimPlayerContainerView()
+    view.playerLayer.videoGravity = .resizeAspect
+    view.playerLayer.player = player
+    return view
+  }
+
+  func updateUIView(_ uiView: TrimPlayerContainerView, context: Context) {
+    if uiView.playerLayer.player !== player {
+      uiView.playerLayer.player = player
+    }
+  }
+}
+
+private final class TrimPlayerContainerView: UIView {
+  override class var layerClass: AnyClass {
+    return AVPlayerLayer.self
+  }
+
+  var playerLayer: AVPlayerLayer {
+    return layer as! AVPlayerLayer
+  }
+}

@@ -556,6 +556,7 @@ public nonisolated struct MergeStartedPayload: Sendable, Equatable {
   public let isAutoTrimSkippedOverride: Bool
   public let hasOrientationMismatch: Bool
   public let hasHeavyTrimWarning: Bool
+  public let manuallyTrimmedClipCount: Int
 
   public init(
     mode: MergeAnalyticsMode,
@@ -564,7 +565,8 @@ public nonisolated struct MergeStartedPayload: Sendable, Equatable {
     configuration: MergeConfiguration,
     isAutoTrimSkippedOverride: Bool,
     hasOrientationMismatch: Bool,
-    hasHeavyTrimWarning: Bool
+    hasHeavyTrimWarning: Bool,
+    manuallyTrimmedClipCount: Int = 0
   ) {
     self.mode = mode
     self.clipCount = clipCount
@@ -573,6 +575,7 @@ public nonisolated struct MergeStartedPayload: Sendable, Equatable {
     self.isAutoTrimSkippedOverride = isAutoTrimSkippedOverride
     self.hasOrientationMismatch = hasOrientationMismatch
     self.hasHeavyTrimWarning = hasHeavyTrimWarning
+    self.manuallyTrimmedClipCount = manuallyTrimmedClipCount
   }
 }
 
@@ -595,6 +598,7 @@ public nonisolated struct MergeCompletedPayload: Sendable, Equatable {
   public let reorderedCount: Int
   public let removedCount: Int
   public let addedClipsCount: Int
+  public let manuallyTrimmedClipCount: Int
 
   public init(
     mode: MergeAnalyticsMode,
@@ -613,7 +617,8 @@ public nonisolated struct MergeCompletedPayload: Sendable, Equatable {
     hadOrientationMismatch: Bool,
     reorderedCount: Int,
     removedCount: Int,
-    addedClipsCount: Int
+    addedClipsCount: Int,
+    manuallyTrimmedClipCount: Int = 0
   ) {
     self.mode = mode
     self.clipCount = clipCount
@@ -632,6 +637,7 @@ public nonisolated struct MergeCompletedPayload: Sendable, Equatable {
     self.reorderedCount = reorderedCount
     self.removedCount = removedCount
     self.addedClipsCount = addedClipsCount
+    self.manuallyTrimmedClipCount = manuallyTrimmedClipCount
   }
 }
 
@@ -693,6 +699,11 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
     mutedClipCount: Int,
     clipCount: Int
   )
+  case shareClipTrimmed(
+    isReset: Bool,
+    trimmedClipCount: Int,
+    clipCount: Int
+  )
   case sharePreviewOpened(
     clipCount: Int,
     estimatedDuration: TimeInterval
@@ -745,6 +756,8 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
       return "share_auto_trim_toggled"
     case .shareClipMuteToggled:
       return "share_clip_mute_toggled"
+    case .shareClipTrimmed:
+      return "share_clip_trimmed"
     case .sharePreviewOpened:
       return "share_preview_opened"
     case .shareDismissed:
@@ -906,6 +919,13 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
         "clip_count": .int(clipCount),
       ]
 
+    case .shareClipTrimmed(let isReset, let trimmedClipCount, let clipCount):
+      return [
+        "is_reset": .bool(isReset),
+        "trimmed_clip_count": .int(trimmedClipCount),
+        "clip_count": .int(clipCount),
+      ]
+
     case .sharePreviewOpened(let clipCount, let estimatedDuration):
       let roundedDuration = max(0, Int(estimatedDuration.rounded()))
       return [
@@ -944,6 +964,7 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
         "source_cleanup_enabled": .bool(payload.configuration.deleteSourceClipsAfterMerge),
         "has_orientation_mismatch": .bool(payload.hasOrientationMismatch),
         "has_heavy_trim_warning": .bool(payload.hasHeavyTrimWarning),
+        "manually_trimmed_count": .int(payload.manuallyTrimmedClipCount),
       ]
 
     case .mergeCompleted(let payload):
@@ -972,6 +993,7 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
         "reordered_count": .int(payload.reorderedCount),
         "removed_count": .int(payload.removedCount),
         "added_clips_count": .int(payload.addedClipsCount),
+        "manually_trimmed_count": .int(payload.manuallyTrimmedClipCount),
       ]
 
     case .mergeFailed(let mode, let clipCount, let configuration, let errorCategory):

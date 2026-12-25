@@ -668,7 +668,7 @@ public actor VideoMergeEngine {
         configuration: configuration
       )
     guard
-      configuration.canProcess(clipDurations: clips.map(\.duration))
+      configuration.canProcess(clips: clips)
         || allowsPendingSingleClipSloMoTrim
     else {
       throw VideoMergeError.insufficientClips
@@ -679,7 +679,7 @@ public actor VideoMergeEngine {
 
     let resolvedClips = try await prepareClipsForMerge(clips: clips)
     try Task.checkCancellation()
-    guard configuration.canProcess(clipDurations: resolvedClips.map(\.duration)) else {
+    guard configuration.canProcess(clips: resolvedClips) else {
       throw VideoMergeError.insufficientClips
     }
 
@@ -750,7 +750,7 @@ public actor VideoMergeEngine {
     outputURL: URL,
     onPhaseChange: (@Sendable (MergePhase) -> Void)? = nil
   ) async throws -> TimeInterval {
-    guard configuration.canProcess(clipDurations: clips.map(\.duration)) else {
+    guard configuration.canProcess(clips: clips) else {
       throw VideoMergeError.insufficientClips
     }
 
@@ -795,7 +795,7 @@ public actor VideoMergeEngine {
     clips: [ClipItem],
     configuration: MergeConfiguration
   ) async throws -> Bool {
-    guard configuration.canProcess(clipDurations: clips.map(\.duration)) else {
+    guard configuration.canProcess(clips: clips) else {
       return false
     }
 
@@ -810,7 +810,7 @@ public actor VideoMergeEngine {
     onPhaseChange: (@Sendable (MergePhase) -> Void)? = nil
   ) async throws -> ExportSummary {
     let prepared = try await buildComposition(clips: clips, configuration: configuration)
-    if clips.count == 1, prepared.exportTimeRange == nil {
+    if clips.count == 1, !clips[0].isManuallyTrimmed, prepared.exportTimeRange == nil {
       throw VideoMergeError.insufficientClips
     }
 
@@ -990,6 +990,7 @@ public actor VideoMergeEngine {
     let audioTrack: AVAssetTrack?
     let videoTimeRange: CMTimeRange
     let scaledSegments: [TimeScaledSegment]?
+    let isManuallyTrimmed: Bool
     let naturalSize: CGSize
     let preferredTransform: CGAffineTransform
     let nominalFrameRate: Float
@@ -1363,7 +1364,10 @@ public actor VideoMergeEngine {
       usesBlurredFillCompositor: usesBlurredFillCompositor
     )
 
-    let trimmedDuration = max(0, fullCompositionSeconds - trimResult.outputDuration)
+    let manualTrimmedSeconds = clips.reduce(0.0) { partial, clip in
+      return partial + clip.manuallyTrimmedDuration
+    }
+    let trimmedDuration = manualTrimmedSeconds + max(0, fullCompositionSeconds - trimResult.outputDuration)
 
     return PreparedComposition(
       composition: composition,
@@ -1451,13 +1455,64 @@ public actor VideoMergeEngine {
         clampedScaledSegments = nil
       }
 
+      let finalVideoTimeRange: CMTimeRange
+      let finalScaledSegments: [TimeScaledSegment]?
+      if let manualTrim = clip.manualTrimRange {
+        if let segments = clampedScaledSegments {
+          let sliced = TimeScaledSegment.slicedSegments(
+            segments,
+            toTargetStart: manualTrim.start,
+            targetEnd: manualTrim.end,
+            timescale: Self.compositionTimescale
+          )
+          guard let firstSeg = sliced.first, let lastSeg = sliced.last else {
+            throw VideoMergeError.unreadableVideo
+          }
+
+          finalVideoTimeRange = CMTimeRange(
+            start: firstSeg.sourceRange.start,
+            end: lastSeg.sourceRange.end
+          )
+          let hasScaled = sliced.contains { segment in
+            return segment.isTimeScaled
+          }
+          if hasScaled {
+            finalScaledSegments = sliced
+          } else {
+            finalScaledSegments = nil
+          }
+        } else {
+          let trimOffset = CMTime(
+            seconds: max(0, manualTrim.start),
+            preferredTimescale: Self.compositionTimescale
+          )
+          let trimDuration = CMTime(
+            seconds: max(0.001, manualTrim.duration),
+            preferredTimescale: Self.compositionTimescale
+          )
+          let start = CMTimeMinimum(videoTimeRange.end, CMTimeAdd(videoTimeRange.start, trimOffset))
+          let available = CMTimeMaximum(.zero, CMTimeSubtract(videoTimeRange.end, start))
+          let duration = CMTimeMinimum(available, trimDuration)
+          guard CMTimeCompare(duration, .zero) > 0 else {
+            throw VideoMergeError.unreadableVideo
+          }
+
+          finalVideoTimeRange = CMTimeRange(start: start, duration: duration)
+          finalScaledSegments = nil
+        }
+      } else {
+        finalVideoTimeRange = videoTimeRange
+        finalScaledSegments = clampedScaledSegments
+      }
+
       trackInfos.append(
         LoadedTrackInfo(
           asset: asset,
           videoTrack: videoTrack,
           audioTrack: effectiveAudioTrack,
-          videoTimeRange: videoTimeRange,
-          scaledSegments: clampedScaledSegments,
+          videoTimeRange: finalVideoTimeRange,
+          scaledSegments: finalScaledSegments,
+          isManuallyTrimmed: clip.isManuallyTrimmed,
           naturalSize: naturalSize,
           preferredTransform: preferredTransform,
           nominalFrameRate: frameRate,
@@ -1486,7 +1541,11 @@ public actor VideoMergeEngine {
     needsAudioMix: Bool,
     usesBlurredFillCompositor: Bool
   ) -> Bool {
+    let hasManualTrim = trackInfos.contains { info in
+      return info.isManuallyTrimmed
+    }
     guard
+      !hasManualTrim,
       !usesBlurredFillCompositor,
       configuration.transitionStyle == .none,
       exportTimeRange == nil,

@@ -208,6 +208,7 @@ struct ClipListSnapshotState: Equatable {
       let matches =
         leftClip.id == rightClip.id
         && leftClip.duration == rightClip.duration
+        && leftClip.manualTrimRange == rightClip.manualTrimRange
         && leftClip.isMuted == rightClip.isMuted
         && leftClip.creationDate == rightClip.creationDate
         && leftClip.hasTimeScaling == rightClip.hasTimeScaling
@@ -300,6 +301,7 @@ struct ClipRowContentConfiguration: UIContentConfiguration, Equatable {
       && lhs.clip == rhs.clip
       && lhs.clip.isMuted == rhs.clip.isMuted
       && lhs.clip.duration == rhs.clip.duration
+      && lhs.clip.manualTrimRange == rhs.clip.manualTrimRange
       && lhs.clip.creationDate == rhs.clip.creationDate
       && lhs.clip.hasTimeScaling == rhs.clip.hasTimeScaling
       && lhs.isOrientationMismatched == rhs.isOrientationMismatched
@@ -335,6 +337,9 @@ final class ClipRowContentView: UIView, UIContentView {
   let orientationStack = UIStackView()
   private let orientationIconView = UIImageView()
   private let orientationLabel = UILabel()
+  let manualTrimStack = UIStackView()
+  private let manualTrimIconView = UIImageView()
+  let manualTrimLabel = UILabel()
   let mutedStack = UIStackView()
   private let mutedIconView = UIImageView()
   let mutedLabel = UILabel()
@@ -412,6 +417,26 @@ final class ClipRowContentView: UIView, UIContentView {
     orientationStack.addArrangedSubview(orientationIconView)
     orientationStack.addArrangedSubview(orientationLabel)
 
+    manualTrimIconView.contentMode = .scaleAspectFit
+    manualTrimIconView.setContentHuggingPriority(.required, for: .horizontal)
+    manualTrimIconView.requireVerticalSizing()
+    manualTrimIconView.image = UIImage(
+      systemName: "scissors",
+      withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption2)
+    )
+    manualTrimIconView.tintColor = .secondaryLabel
+
+    manualTrimLabel.font = .monospacedDigitFont(forTextStyle: .caption1)
+    manualTrimLabel.adjustsFontForContentSizeCategory = true
+    manualTrimLabel.textColor = .secondaryLabel
+    manualTrimLabel.requireVerticalSizing()
+
+    manualTrimStack.axis = .horizontal
+    manualTrimStack.alignment = .center
+    manualTrimStack.spacing = 4
+    manualTrimStack.addArrangedSubview(manualTrimIconView)
+    manualTrimStack.addArrangedSubview(manualTrimLabel)
+
     mutedIconView.contentMode = .scaleAspectFit
     mutedIconView.setContentHuggingPriority(.required, for: .horizontal)
     mutedIconView.requireVerticalSizing()
@@ -451,6 +476,7 @@ final class ClipRowContentView: UIView, UIContentView {
       durationLabel,
       captureTimeLabel,
       orientationStack,
+      manualTrimStack,
       mutedStack,
       trimStack,
     ])
@@ -550,6 +576,14 @@ final class ClipRowContentView: UIView, UIContentView {
       orientationStack.setHiddenIfNeeded(true)
     }
 
+    if let manualTrimBadge = config.clip.formattedManualTrimBadge {
+      manualTrimLabel.text = manualTrimBadge
+      manualTrimStack.setHiddenIfNeeded(false)
+    } else {
+      manualTrimLabel.text = nil
+      manualTrimStack.setHiddenIfNeeded(true)
+    }
+
     if config.clip.isMuted {
       mutedStack.setHiddenIfNeeded(false)
     } else {
@@ -607,6 +641,10 @@ final class ClipRowContentView: UIView, UIContentView {
       parts.append("\(orientation.displayName), different orientation from first clip")
     } else if config.showsReferenceOrientation, let orientation = config.clip.orientation {
       parts.append("\(orientation.displayName), sets output orientation")
+    }
+
+    if let manualTrimBadge = config.clip.formattedManualTrimBadge {
+      parts.append("trimmed to \(manualTrimBadge)")
     }
 
     if config.clip.isMuted {
