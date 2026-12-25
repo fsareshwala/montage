@@ -68,17 +68,30 @@ public nonisolated struct ClipOrientationAudit: Sendable, Equatable {
   /// User-facing explanation shown when one or more clips differ from the first clip's
   /// orientation, or `nil` when all clips match.
   public var warningMessage: String? {
+    return warningMessage(blurredBackgroundFillEnabled: true)
+  }
+
+  /// User-facing explanation adapting the background fill description to the active setting,
+  /// or `nil` when all clips match.
+  public func warningMessage(blurredBackgroundFillEnabled: Bool) -> String? {
     guard hasMismatches else {
       return nil
     }
 
     let reference = referenceOrientation.proseName
+    let fillDescription: String
+    if blurredBackgroundFillEnabled {
+      fillDescription = "a blurred background"
+    } else {
+      fillDescription = "black bars"
+    }
+
     if mismatchCount == 1 {
       return
-        "The first clip sets the output to \(reference). 1 clip has a different orientation and will appear with black bars."
+        "The first clip sets the output to \(reference). 1 clip has a different orientation and will appear with \(fillDescription)."
     } else {
       return
-        "The first clip sets the output to \(reference). \(mismatchCount) clips have a different orientation and will appear with black bars."
+        "The first clip sets the output to \(reference). \(mismatchCount) clips have a different orientation and will appear with \(fillDescription)."
     }
   }
 
@@ -563,7 +576,9 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
   public func warningBanners(for configuration: MergeConfiguration) -> [ShareSheetWarningBanner] {
     var banners: [ShareSheetWarningBanner] = []
 
-    if let orientationWarning = orientationAudit?.warningMessage {
+    if let orientationWarning = orientationAudit?.warningMessage(
+      blurredBackgroundFillEnabled: configuration.blurredBackgroundFillEnabled
+    ) {
       banners.append(
         ShareSheetWarningBanner(
           kind: .orientation,

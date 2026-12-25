@@ -179,19 +179,22 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
   public let deleteSourceClipsAfterMerge: Bool
   public let autoTrimEnabled: Bool
   public let autoTrimInterval: TrimInterval
+  public let blurredBackgroundFillEnabled: Bool
 
   public init(
     defaultClipOrder: ClipOrder = .selectionOrder,
     transitionStyle: TransitionStyle = .none,
     deleteSourceClipsAfterMerge: Bool = false,
     autoTrimEnabled: Bool = false,
-    autoTrimInterval: TrimInterval = .thirtySeconds
+    autoTrimInterval: TrimInterval = .thirtySeconds,
+    blurredBackgroundFillEnabled: Bool = true
   ) {
     self.defaultClipOrder = defaultClipOrder
     self.transitionStyle = transitionStyle
     self.deleteSourceClipsAfterMerge = deleteSourceClipsAfterMerge
     self.autoTrimEnabled = autoTrimEnabled
     self.autoTrimInterval = autoTrimInterval
+    self.blurredBackgroundFillEnabled = blurredBackgroundFillEnabled
   }
 
   /// Computes the effective overlap duration for a boundary between two adjacent clips,
@@ -269,7 +272,8 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
       transitionStyle: transitionStyle,
       deleteSourceClipsAfterMerge: deleteSourceClipsAfterMerge,
       autoTrimEnabled: enabled,
-      autoTrimInterval: autoTrimInterval
+      autoTrimInterval: autoTrimInterval,
+      blurredBackgroundFillEnabled: blurredBackgroundFillEnabled
     )
   }
 
@@ -429,6 +433,7 @@ public final class AppSettings: ObservableObject {
     static let deleteSourceClipsAfterMerge = "deleteSourceClipsAfterMerge"
     static let autoTrimEnabled = "autoTrimEnabled"
     static let autoTrimInterval = "autoTrimInterval"
+    static let blurredBackgroundFillEnabled = "blurredBackgroundFillEnabled"
   }
 
   private let defaults: UserDefaults
@@ -464,6 +469,12 @@ public final class AppSettings: ObservableObject {
     }
   }
 
+  @Published public var blurredBackgroundFillEnabled: Bool {
+    didSet {
+      defaults.set(blurredBackgroundFillEnabled, forKey: Keys.blurredBackgroundFillEnabled)
+    }
+  }
+
   @Published public private(set) var completedMergeCount: Int
   @Published public private(set) var isRatingPromptDismissed: Bool
 
@@ -483,6 +494,7 @@ public final class AppSettings: ObservableObject {
     let deleteSourceClipsAfterMerge: Bool
     let autoTrimEnabled: Bool
     let autoTrimInterval: TrimInterval
+    let blurredBackgroundFillEnabled: Bool
   }
 
   private static func loadStoredValues(from defaults: UserDefaults) -> StoredValues {
@@ -499,12 +511,20 @@ public final class AppSettings: ObservableObject {
     let autoTrimInterval =
       TrimInterval(rawValue: defaults.integer(forKey: Keys.autoTrimInterval)) ?? .thirtySeconds
 
+    let blurredBackgroundFillEnabled: Bool
+    if let storedBool = defaults.object(forKey: Keys.blurredBackgroundFillEnabled) as? Bool {
+      blurredBackgroundFillEnabled = storedBool
+    } else {
+      blurredBackgroundFillEnabled = true
+    }
+
     return StoredValues(
       defaultClipOrder: defaultClipOrder,
       transitionStyle: transitionStyle,
       deleteSourceClipsAfterMerge: deleteSourceClipsAfterMerge,
       autoTrimEnabled: autoTrimEnabled,
-      autoTrimInterval: autoTrimInterval
+      autoTrimInterval: autoTrimInterval,
+      blurredBackgroundFillEnabled: blurredBackgroundFillEnabled
     )
   }
 
@@ -531,6 +551,7 @@ public final class AppSettings: ObservableObject {
     self.deleteSourceClipsAfterMerge = stored.deleteSourceClipsAfterMerge
     self.autoTrimEnabled = stored.autoTrimEnabled
     self.autoTrimInterval = stored.autoTrimInterval
+    self.blurredBackgroundFillEnabled = stored.blurredBackgroundFillEnabled
     self.completedMergeCount = ratingStore.eventCount
     self.isRatingPromptDismissed = ratingStore.isDismissed
   }
@@ -556,6 +577,10 @@ public final class AppSettings: ObservableObject {
 
     if autoTrimInterval != stored.autoTrimInterval {
       autoTrimInterval = stored.autoTrimInterval
+    }
+
+    if blurredBackgroundFillEnabled != stored.blurredBackgroundFillEnabled {
+      blurredBackgroundFillEnabled = stored.blurredBackgroundFillEnabled
     }
 
     let latestMergeCount = ratingPromptStore.eventCount
@@ -595,7 +620,8 @@ public final class AppSettings: ObservableObject {
       transitionStyle: transitionStyle,
       deleteSourceClipsAfterMerge: deleteSourceClipsAfterMerge,
       autoTrimEnabled: autoTrimEnabled,
-      autoTrimInterval: autoTrimInterval
+      autoTrimInterval: autoTrimInterval,
+      blurredBackgroundFillEnabled: blurredBackgroundFillEnabled
     )
   }
 }

@@ -923,6 +923,65 @@ public actor VideoMergeEngine {
       .concatenating(CGAffineTransform(translationX: offsetX, y: offsetY))
   }
 
+  /// Computes an affine transform that applies `preferredTransform`, normalizes the origin back
+  /// to `(0, 0)`, scales aspect-to-fill across `renderSize`, and centers the frame for blurred
+  /// background rendering.
+  public nonisolated static func aspectFillTransform(
+    naturalSize: CGSize,
+    preferredTransform: CGAffineTransform,
+    renderSize: CGSize
+  ) -> CGAffineTransform {
+    let rawRect = CGRect(origin: .zero, size: naturalSize)
+    let transformedRect = rawRect.applying(preferredTransform)
+    let orientedWidth = abs(transformedRect.width)
+    let orientedHeight = abs(transformedRect.height)
+
+    guard orientedWidth > 0, orientedHeight > 0, renderSize.width > 0, renderSize.height > 0 else {
+      return preferredTransform
+    }
+
+    let originFix = CGAffineTransform(
+      translationX: -transformedRect.minX,
+      y: -transformedRect.minY
+    )
+
+    let scale = max(renderSize.width / orientedWidth, renderSize.height / orientedHeight)
+    let scaledWidth = orientedWidth * scale
+    let scaledHeight = orientedHeight * scale
+
+    let offsetX = (renderSize.width - scaledWidth) / 2.0
+    let offsetY = (renderSize.height - scaledHeight) / 2.0
+
+    return
+      preferredTransform
+      .concatenating(originFix)
+      .concatenating(CGAffineTransform(scaleX: scale, y: scale))
+      .concatenating(CGAffineTransform(translationX: offsetX, y: offsetY))
+  }
+
+  /// Returns `true` when an aspect-fitted foreground frame leaves uncovered letterbox or
+  /// pillarbox bars inside `renderSize`.
+  public nonisolated static func needsBackgroundFill(
+    naturalSize: CGSize,
+    foregroundTransform: CGAffineTransform,
+    renderSize: CGSize
+  ) -> Bool {
+    guard renderSize.width > 0, renderSize.height > 0 else {
+      return false
+    }
+
+    let fittedRect = CGRect(origin: .zero, size: naturalSize)
+      .applying(foregroundTransform)
+      .standardized
+    let coversWidth = fittedRect.minX <= 1.0 && fittedRect.maxX >= renderSize.width - 1.0
+    let coversHeight = fittedRect.minY <= 1.0 && fittedRect.maxY >= renderSize.height - 1.0
+    if coversWidth && coversHeight {
+      return false
+    } else {
+      return true
+    }
+  }
+
   // MARK: - Private Composition Builder
 
   private struct LoadedTrackInfo {
@@ -1104,6 +1163,13 @@ public actor VideoMergeEngine {
     }
   }
 
+  private struct BuiltTrackTimeline {
+    var videoInstructions: [AVVideoCompositionInstruction]
+    var blurredFillInstructions: [BlurredFillVideoCompositionInstruction]
+    var audioSchedules: [AudioLaneVolumeSchedule]
+    let clipTimelineRanges: [CMTimeRange]
+  }
+
   private func buildComposition(
     clips: [ClipItem],
     configuration: MergeConfiguration,
@@ -1120,6 +1186,13 @@ public actor VideoMergeEngine {
         renderSize: renderSize
       )
     }
+    let clipNeedsBackgroundFill = zip(trackInfos, transforms).map { info, transform in
+      return Self.needsBackgroundFill(
+        naturalSize: info.naturalSize,
+        foregroundTransform: transform,
+        renderSize: renderSize
+      )
+    }
 
     let clipGains = try Self.measureOutlierAttenuationGains(
       for: trackInfos,
@@ -1130,29 +1203,28 @@ public actor VideoMergeEngine {
     }
 
     let composition = AVMutableComposition()
-    var (videoInstructions, audioSchedules, clipTimelineRanges):
-      (
-        [AVVideoCompositionInstruction], [AudioLaneVolumeSchedule], [CMTimeRange]
-      ) =
-        if configuration.transitionStyle == .none || trackInfos.count == 1 {
-          try await buildSequentialTracks(
-            in: composition,
-            trackInfos: trackInfos,
-            transforms: transforms,
-            clipGains: clipGains
-          )
-        } else {
-          try await buildTransitionTracks(
-            in: composition,
-            trackInfos: trackInfos,
-            transforms: transforms,
-            renderSize: renderSize,
-            configuration: configuration,
-            clipGains: clipGains
-          )
-        }
+    var builtTimeline: BuiltTrackTimeline
+    if configuration.transitionStyle == .none || trackInfos.count == 1 {
+      builtTimeline = try await buildSequentialTracks(
+        in: composition,
+        trackInfos: trackInfos,
+        transforms: transforms,
+        clipNeedsBackgroundFill: clipNeedsBackgroundFill,
+        clipGains: clipGains
+      )
+    } else {
+      builtTimeline = try await buildTransitionTracks(
+        in: composition,
+        trackInfos: trackInfos,
+        transforms: transforms,
+        clipNeedsBackgroundFill: clipNeedsBackgroundFill,
+        renderSize: renderSize,
+        configuration: configuration,
+        clipGains: clipGains
+      )
+    }
 
-    pruneEmptyAudioTracks(in: composition, audioSchedules: &audioSchedules)
+    pruneEmptyAudioTracks(in: composition, audioSchedules: &builtTimeline.audioSchedules)
 
     let fullCompositionDuration = composition.duration
     let fullCompositionSeconds = max(0, fullCompositionDuration.seconds)
@@ -1161,31 +1233,38 @@ public actor VideoMergeEngine {
     let trimResult = applyAutoTrim(
       fullDuration: fullCompositionDuration,
       configuration: configuration,
-      audioSchedules: &audioSchedules
+      audioSchedules: &builtTimeline.audioSchedules
     )
 
     if trimCompositionToExportRange, let exportTimeRange = trimResult.exportTimeRange {
       let exportEnd = exportTimeRange.end
       if CMTimeCompare(fullCompositionDuration, exportEnd) > 0 {
         composition.removeTimeRange(CMTimeRange(start: exportEnd, end: fullCompositionDuration))
-        pruneEmptyAudioTracks(in: composition, audioSchedules: &audioSchedules)
+        pruneEmptyAudioTracks(in: composition, audioSchedules: &builtTimeline.audioSchedules)
       }
 
       let trimmedCompositionEnd = composition.duration
       if CMTimeCompare(trimmedCompositionEnd, .zero) > 0 {
-        videoInstructions = clampVideoInstructions(videoInstructions, to: trimmedCompositionEnd)
+        builtTimeline.videoInstructions = clampVideoInstructions(
+          builtTimeline.videoInstructions,
+          to: trimmedCompositionEnd
+        )
+        builtTimeline.blurredFillInstructions = clampBlurredFillInstructions(
+          builtTimeline.blurredFillInstructions,
+          to: trimmedCompositionEnd
+        )
       }
     }
 
     let needsAudioMix =
       (configuration.transitionStyle != .none
         && trackInfos.count > 1
-        && !audioSchedules.isEmpty)
-      || (trimResult.appliedAudioFade && !audioSchedules.isEmpty)
-      || (hasCustomAudioGain && !audioSchedules.isEmpty)
+        && !builtTimeline.audioSchedules.isEmpty)
+      || (trimResult.appliedAudioFade && !builtTimeline.audioSchedules.isEmpty)
+      || (hasCustomAudioGain && !builtTimeline.audioSchedules.isEmpty)
 
     let includedClipIndices = Self.includedClipIndices(
-      for: clipTimelineRanges,
+      for: builtTimeline.clipTimelineRanges,
       exportTimeRange: trimResult.exportTimeRange
     )
     var includedTrackInfos: [LoadedTrackInfo] = []
@@ -1209,31 +1288,68 @@ public actor VideoMergeEngine {
     }
 
     let primaryColorSpace: VideoColorSpaceConfiguration
-    let sdrFallbackVideoComposition: AVVideoComposition?
     if hasHDRClips {
       primaryColorSpace = .hdrHLG
-      sdrFallbackVideoComposition = compositionBuilder.makeVideoComposition(
-        renderSize: renderSize,
-        frameDuration: frameDuration,
-        instructions: videoInstructions,
-        colorSpace: .sdrBT709
-      )
     } else {
       primaryColorSpace = .automatic
-      sdrFallbackVideoComposition = nil
     }
 
-    let videoComposition = compositionBuilder.makeVideoComposition(
-      renderSize: renderSize,
-      frameDuration: frameDuration,
-      instructions: videoInstructions,
-      colorSpace: primaryColorSpace
-    )
+    let usesBlurredFillCompositor =
+      configuration.blurredBackgroundFillEnabled
+      && includedClipIndices.contains { index in
+        return clipNeedsBackgroundFill[index]
+      }
+
+    let videoComposition: AVVideoComposition
+    let sdrFallbackVideoComposition: AVVideoComposition?
+    if usesBlurredFillCompositor {
+      let primaryInstructions = builtTimeline.blurredFillInstructions.map { instruction in
+        return instruction.withColorSpace(primaryColorSpace)
+      }
+      videoComposition = compositionBuilder.makeVideoComposition(
+        renderSize: renderSize,
+        frameDuration: frameDuration,
+        instructions: primaryInstructions,
+        colorSpace: primaryColorSpace,
+        customVideoCompositorClass: BlurredFillVideoCompositor.self
+      )
+      if hasHDRClips {
+        let sdrInstructions = builtTimeline.blurredFillInstructions.map { instruction in
+          return instruction.withColorSpace(.sdrBT709)
+        }
+        sdrFallbackVideoComposition = compositionBuilder.makeVideoComposition(
+          renderSize: renderSize,
+          frameDuration: frameDuration,
+          instructions: sdrInstructions,
+          colorSpace: .sdrBT709,
+          customVideoCompositorClass: BlurredFillVideoCompositor.self
+        )
+      } else {
+        sdrFallbackVideoComposition = nil
+      }
+    } else {
+      videoComposition = compositionBuilder.makeVideoComposition(
+        renderSize: renderSize,
+        frameDuration: frameDuration,
+        instructions: builtTimeline.videoInstructions,
+        colorSpace: primaryColorSpace
+      )
+      if hasHDRClips {
+        sdrFallbackVideoComposition = compositionBuilder.makeVideoComposition(
+          renderSize: renderSize,
+          frameDuration: frameDuration,
+          instructions: builtTimeline.videoInstructions,
+          colorSpace: .sdrBT709
+        )
+      } else {
+        sdrFallbackVideoComposition = nil
+      }
+    }
 
     let audioMix: AVMutableAudioMix?
     if needsAudioMix {
       let mix = AVMutableAudioMix()
-      mix.inputParameters = audioSchedules.map { $0.makeInputParameters() }
+      mix.inputParameters = builtTimeline.audioSchedules.map { $0.makeInputParameters() }
       audioMix = mix
     } else {
       audioMix = nil
@@ -1243,7 +1359,8 @@ public actor VideoMergeEngine {
       trackInfos: trackInfos,
       configuration: configuration,
       exportTimeRange: trimResult.exportTimeRange,
-      needsAudioMix: needsAudioMix
+      needsAudioMix: needsAudioMix,
+      usesBlurredFillCompositor: usesBlurredFillCompositor
     )
 
     let trimmedDuration = max(0, fullCompositionSeconds - trimResult.outputDuration)
@@ -1366,9 +1483,11 @@ public actor VideoMergeEngine {
     trackInfos: [LoadedTrackInfo],
     configuration: MergeConfiguration,
     exportTimeRange: CMTimeRange?,
-    needsAudioMix: Bool
+    needsAudioMix: Bool,
+    usesBlurredFillCompositor: Bool
   ) -> Bool {
     guard
+      !usesBlurredFillCompositor,
       configuration.transitionStyle == .none,
       exportTimeRange == nil,
       !needsAudioMix,
@@ -1664,8 +1783,9 @@ public actor VideoMergeEngine {
     in composition: AVMutableComposition,
     trackInfos: [LoadedTrackInfo],
     transforms: [CGAffineTransform],
+    clipNeedsBackgroundFill: [Bool],
     clipGains: [Float]
-  ) async throws -> ([AVVideoCompositionInstruction], [AudioLaneVolumeSchedule], [CMTimeRange]) {
+  ) async throws -> BuiltTrackTimeline {
     guard let compVideoTrack = addTracks(to: composition, mediaType: .video, count: 1).first else {
       throw VideoMergeError.compositionFailed("Unable to create video track.")
     }
@@ -1707,6 +1827,8 @@ public actor VideoMergeEngine {
 
     var videoInstructions: [AVVideoCompositionInstruction] = []
     videoInstructions.reserveCapacity(segmentRanges.count)
+    var blurredFillInstructions: [BlurredFillVideoCompositionInstruction] = []
+    blurredFillInstructions.reserveCapacity(segmentRanges.count)
     for (index, segmentRange) in segmentRanges.enumerated() {
       let layerInstruction = compositionBuilder.makeLayerInstruction(
         track: compVideoTrack,
@@ -1718,6 +1840,18 @@ public actor VideoMergeEngine {
           timeRange: segmentRange,
           backgroundColor: Self.blackColor,
           layerInstructions: [layerInstruction]
+        )
+      )
+      let layerSpec = BlurredFillLayerSpec(
+        trackID: compVideoTrack.trackID,
+        naturalSize: trackInfos[index].naturalSize,
+        preferredTransform: trackInfos[index].preferredTransform,
+        needsBackgroundFill: clipNeedsBackgroundFill[index]
+      )
+      blurredFillInstructions.append(
+        BlurredFillVideoCompositionInstruction(
+          timeRange: segmentRange,
+          effect: .single(layer: layerSpec)
         )
       )
     }
@@ -1763,17 +1897,23 @@ public actor VideoMergeEngine {
       audioSchedules = []
     }
 
-    return (videoInstructions, audioSchedules, segmentRanges)
+    return BuiltTrackTimeline(
+      videoInstructions: videoInstructions,
+      blurredFillInstructions: blurredFillInstructions,
+      audioSchedules: audioSchedules,
+      clipTimelineRanges: segmentRanges
+    )
   }
 
   private func buildTransitionTracks(
     in composition: AVMutableComposition,
     trackInfos: [LoadedTrackInfo],
     transforms: [CGAffineTransform],
+    clipNeedsBackgroundFill: [Bool],
     renderSize: CGSize,
     configuration: MergeConfiguration,
     clipGains: [Float]
-  ) async throws -> ([AVVideoCompositionInstruction], [AudioLaneVolumeSchedule], [CMTimeRange]) {
+  ) async throws -> BuiltTrackTimeline {
     let videoTracks = addTracks(to: composition, mediaType: .video, count: 2)
     guard videoTracks.count == 2 else {
       throw VideoMergeError.compositionFailed("Unable to create A/B video tracks.")
@@ -1860,6 +2000,7 @@ public actor VideoMergeEngine {
 
     // Build contiguous pass-through and transition video instructions + audio crossfades.
     var videoInstructions: [AVVideoCompositionInstruction] = []
+    var blurredFillInstructions: [BlurredFillVideoCompositionInstruction] = []
     for index in 0..<trackInfos.count {
       let lane = index % 2
       let currentGain: Float
@@ -1883,6 +2024,13 @@ public actor VideoMergeEngine {
         passEnd = clipStarts[index + 1]
       }
 
+      let currentLayerSpec = BlurredFillLayerSpec(
+        trackID: videoTracks[lane].trackID,
+        naturalSize: trackInfos[index].naturalSize,
+        preferredTransform: trackInfos[index].preferredTransform,
+        needsBackgroundFill: clipNeedsBackgroundFill[index]
+      )
+
       if CMTimeCompare(passEnd, passStart) > 0 {
         let passRange = CMTimeRange(start: passStart, end: passEnd)
         let layer = compositionBuilder.makeLayerInstruction(
@@ -1896,6 +2044,12 @@ public actor VideoMergeEngine {
             timeRange: passRange,
             backgroundColor: Self.blackColor,
             layerInstructions: [layer]
+          )
+        )
+        blurredFillInstructions.append(
+          BlurredFillVideoCompositionInstruction(
+            timeRange: passRange,
+            effect: .single(layer: currentLayerSpec)
           )
         )
       }
@@ -1928,6 +2082,13 @@ public actor VideoMergeEngine {
         nextGain = 1.0
       }
 
+      let nextLayerSpec = BlurredFillLayerSpec(
+        trackID: videoTracks[nextLane].trackID,
+        naturalSize: trackInfos[index + 1].naturalSize,
+        preferredTransform: trackInfos[index + 1].preferredTransform,
+        needsBackgroundFill: clipNeedsBackgroundFill[index + 1]
+      )
+
       videoInstructions.append(
         contentsOf: makeTransitionInstructions(
           style: configuration.transitionStyle,
@@ -1938,6 +2099,14 @@ public actor VideoMergeEngine {
           fromTransform: transforms[index],
           toTransform: transforms[index + 1],
           renderSize: renderSize,
+          timeRange: transRange
+        )
+      )
+      blurredFillInstructions.append(
+        contentsOf: makeBlurredFillTransitionInstructions(
+          style: configuration.transitionStyle,
+          fromLayer: currentLayerSpec,
+          toLayer: nextLayerSpec,
           timeRange: transRange
         )
       )
@@ -1961,7 +2130,65 @@ public actor VideoMergeEngine {
       CMTimeRange(start: clipStarts[index], end: clipEnds[index])
     }
 
-    return (videoInstructions, audioSchedules, clipTimelineRanges)
+    return BuiltTrackTimeline(
+      videoInstructions: videoInstructions,
+      blurredFillInstructions: blurredFillInstructions,
+      audioSchedules: audioSchedules,
+      clipTimelineRanges: clipTimelineRanges
+    )
+  }
+
+  private func makeBlurredFillTransitionInstructions(
+    style: TransitionStyle,
+    fromLayer: BlurredFillLayerSpec,
+    toLayer: BlurredFillLayerSpec,
+    timeRange: CMTimeRange
+  ) -> [BlurredFillVideoCompositionInstruction] {
+    switch style {
+    case .none:
+      return []
+
+    case .crossDissolve:
+      return [
+        BlurredFillVideoCompositionInstruction(
+          timeRange: timeRange,
+          effect: .crossDissolve(fromLayer: fromLayer, toLayer: toLayer)
+        ),
+      ]
+
+    case .dipToBlack:
+      let firstHalfDuration = CMTime(
+        value: timeRange.duration.value / 2,
+        timescale: timeRange.duration.timescale
+      )
+      let midTime = CMTimeAdd(timeRange.start, firstHalfDuration)
+      let halves: [(BlurredFillLayerSpec, Float, Float, CMTimeRange)] = [
+        (fromLayer, 1.0, 0.0, CMTimeRange(start: timeRange.start, end: midTime)),
+        (toLayer, 0.0, 1.0, CMTimeRange(start: midTime, end: timeRange.end)),
+      ]
+      return halves.compactMap { layer, startOpacity, endOpacity, range in
+        guard CMTimeCompare(range.duration, .zero) > 0 else {
+          return nil
+        }
+
+        return BlurredFillVideoCompositionInstruction(
+          timeRange: range,
+          effect: .dipToBlack(
+            layer: layer,
+            startOpacity: startOpacity,
+            endOpacity: endOpacity
+          )
+        )
+      }
+
+    case .slide:
+      return [
+        BlurredFillVideoCompositionInstruction(
+          timeRange: timeRange,
+          effect: .slide(fromLayer: fromLayer, toLayer: toLayer)
+        ),
+      ]
+    }
   }
 
   private func makeTransitionInstructions(
@@ -2142,6 +2369,35 @@ public actor VideoMergeEngine {
         backgroundColor: backgroundColor,
         layerInstructions: last.layerInstructions
       )
+    }
+
+    return clamped
+  }
+
+  private func clampBlurredFillInstructions(
+    _ instructions: [BlurredFillVideoCompositionInstruction],
+    to maxEndTime: CMTime
+  ) -> [BlurredFillVideoCompositionInstruction] {
+    var clamped: [BlurredFillVideoCompositionInstruction] = []
+    clamped.reserveCapacity(instructions.count)
+
+    for instruction in instructions {
+      let range = instruction.timeRange
+      if CMTimeCompare(range.start, maxEndTime) >= 0 {
+        continue
+      }
+
+      if CMTimeCompare(range.end, maxEndTime) <= 0 {
+        clamped.append(instruction)
+      } else {
+        let truncatedRange = CMTimeRange(start: range.start, end: maxEndTime)
+        clamped.append(instruction.withTimeRange(truncatedRange))
+      }
+    }
+
+    if let last = clamped.last, CMTimeCompare(last.timeRange.end, maxEndTime) < 0 {
+      let extendedRange = CMTimeRange(start: last.timeRange.start, end: maxEndTime)
+      clamped[clamped.count - 1] = last.withTimeRange(extendedRange)
     }
 
     return clamped

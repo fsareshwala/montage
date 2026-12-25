@@ -952,8 +952,9 @@ public nonisolated final class VideoCompositionBuilder: Sendable {
   public func makeVideoComposition(
     renderSize: CGSize,
     frameDuration: CMTime,
-    instructions: [AVVideoCompositionInstruction],
-    colorSpace: VideoColorSpaceConfiguration = .automatic
+    instructions: [any AVVideoCompositionInstructionProtocol],
+    colorSpace: VideoColorSpaceConfiguration = .automatic,
+    customVideoCompositorClass: (any AVVideoCompositing.Type)? = nil
   ) -> AVVideoComposition {
     if #available(iOS 26, *) {
       let hdrPolicy: AVVideoComposition.PerFrameHDRDisplayMetadataPolicy
@@ -968,7 +969,7 @@ public nonisolated final class VideoCompositionBuilder: Sendable {
         colorPrimaries: colorSpace.colorPrimaries,
         colorTransferFunction: colorSpace.colorTransferFunction,
         colorYCbCrMatrix: colorSpace.colorYCbCrMatrix,
-        customVideoCompositorClass: nil,
+        customVideoCompositorClass: customVideoCompositorClass,
         frameDuration: frameDuration,
         instructions: instructions,
         outputBufferDescription: nil,
@@ -985,6 +986,7 @@ public nonisolated final class VideoCompositionBuilder: Sendable {
       videoComposition.renderSize = renderSize
       videoComposition.frameDuration = frameDuration
       videoComposition.instructions = instructions
+      videoComposition.customVideoCompositorClass = customVideoCompositorClass
       videoComposition.colorPrimaries = colorSpace.colorPrimaries
       videoComposition.colorTransferFunction = colorSpace.colorTransferFunction
       videoComposition.colorYCbCrMatrix = colorSpace.colorYCbCrMatrix

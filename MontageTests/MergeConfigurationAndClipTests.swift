@@ -453,9 +453,18 @@ struct MergeConfigurationAndClipTests {
     let singularWarning = try #require(portraitFirst.warningMessage)
     #expect(
       singularWarning
-        == "The first clip sets the output to portrait. 1 clip has a different orientation and will appear with black bars."
+        == "The first clip sets the output to portrait. 1 clip has a different orientation and will appear with a blurred background."
     )
     expectValidUserFacingCopy(singularWarning)
+
+    let singularBlackBarsWarning = try #require(
+      portraitFirst.warningMessage(blurredBackgroundFillEnabled: false)
+    )
+    #expect(
+      singularBlackBarsWarning
+        == "The first clip sets the output to portrait. 1 clip has a different orientation and will appear with black bars."
+    )
+    expectValidUserFacingCopy(singularBlackBarsWarning)
 
     // Reordering so landscape is first flags both portrait clips with plural warning copy.
     let landscapeFirst = try #require(
@@ -470,9 +479,18 @@ struct MergeConfigurationAndClipTests {
     let pluralWarning = try #require(landscapeFirst.warningMessage)
     #expect(
       pluralWarning
-        == "The first clip sets the output to landscape. 2 clips have a different orientation and will appear with black bars."
+        == "The first clip sets the output to landscape. 2 clips have a different orientation and will appear with a blurred background."
     )
     expectValidUserFacingCopy(pluralWarning)
+
+    let pluralBlackBarsWarning = try #require(
+      landscapeFirst.warningMessage(blurredBackgroundFillEnabled: false)
+    )
+    #expect(
+      pluralBlackBarsWarning
+        == "The first clip sets the output to landscape. 2 clips have a different orientation and will appear with black bars."
+    )
+    expectValidUserFacingCopy(pluralBlackBarsWarning)
 
     // Square clips also mismatch against landscape/portrait and vice versa.
     let squareFirst = try #require(ClipOrientationAudit(clips: [square1, landscape1]))
@@ -483,6 +501,10 @@ struct MergeConfigurationAndClipTests {
     #expect(squareFirst.isMismatched(landscape1) == true)
     #expect(
       squareFirst.warningMessage
+        == "The first clip sets the output to square. 1 clip has a different orientation and will appear with a blurred background."
+    )
+    #expect(
+      squareFirst.warningMessage(blurredBackgroundFillEnabled: false)
         == "The first clip sets the output to square. 1 clip has a different orientation and will appear with black bars."
     )
   }
@@ -558,6 +580,17 @@ struct MergeConfigurationAndClipTests {
     #expect(state.noticeMessage(for: defaultConfig) == nil)
     #expect(state.orientationAudit?.hasMismatches == true)
     #expect(state.orientationAudit?.isMismatched(landscape1) == true)
+    let blurredBanner = try #require(
+      state.warningBanners(for: defaultConfig).first(where: { $0.kind == .orientation })
+    )
+    #expect(blurredBanner.title == "Incompatible Orientations")
+    #expect(blurredBanner.message.contains("a blurred background"))
+    let blackBarsBanner = try #require(
+      state.warningBanners(for: MergeConfiguration(blurredBackgroundFillEnabled: false))
+        .first(where: { $0.kind == .orientation })
+    )
+    #expect(blackBarsBanner.title == "Incompatible Orientations")
+    #expect(blackBarsBanner.message.contains("black bars"))
 
     // Reordering updates clip order and recalculates mismatches relative to the new first clip.
     state.reorder(to: [landscape1.id, portrait1.id, portrait2.id])

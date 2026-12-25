@@ -148,6 +148,9 @@ enum HostAppContent {
     "Montage automatically copies the capture date, time, and GPS location from the first clip onto the saved video."
   static let defaultClipOrderTitle = "Default Clip Order"
   static let transitionStyleTitle = "Transition Style"
+  static let blurredBackgroundFillTitle = "Blurred Background Fill"
+  static let blurredBackgroundFillDescription =
+    "Fill empty space around mismatched portrait and landscape clips with a soft blurred background instead of black bars."
   static let sourceCleanupTitle = "Post-Merge Source Cleanup"
   static let sourceCleanupDescription =
     "Prompt to delete the individual source clips from Photos after the merged montage is saved. Favorited items and items saved in albums are never deleted."
@@ -201,6 +204,8 @@ enum HostAppContent {
       settingsSectionFooter,
       defaultClipOrderTitle,
       transitionStyleTitle,
+      blurredBackgroundFillTitle,
+      blurredBackgroundFillDescription,
       sourceCleanupTitle,
       sourceCleanupDescription,
       autoTrimTitle,
@@ -475,6 +480,14 @@ struct ContentView: View {
       )
 
       SettingToggleRow(
+        title: HostAppContent.blurredBackgroundFillTitle,
+        description: HostAppContent.blurredBackgroundFillDescription,
+        systemImage: "rectangle.inset.filled",
+        color: .accentColor,
+        isOn: blurredBackgroundFillBinding
+      )
+
+      SettingToggleRow(
         title: HostAppContent.autoTrimTitle,
         description: HostAppContent.autoTrimDescription,
         systemImage: "scissors",
@@ -610,6 +623,15 @@ struct ContentView: View {
     )
   }
 
+  private var blurredBackgroundFillBinding: Binding<Bool> {
+    Binding(
+      get: { settings.blurredBackgroundFillEnabled },
+      set: { newValue in
+        Self.applyBlurredBackgroundFillEnabled(newValue, to: settings, analytics: analytics)
+      }
+    )
+  }
+
   private var autoTrimEnabledBinding: Binding<Bool> {
     Binding(
       get: { settings.autoTrimEnabled },
@@ -675,6 +697,41 @@ struct ContentView: View {
         setting: .transitionStyle,
         value: newValue.analyticsValue,
         previousValue: previous.analyticsValue
+      )
+    )
+  }
+
+  static func applyBlurredBackgroundFillEnabled(
+    _ newValue: Bool,
+    to settings: AppSettings,
+    analytics: any AnalyticsLogging
+  ) {
+    let previous = settings.blurredBackgroundFillEnabled
+    guard newValue != previous else {
+      return
+    }
+
+    let previousText: String
+    if previous {
+      previousText = "true"
+    } else {
+      previousText = "false"
+    }
+
+    let newText: String
+    if newValue {
+      newText = "true"
+    } else {
+      newText = "false"
+    }
+
+    settings.blurredBackgroundFillEnabled = newValue
+    analytics.setUserProperty(.preferredBlurredBackgroundFillEnabled(newValue))
+    analytics.log(
+      .settingChanged(
+        setting: .blurredBackgroundFillEnabled,
+        value: newText,
+        previousValue: previousText
       )
     )
   }

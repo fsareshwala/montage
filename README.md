@@ -102,8 +102,8 @@ or VoiceOver actions.
 ### Mixed Orientations
 
 The first clip sets the output frame (portrait, landscape, or square). Any clips that don't match
-are fitted with black bars instead of cropped or stretched, and their rows are highlighted with a
-live warning as you reorder.
+are fitted without cropping or stretching over a soft blurred background (default) or black bars
+(configurable in the app), and their rows are highlighted with a live warning as you reorder.
 
 ### Protected Source Cleanup
 
@@ -130,7 +130,7 @@ There are no ads, watermarks, or subscriptions.
 | Optional iOS prompt to delete used source clips after save succeeds, skipping favorites and albums        | Find and delete the originals by hand in Photos                             |
 | Joins matching clips losslessly; accepts Live Photos, keeps Slo-Mo ramps, and handles mixed HDR/SDR       | Re-encodes everything, rejects Live Photos, flattens Slo-Mo, or washes HDR  |
 | Turns down loud outlier clips automatically and lets you mute clips from a press-and-hold menu            | Leaves sudden volume jumps or requires manual timeline keyframing           |
-| Locks the frame to the first clip and fits portrait/landscape mixes without cropping or stretching        | Often crops, stretches, or rotates mismatched clips                         |
+| Locks the frame to the first clip and fits portrait/landscape mixes over a blurred background (or black bars) without cropping | Often crops, stretches, or rotates mismatched clips                         |
 | Optional auto-trim to 5s, 15s, or 30s marks (including single-clip trims) with warnings before heavy cuts | Manual timeline trimming                                                    |
 | On-device processing, open source (MIT), no ads, watermarks, subscriptions, or cross-app tracking         | Often freemium, watermarked, or ad-supported                                |
 

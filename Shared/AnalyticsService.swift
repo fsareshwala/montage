@@ -315,6 +315,7 @@ public nonisolated enum AnalyticsUserProperty: Sendable, Equatable {
 
   case preferredClipOrder(ClipOrder)
   case preferredTransitionStyle(TransitionStyle)
+  case preferredBlurredBackgroundFillEnabled(Bool)
   case preferredAutoTrimEnabled(Bool)
   case preferredAutoTrimInterval(TrimInterval)
   case preferredSourceCleanupEnabled(Bool)
@@ -326,6 +327,8 @@ public nonisolated enum AnalyticsUserProperty: Sendable, Equatable {
       return "pref_clip_order"
     case .preferredTransitionStyle:
       return "pref_transition_style"
+    case .preferredBlurredBackgroundFillEnabled:
+      return "pref_blurred_fill"
     case .preferredAutoTrimEnabled:
       return "pref_auto_trim"
     case .preferredAutoTrimInterval:
@@ -343,6 +346,12 @@ public nonisolated enum AnalyticsUserProperty: Sendable, Equatable {
       return order.analyticsValue
     case .preferredTransitionStyle(let style):
       return style.analyticsValue
+    case .preferredBlurredBackgroundFillEnabled(let enabled):
+      if enabled {
+        return "true"
+      } else {
+        return "false"
+      }
     case .preferredAutoTrimEnabled(let enabled):
       if enabled {
         return "true"
@@ -369,6 +378,7 @@ public nonisolated enum AnalyticsUserProperty: Sendable, Equatable {
 public nonisolated enum AnalyticsSettingName: String, Sendable, Equatable, CaseIterable {
   case defaultClipOrder = "default_clip_order"
   case transitionStyle = "transition_style"
+  case blurredBackgroundFillEnabled = "blurred_background_fill"
   case autoTrimEnabled = "auto_trim_enabled"
   case autoTrimInterval = "auto_trim_interval"
   case sourceCleanupEnabled = "source_cleanup_enabled"
@@ -815,6 +825,7 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
         "has_single_clip_trim_warning": .bool(payload.hasSingleClipTrimWarning),
         "default_clip_order": .string(payload.configuration.defaultClipOrder.analyticsValue),
         "transition_style": .string(payload.configuration.transitionStyle.analyticsValue),
+        "blurred_fill_enabled": .bool(payload.configuration.blurredBackgroundFillEnabled),
         "auto_trim_enabled": .bool(payload.configuration.autoTrimEnabled),
         "auto_trim_interval": .string(payload.configuration.autoTrimInterval.analyticsValue),
         "source_cleanup_enabled": .bool(payload.configuration.deleteSourceClipsAfterMerge),
@@ -926,6 +937,7 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
           AnalyticsBuckets.durationBucket(for: payload.estimatedOutputDuration)
         ),
         "transition_style": .string(payload.configuration.transitionStyle.analyticsValue),
+        "blurred_fill_enabled": .bool(payload.configuration.blurredBackgroundFillEnabled),
         "auto_trim_active": .bool(payload.configuration.autoTrimEnabled),
         "auto_trim_skipped_override": .bool(payload.isAutoTrimSkippedOverride),
         "auto_trim_interval": .string(payload.configuration.autoTrimInterval.analyticsValue),
@@ -945,6 +957,7 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
         "duration_bucket": .string(AnalyticsBuckets.durationBucket(for: payload.outputDuration)),
         "trimmed_duration_sec": .int(roundedTrimmed),
         "transition_style": .string(payload.configuration.transitionStyle.analyticsValue),
+        "blurred_fill_enabled": .bool(payload.configuration.blurredBackgroundFillEnabled),
         "auto_trim_active": .bool(payload.configuration.autoTrimEnabled),
         "auto_trim_skipped_override": .bool(payload.isAutoTrimSkippedOverride),
         "auto_trim_interval": .string(payload.configuration.autoTrimInterval.analyticsValue),
@@ -1010,6 +1023,9 @@ extension AnalyticsLogging {
   public nonisolated func syncSettingsProperties(from configuration: MergeConfiguration) {
     setUserProperty(.preferredClipOrder(configuration.defaultClipOrder))
     setUserProperty(.preferredTransitionStyle(configuration.transitionStyle))
+    setUserProperty(
+      .preferredBlurredBackgroundFillEnabled(configuration.blurredBackgroundFillEnabled)
+    )
     setUserProperty(.preferredAutoTrimEnabled(configuration.autoTrimEnabled))
     setUserProperty(.preferredAutoTrimInterval(configuration.autoTrimInterval))
     setUserProperty(.preferredSourceCleanupEnabled(configuration.deleteSourceClipsAfterMerge))

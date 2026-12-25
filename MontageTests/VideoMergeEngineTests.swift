@@ -5591,6 +5591,595 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     #expect(abs(mergeResult.outputDuration - 15.0) < 0.15)
     #expect(photoLibrary.lastSavedFileURL != nil)
   }
+
+  // MARK: - Blurred Background Fill
+
+  @Test("aspectFillTransform, needsBackgroundFill, and topLeftToCoreImageTransform handle all orientations")
+  func blurredFillGeometryHelpers() {
+    let landscapeSize = CGSize(width: 1920, height: 1080)
+    let portraitSize = CGSize(width: 1080, height: 1920)
+    let squareSize = CGSize(width: 1080, height: 1080)
+
+    // Matching landscape inside landscape -> no fill needed.
+    let matchingFG = VideoMergeEngine.normalizedTransform(
+      naturalSize: landscapeSize,
+      preferredTransform: .identity,
+      renderSize: landscapeSize
+    )
+    #expect(
+      VideoMergeEngine.needsBackgroundFill(
+        naturalSize: landscapeSize,
+        foregroundTransform: matchingFG,
+        renderSize: landscapeSize
+      ) == false
+    )
+
+    // Landscape inside portrait -> needs blurred background fill.
+    let letterboxedFG = VideoMergeEngine.normalizedTransform(
+      naturalSize: landscapeSize,
+      preferredTransform: .identity,
+      renderSize: portraitSize
+    )
+    #expect(
+      VideoMergeEngine.needsBackgroundFill(
+        naturalSize: landscapeSize,
+        foregroundTransform: letterboxedFG,
+        renderSize: portraitSize
+      ) == true
+    )
+
+    // Portrait rotated 90 degrees inside landscape -> needs fill.
+    let portraitTransformCW = CGAffineTransform(rotationAngle: .pi / 2)
+    let pillarboxedFG = VideoMergeEngine.normalizedTransform(
+      naturalSize: landscapeSize,
+      preferredTransform: portraitTransformCW,
+      renderSize: landscapeSize
+    )
+    #expect(
+      VideoMergeEngine.needsBackgroundFill(
+        naturalSize: landscapeSize,
+        foregroundTransform: pillarboxedFG,
+        renderSize: landscapeSize
+      ) == true
+    )
+
+    // Aspect-fill covers the entire canvas in all orientations.
+    let bgFillLandscapeInPortrait = VideoMergeEngine.aspectFillTransform(
+      naturalSize: landscapeSize,
+      preferredTransform: .identity,
+      renderSize: portraitSize
+    )
+    let filledRect1 = CGRect(origin: .zero, size: landscapeSize)
+      .applying(bgFillLandscapeInPortrait)
+      .standardized
+    #expect(filledRect1.minX <= 0.5)
+    #expect(filledRect1.maxX >= portraitSize.width - 0.5)
+    #expect(filledRect1.minY <= 0.5)
+    #expect(filledRect1.maxY >= portraitSize.height - 0.5)
+
+    let bgFillPortraitInSquare = VideoMergeEngine.aspectFillTransform(
+      naturalSize: landscapeSize,
+      preferredTransform: CGAffineTransform(rotationAngle: -.pi / 2),
+      renderSize: squareSize
+    )
+    let filledRect2 = CGRect(origin: .zero, size: landscapeSize)
+      .applying(bgFillPortraitInSquare)
+      .standardized
+    #expect(filledRect2.minX <= 0.5)
+    #expect(filledRect2.maxX >= squareSize.width - 0.5)
+    #expect(filledRect2.minY <= 0.5)
+    #expect(filledRect2.maxY >= squareSize.height - 0.5)
+
+    // Verify topLeftToCoreImageTransform maps top-left (0, 0) to Core Image top-left (0, H)
+    // across 0°, 90°, -90°, and 180° rotations.
+    let testTransforms: [CGAffineTransform] = [
+      .identity,
+      CGAffineTransform(rotationAngle: .pi / 2),
+      CGAffineTransform(rotationAngle: -.pi / 2),
+      CGAffineTransform(rotationAngle: .pi),
+    ]
+    for rotation in testTransforms {
+      let fgTopLeft = VideoMergeEngine.normalizedTransform(
+        naturalSize: landscapeSize,
+        preferredTransform: rotation,
+        renderSize: portraitSize
+      )
+      let ciTransform = BlurredFillVideoCompositor.topLeftToCoreImageTransform(
+        fgTopLeft,
+        sourceSize: landscapeSize,
+        destinationSize: portraitSize
+      )
+      let ciRect = CGRect(origin: .zero, size: landscapeSize).applying(ciTransform).standardized
+      #expect(abs(ciRect.midX - portraitSize.width / 2.0) < 1.0)
+      #expect(abs(ciRect.midY - portraitSize.height / 2.0) < 1.0)
+    }
+
+    let zeroFill = VideoMergeEngine.aspectFillTransform(
+      naturalSize: .zero,
+      preferredTransform: .identity,
+      renderSize: portraitSize
+    )
+    #expect(zeroFill == .identity)
+    #expect(
+      VideoMergeEngine.needsBackgroundFill(
+        naturalSize: landscapeSize,
+        foregroundTransform: matchingFG,
+        renderSize: .zero
+      ) == false
+    )
+  }
+
+  @Test("Mixed orientations render dimmed blurred fill when ON and black bars when OFF")
+  func mixedOrientationBlurredFillVsBlackBars() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let portraitURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "p_base.mov",
+      size: CGSize(width: 90, height: 160),
+      duration: 1.5,
+      fps: 15,
+      color: .blue,
+      includeAudio: true
+    )
+    let landscapeRedURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "l_red.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 1.5,
+      fps: 15,
+      color: .red,
+      includeAudio: true
+    )
+
+    let portraitClip = makeClipItem(
+      from: portraitURL,
+      duration: 1.5,
+      size: CGSize(width: 90, height: 160)
+    )
+    let landscapeClip = makeClipItem(
+      from: landscapeRedURL,
+      duration: 1.5,
+      size: CGSize(width: 160, height: 90)
+    )
+
+    let engine = VideoMergeEngine()
+
+    // 1. Portrait + Landscape with blurred fill ON -> top/bottom bars are dimmed red, center is crisp red.
+    let blurredLetterboxURL = dir.appendingPathComponent("blurred_letterbox.mov")
+    _ = try await engine.mergeToFile(
+      clips: [portraitClip, landscapeClip],
+      configuration: MergeConfiguration(blurredBackgroundFillEnabled: true),
+      outputURL: blurredLetterboxURL
+    )
+    let blurredFrame = try await Self.extractFrame(at: 2.25, from: blurredLetterboxURL)
+    let topBarBlurred = try #require(
+      Self.sampleRGB(of: blurredFrame, x: blurredFrame.width / 2, y: 10)
+    )
+    let bottomBarBlurred = try #require(
+      Self.sampleRGB(of: blurredFrame, x: blurredFrame.width / 2, y: blurredFrame.height - 10)
+    )
+    let centerBlurred = try #require(Self.centerRGB(of: blurredFrame))
+    #expect(topBarBlurred.r > 80)
+    #expect(bottomBarBlurred.r > 80)
+    #expect(centerBlurred.r > 180)
+    #expect(Int(topBarBlurred.r) < Int(centerBlurred.r))
+
+    // 2. Portrait + Landscape with blurred fill OFF -> top/bottom bars are pure black.
+    let blackLetterboxURL = dir.appendingPathComponent("black_letterbox.mov")
+    _ = try await engine.mergeToFile(
+      clips: [portraitClip, landscapeClip],
+      configuration: MergeConfiguration(blurredBackgroundFillEnabled: false),
+      outputURL: blackLetterboxURL
+    )
+    let blackFrame = try await Self.extractFrame(at: 2.25, from: blackLetterboxURL)
+    let topBarBlack = try #require(
+      Self.sampleRGB(of: blackFrame, x: blackFrame.width / 2, y: 10)
+    )
+    let bottomBarBlack = try #require(
+      Self.sampleRGB(of: blackFrame, x: blackFrame.width / 2, y: blackFrame.height - 10)
+    )
+    let centerBlack = try #require(Self.centerRGB(of: blackFrame))
+    #expect(topBarBlack.r < 15 && topBarBlack.g < 15 && topBarBlack.b < 15)
+    #expect(bottomBarBlack.r < 15 && bottomBarBlack.g < 15 && bottomBarBlack.b < 15)
+    #expect(centerBlack.r > 180)
+
+    // 3. Landscape + Portrait with blurred fill ON -> left/right pillarbox bars are dimmed blue.
+    let blurredPillarboxURL = dir.appendingPathComponent("blurred_pillarbox.mov")
+    _ = try await engine.mergeToFile(
+      clips: [landscapeClip, portraitClip],
+      configuration: MergeConfiguration(blurredBackgroundFillEnabled: true),
+      outputURL: blurredPillarboxURL
+    )
+    let pillarFrame = try await Self.extractFrame(at: 2.25, from: blurredPillarboxURL)
+    let leftBar = try #require(
+      Self.sampleRGB(of: pillarFrame, x: 10, y: pillarFrame.height / 2)
+    )
+    let rightBar = try #require(
+      Self.sampleRGB(of: pillarFrame, x: pillarFrame.width - 10, y: pillarFrame.height / 2)
+    )
+    let centerPillar = try #require(Self.centerRGB(of: pillarFrame))
+    #expect(leftBar.b > 80)
+    #expect(rightBar.b > 80)
+    #expect(centerPillar.b > 180)
+    #expect(Int(leftBar.b) < Int(centerPillar.b))
+  }
+
+  @Test("Blurred fill applies spatial Gaussian blur across high-contrast boundaries")
+  func blurredFillBlendsHighContrastBoundary() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let landscapeURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "landscape_base.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 1.0,
+      fps: 15,
+      color: .green
+    )
+    let splitPortraitURL = try await Self.makeSplitColorVideo(
+      in: dir,
+      filename: "split_portrait.mov",
+      size: CGSize(width: 90, height: 160),
+      duration: 1.0,
+      fps: 15,
+      topColor: TestVideoFixtureFactory.RGBAColor(r: 235, g: 20, b: 20, a: 255),
+      bottomColor: TestVideoFixtureFactory.RGBAColor(r: 20, g: 40, b: 235, a: 255)
+    )
+
+    let outputURL = dir.appendingPathComponent("blurred_split.mov")
+    _ = try await VideoMergeEngine().mergeToFile(
+      clips: [
+        makeClipItem(from: landscapeURL, duration: 1.0, size: CGSize(width: 160, height: 90)),
+        makeClipItem(from: splitPortraitURL, duration: 1.0, size: CGSize(width: 90, height: 160)),
+      ],
+      configuration: MergeConfiguration(blurredBackgroundFillEnabled: true),
+      outputURL: outputURL
+    )
+
+    let frame = try await Self.extractFrame(at: 1.5, from: outputURL)
+    let seamPixel = try #require(
+      Self.sampleRGB(of: frame, x: 10, y: frame.height / 2)
+    )
+    // Along the sharp red/blue seam in the pillarbox area, Gaussian blur mixes both channels.
+    #expect(seamPixel.r > 40)
+    #expect(seamPixel.b > 40)
+  }
+
+  @Test("Homogeneous merges and Auto-Trim-excluded mismatches bypass the custom blurred compositor")
+  func blurredFillBypassesCompositorWhenNotNeeded() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let p1URL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "homog_p1.mov",
+      size: CGSize(width: 90, height: 160),
+      duration: 5.2,
+      fps: 15,
+      color: .blue,
+      includeAudio: true
+    )
+    let p2URL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "homog_p2.mov",
+      size: CGSize(width: 90, height: 160),
+      duration: 2.0,
+      fps: 15,
+      color: .green,
+      includeAudio: true
+    )
+    let trailingLandscapeURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "trailing_landscape.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 2.0,
+      fps: 15,
+      color: .red,
+      includeAudio: true
+    )
+
+    let p1Clip = makeClipItem(from: p1URL, duration: 5.2, size: CGSize(width: 90, height: 160))
+    let p2Clip = makeClipItem(from: p2URL, duration: 2.0, size: CGSize(width: 90, height: 160))
+    let landscapeClip = makeClipItem(
+      from: trailingLandscapeURL,
+      duration: 2.0,
+      size: CGSize(width: 160, height: 90)
+    )
+
+    let engine = VideoMergeEngine()
+
+    // Homogeneous clips stay passthrough-eligible and use nil customVideoCompositorClass.
+    #expect(
+      try await engine.canUsePassthroughExport(
+        clips: [p1Clip, p2Clip],
+        configuration: MergeConfiguration(blurredBackgroundFillEnabled: true)
+      ) == true
+    )
+    let homogeneousPreview = try await engine.makePreviewComposition(
+      clips: [p1Clip, p2Clip],
+      configuration: MergeConfiguration(blurredBackgroundFillEnabled: true)
+    )
+    #expect(homogeneousPreview.videoComposition?.customVideoCompositorClass == nil)
+
+    // Auto-Trim 100%-excluding the trailing landscape clip bypasses the custom compositor too.
+    let excludedPreview = try await engine.makePreviewComposition(
+      clips: [p1Clip, landscapeClip],
+      configuration: MergeConfiguration(
+        autoTrimEnabled: true,
+        autoTrimInterval: .fiveSeconds,
+        blurredBackgroundFillEnabled: true
+      )
+    )
+    #expect(excludedPreview.videoComposition?.customVideoCompositorClass == nil)
+  }
+
+  @Test(
+    "Mixed-orientation blurred fill exports and previews cleanly across animated transitions",
+    arguments: [TransitionStyle.crossDissolve, .dipToBlack, .slide]
+  )
+  func blurredFillTransitionsExportAndPreview(style: TransitionStyle) async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let portraitURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "trans_p_\(style.rawValue).mov",
+      size: CGSize(width: 90, height: 160),
+      duration: 1.5,
+      fps: 15,
+      color: .blue,
+      includeAudio: true
+    )
+    let landscapeURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "trans_l_\(style.rawValue).mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 1.5,
+      fps: 15,
+      color: .red,
+      includeAudio: true
+    )
+
+    let clips = [
+      makeClipItem(from: portraitURL, duration: 1.5, size: CGSize(width: 90, height: 160)),
+      makeClipItem(from: landscapeURL, duration: 1.5, size: CGSize(width: 160, height: 90)),
+    ]
+    let config = MergeConfiguration(
+      transitionStyle: style,
+      blurredBackgroundFillEnabled: true
+    )
+
+    let engine = VideoMergeEngine()
+    let previewSpec = try await engine.makePreviewComposition(
+      clips: clips,
+      configuration: config
+    )
+    let previewVC = try #require(previewSpec.videoComposition)
+    #expect(previewVC.customVideoCompositorClass === BlurredFillVideoCompositor.self)
+
+    let generator = AVAssetImageGenerator(asset: previewSpec.composition)
+    generator.videoComposition = previewVC
+    generator.requestedTimeToleranceBefore = .zero
+    generator.requestedTimeToleranceAfter = .zero
+    let midFrame = try await generator.image(
+      at: CMTime(seconds: 1.25, preferredTimescale: 600)
+    ).image
+    #expect(midFrame.width > 0)
+    #expect(midFrame.height > 0)
+
+    let outputURL = dir.appendingPathComponent("blurred_trans_\(style.rawValue).mov")
+    let reportedDuration = try await engine.mergeToFile(
+      clips: clips,
+      configuration: config,
+      outputURL: outputURL
+    )
+    #expect(abs(reportedDuration - 2.5) < 0.25)
+    #expect(FileManager.default.fileExists(atPath: outputURL.path) == true)
+  }
+
+  @Test("Mixed HDR HLG and SDR clips with blurred fill export cleanly")
+  func blurredFillMixedHDRAndSDR() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let hdrPortraitURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "blurred_hdr_p.mov",
+      size: CGSize(width: 90, height: 160),
+      duration: 1.2,
+      fps: 15,
+      color: .green,
+      isHDRHLG: true
+    )
+    let sdrLandscapeURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "blurred_sdr_l.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 1.2,
+      fps: 15,
+      color: .red,
+      isHDRHLG: false
+    )
+
+    let outputURL = dir.appendingPathComponent("blurred_hdr_sdr.mov")
+    let reportedDuration = try await VideoMergeEngine().mergeToFile(
+      clips: [
+        makeClipItem(from: hdrPortraitURL, duration: 1.2, size: CGSize(width: 90, height: 160)),
+        makeClipItem(from: sdrLandscapeURL, duration: 1.2, size: CGSize(width: 160, height: 90)),
+      ],
+      configuration: MergeConfiguration(
+        transitionStyle: .crossDissolve,
+        blurredBackgroundFillEnabled: true
+      ),
+      outputURL: outputURL
+    )
+    #expect(abs(reportedDuration - 1.9) < 0.25)
+    let frame = try await Self.extractFrame(at: 1.5, from: outputURL)
+    let topBar = try #require(Self.sampleRGB(of: frame, x: frame.width / 2, y: 10))
+    #expect(topBar.r > 60)
+  }
+
+  private static func extractFrame(at seconds: TimeInterval, from url: URL) async throws -> CGImage {
+    let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+    generator.appliesPreferredTrackTransform = true
+    generator.requestedTimeToleranceBefore = .zero
+    generator.requestedTimeToleranceAfter = .zero
+    return try await generator.image(
+      at: CMTime(seconds: seconds, preferredTimescale: 600)
+    ).image
+  }
+
+  private static func sampleRGB(
+    of image: CGImage,
+    x: Int,
+    y: Int
+  ) -> (r: UInt8, g: UInt8, b: UInt8)? {
+    let clampedX = max(0, min(image.width - 1, x))
+    let clampedY = max(0, min(image.height - 1, y))
+    var pixel = [UInt8](repeating: 0, count: 4)
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    guard
+      let context = CGContext(
+        data: &pixel,
+        width: 1,
+        height: 1,
+        bitsPerComponent: 8,
+        bytesPerRow: 4,
+        space: colorSpace,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+      )
+    else {
+      return nil
+    }
+
+    context.draw(
+      image,
+      in: CGRect(
+        x: -CGFloat(clampedX),
+        y: -CGFloat(image.height - 1 - clampedY),
+        width: CGFloat(image.width),
+        height: CGFloat(image.height)
+      )
+    )
+    return (pixel[0], pixel[1], pixel[2])
+  }
+
+  private static func makeSplitColorVideo(
+    in directory: URL,
+    filename: String,
+    size: CGSize,
+    duration: TimeInterval,
+    fps: Int32,
+    topColor: TestVideoFixtureFactory.RGBAColor,
+    bottomColor: TestVideoFixtureFactory.RGBAColor
+  ) async throws -> URL {
+    let outputURL = directory.appendingPathComponent(filename)
+    try? FileManager.default.removeItem(at: outputURL)
+
+    let width = Int(size.width)
+    let height = Int(size.height)
+    let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
+    let videoSettings: [String: Any] = [
+      AVVideoCodecKey: AVVideoCodecType.h264,
+      AVVideoWidthKey: width,
+      AVVideoHeightKey: height,
+      AVVideoCompressionPropertiesKey: [
+        AVVideoAllowFrameReorderingKey: false,
+      ],
+    ]
+    let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+    let pixelBufferAttributes: [String: Any] = [
+      kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA),
+      kCVPixelBufferWidthKey as String: width,
+      kCVPixelBufferHeightKey as String: height,
+      kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
+    ]
+    let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+      assetWriterInput: videoInput,
+      sourcePixelBufferAttributes: pixelBufferAttributes
+    )
+    writer.add(videoInput)
+    guard writer.startWriting() else {
+      throw TestVideoFixtureFactory.FixtureError.writerFailed(
+        writer.error?.localizedDescription ?? "startWriting failed"
+      )
+    }
+
+    writer.startSession(atSourceTime: .zero)
+
+    var buffer: CVPixelBuffer?
+    let attrs: [String: Any] = [
+      kCVPixelBufferCGImageCompatibilityKey as String: true,
+      kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
+      kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
+    ]
+    CVPixelBufferCreate(
+      kCFAllocatorDefault,
+      width,
+      height,
+      kCVPixelFormatType_32BGRA,
+      attrs as CFDictionary,
+      &buffer
+    )
+    let pixelBuffer = try #require(buffer)
+    CVPixelBufferLockBaseAddress(pixelBuffer, [])
+    if let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) {
+      let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+      let ptr = baseAddress.assumingMemoryBound(to: UInt8.self)
+      let splitY = height / 2
+      for row in 0..<height {
+        let color: TestVideoFixtureFactory.RGBAColor
+        if row < splitY {
+          color = topColor
+        } else {
+          color = bottomColor
+        }
+
+        for col in 0..<width {
+          let offset = row * bytesPerRow + col * 4
+          ptr[offset] = color.b
+          ptr[offset + 1] = color.g
+          ptr[offset + 2] = color.r
+          ptr[offset + 3] = color.a
+        }
+      }
+    }
+
+    CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
+
+    let totalFrames = max(1, Int((duration * Double(fps)).rounded()))
+    for frameIndex in 0..<totalFrames {
+      while !videoInput.isReadyForMoreMediaData {
+        try await Task.sleep(for: .milliseconds(5))
+      }
+
+      let pts = CMTime(value: CMTimeValue(frameIndex), timescale: fps)
+      adaptor.append(pixelBuffer, withPresentationTime: pts)
+    }
+
+    videoInput.markAsFinished()
+    await writer.finishWriting()
+    guard writer.status == .completed else {
+      throw TestVideoFixtureFactory.FixtureError.writerFailed(
+        writer.error?.localizedDescription ?? "finishWriting failed"
+      )
+    }
+
+    return outputURL
+  }
 }
 
 // MARK: - Deterministic Mock Photo Library Controller

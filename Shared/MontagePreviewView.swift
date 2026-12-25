@@ -109,6 +109,7 @@ nonisolated struct PreviewInputs: Equatable, Sendable {
   let transitionStyle: TransitionStyle
   let autoTrimEnabled: Bool
   let autoTrimInterval: TrimInterval
+  let blurredBackgroundFillEnabled: Bool
   let clips: [PreviewClipInput]
 
   init(
@@ -118,6 +119,7 @@ nonisolated struct PreviewInputs: Equatable, Sendable {
     self.transitionStyle = configuration.transitionStyle
     self.autoTrimEnabled = configuration.autoTrimEnabled
     self.autoTrimInterval = configuration.autoTrimInterval
+    self.blurredBackgroundFillEnabled = configuration.blurredBackgroundFillEnabled
     self.clips = clips.map { clip in
       return PreviewClipInput(clip: clip)
     }

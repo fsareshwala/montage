@@ -64,6 +64,20 @@ final class HostAppUITests: XCTestCase {
       "Transition Duration picker should not exist; transitions are always 0.5 seconds."
     )
 
+    // Blurred Background Fill defaults ON; toggle it OFF and confirm persistence
+    let blurredFillToggle = toggleSwitch(titled: "Blurred Background Fill", in: app)
+    scrollIntoView(blurredFillToggle, in: app)
+    XCTAssertTrue(
+      blurredFillToggle.waitForExistence(timeout: 3),
+      "Blurred Background Fill toggle should appear in Settings."
+    )
+    XCTAssertEqual(
+      blurredFillToggle.value as? String,
+      "1",
+      "Blurred Background Fill should default to ON."
+    )
+    setToggleSwitch(titled: "Blurred Background Fill", to: false, in: app)
+
     // Scroll to Auto-Trim toggle and turn it ON
     setToggleSwitch(titled: "Auto-Trim to Fixed Intervals", to: true, in: app)
 
@@ -95,9 +109,19 @@ final class HostAppUITests: XCTestCase {
       "Transition Style should persist as Cross Dissolve after relaunch, got: \(persistedTransitionPicker.label)"
     )
 
-    // Restore clean defaults (Selection Order + None + Auto-Trim OFF)
+    let persistedBlurredFillToggle = toggleSwitch(titled: "Blurred Background Fill", in: app)
+    scrollIntoView(persistedBlurredFillToggle, in: app)
+    XCTAssertTrue(persistedBlurredFillToggle.waitForExistence(timeout: 3))
+    XCTAssertEqual(
+      persistedBlurredFillToggle.value as? String,
+      "0",
+      "Blurred Background Fill should persist as OFF after relaunch."
+    )
+
+    // Restore clean defaults (Selection Order + None + Blurred Fill ON + Auto-Trim OFF)
     selectPickerOption("Selection Order", from: "Default Clip Order", in: app)
     selectPickerOption("None", from: "Transition Style", in: app)
+    setToggleSwitch(titled: "Blurred Background Fill", to: true, in: app)
     setToggleSwitch(titled: "Auto-Trim to Fixed Intervals", to: false, in: app)
   }
 }

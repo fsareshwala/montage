@@ -22,6 +22,7 @@ struct AppSettingsTests {
 
     #expect(settings.defaultClipOrder == .selectionOrder)
     #expect(settings.transitionStyle == .none)
+    #expect(settings.blurredBackgroundFillEnabled == true)
     #expect(settings.deleteSourceClipsAfterMerge == false)
     #expect(settings.autoTrimEnabled == false)
     #expect(settings.autoTrimInterval == .thirtySeconds)
@@ -38,6 +39,7 @@ struct AppSettingsTests {
     let hostSettings = AppSettings(defaults: defaults)
     hostSettings.defaultClipOrder = .chronological
     hostSettings.transitionStyle = .crossDissolve
+    hostSettings.blurredBackgroundFillEnabled = false
     hostSettings.deleteSourceClipsAfterMerge = true
     hostSettings.autoTrimEnabled = true
     hostSettings.autoTrimInterval = .fiveSeconds
@@ -47,6 +49,7 @@ struct AppSettingsTests {
 
     #expect(extensionSettings.defaultClipOrder == .chronological)
     #expect(extensionSettings.transitionStyle == .crossDissolve)
+    #expect(extensionSettings.blurredBackgroundFillEnabled == false)
     #expect(extensionSettings.deleteSourceClipsAfterMerge == true)
     #expect(extensionSettings.autoTrimEnabled == true)
     #expect(extensionSettings.autoTrimInterval == .fiveSeconds)
@@ -62,6 +65,7 @@ struct AppSettingsTests {
 
     defaults.set(ClipOrder.chronological.rawValue, forKey: "defaultClipOrder")
     defaults.set(TransitionStyle.slide.rawValue, forKey: "transitionStyle")
+    defaults.set(false, forKey: "blurredBackgroundFillEnabled")
     defaults.set(true, forKey: "deleteSourceClipsAfterMerge")
     defaults.set(true, forKey: "autoTrimEnabled")
     defaults.set(TrimInterval.fiveSeconds.rawValue, forKey: "autoTrimInterval")
@@ -70,6 +74,7 @@ struct AppSettingsTests {
 
     #expect(settings.defaultClipOrder == .chronological)
     #expect(settings.transitionStyle == .slide)
+    #expect(settings.blurredBackgroundFillEnabled == false)
     #expect(settings.deleteSourceClipsAfterMerge == true)
     #expect(settings.autoTrimEnabled == true)
     #expect(settings.autoTrimInterval == .fiveSeconds)
@@ -83,11 +88,13 @@ struct AppSettingsTests {
     let settings = AppSettings(defaults: defaults)
     settings.defaultClipOrder = .chronological
     settings.transitionStyle = .dipToBlack
+    settings.blurredBackgroundFillEnabled = false
     settings.deleteSourceClipsAfterMerge = true
     settings.autoTrimInterval = .fiveSeconds
 
     defaults.set("unknown_order", forKey: "defaultClipOrder")
     defaults.set("unknown_style", forKey: "transitionStyle")
+    defaults.removeObject(forKey: "blurredBackgroundFillEnabled")
     defaults.removeObject(forKey: "deleteSourceClipsAfterMerge")
     defaults.set(60, forKey: "autoTrimInterval")
 
@@ -95,8 +102,13 @@ struct AppSettingsTests {
 
     #expect(settings.defaultClipOrder == .selectionOrder)
     #expect(settings.transitionStyle == .none)
+    #expect(settings.blurredBackgroundFillEnabled == true)
     #expect(settings.deleteSourceClipsAfterMerge == false)
     #expect(settings.autoTrimInterval == .thirtySeconds)
+
+    defaults.set("not_a_bool", forKey: "blurredBackgroundFillEnabled")
+    settings.reload()
+    #expect(settings.blurredBackgroundFillEnabled == true)
   }
 
   @Test("makeConfiguration() returns an immutable snapshot matching current settings")
@@ -107,6 +119,7 @@ struct AppSettingsTests {
     let settings = AppSettings(defaults: defaults)
     settings.defaultClipOrder = .chronological
     settings.transitionStyle = .dipToBlack
+    settings.blurredBackgroundFillEnabled = false
     settings.deleteSourceClipsAfterMerge = true
     settings.autoTrimEnabled = true
     settings.autoTrimInterval = .fiveSeconds
@@ -116,12 +129,15 @@ struct AppSettingsTests {
     // Mutating settings afterwards must not affect the captured snapshot.
     settings.defaultClipOrder = .selectionOrder
     settings.transitionStyle = .none
+    settings.blurredBackgroundFillEnabled = true
     settings.autoTrimEnabled = false
 
     #expect(MergeConfiguration.transitionDuration == 0.5)
     #expect(snapshot.defaultClipOrder == .chronological)
     #expect(snapshot.withAutoTrimEnabled(false).defaultClipOrder == .chronological)
+    #expect(snapshot.withAutoTrimEnabled(false).blurredBackgroundFillEnabled == false)
     #expect(snapshot.transitionStyle == .dipToBlack)
+    #expect(snapshot.blurredBackgroundFillEnabled == false)
     #expect(snapshot.deleteSourceClipsAfterMerge == true)
     #expect(snapshot.autoTrimEnabled == true)
     #expect(snapshot.autoTrimInterval == .fiveSeconds)

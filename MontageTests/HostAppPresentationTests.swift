@@ -91,6 +91,8 @@ struct HostAppPresentationTests {
 
     #expect(HostAppContent.selectVideosButtonTitle == "Select Videos to Merge")
     #expect(HostAppContent.defaultClipOrderTitle == "Default Clip Order")
+    #expect(HostAppContent.blurredBackgroundFillTitle == "Blurred Background Fill")
+    #expect(UIImage(systemName: "rectangle.inset.filled") != nil)
     #expect(HostAppContent.sourceCleanupDescription.contains("Favorited items"))
     #expect(HostAppContent.sourceCleanupDescription.contains("albums"))
   }

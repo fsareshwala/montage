@@ -72,6 +72,14 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   scales frame rate up to `60` fps across clips included in the active Auto-Trim window (`§6`), and
   anchors `AVVideoComposition` instructions to inserted track ends (extending the final instruction
   through `composition.duration`).
+- **Blurred background fill (Host App Setting — Default: ON):** When `blurredBackgroundFillEnabled`
+  is ON and any clip included in the active Auto-Trim window leaves letterbox/pillarbox bars on
+  Clip 1's canvas, `BlurredFillVideoCompositor` renders a downscaled (`<= 320px` max dimension),
+  dimmed (`0.78`), Gaussian-blurred aspect-fill copy behind the sharp centered foreground across
+  instant cuts, all transition styles, HDR (`Rec. 2020 HLG`) / SDR (`Rec. 709`) exports, and live
+  previews while staying inside the extension RAM ceiling (`AGENTS.md §3`). Homogeneous merges and
+  Auto-Trim-excluded mismatches bypass the custom compositor completely so lossless passthrough
+  remains untouched. Users can toggle it OFF in Host App Settings to fall back to black bars.
 - **Slo-Mo speed ramps:** Resolves unbaked PhotoKit `.videoHighFrameRate` `AVComposition` segments
   (`TimeScaledSegment`)—including shared HFR files without a `PHPicker` ID whose raw capture is
   shorter than slowed `PHAsset.duration`—clamps segment ranges and target durations to the active
@@ -96,9 +104,10 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   Slo-Mo scaling, no outlier attenuation, and no Auto-Trim cut; preserves track transform and
   otherwise falls back per `AGENTS.md §3`.
 - **Mismatch warning:** `ClipOrientationAudit` compares clips against Clip 1 (`portrait`,
-  `landscape`, `square`), showing a non-blocking **Incompatible Orientations** banner and row
-  highlights (amber tint, orange thumbnail border, warning label) that update live on
-  reorder/removal and stack with `§6` banners without disabling Save.
+  `landscape`, `square`), showing a non-blocking **Incompatible Orientations** banner (describing
+  a blurred background or black bars per the active setting) and row highlights (amber tint, orange
+  thumbnail border, warning label) that update live on reorder/removal and stack with `§6` banners
+  without disabling Save.
 - **Self-sizing:** `ClipListCollectionViewController` enables
   `UICollectionView.selfSizingInvalidation = .enabledIncludingConstraints` (iOS 16+; layout
   invalidation on iOS 15), restricts `reconfigureItems` to changed rows, and sets `.required`
@@ -106,11 +115,13 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
 - **Rationale:** Normalizes mixed camera-roll formats on demand while keeping same-session merges
   lossless, and anchors loudness to the lower median so a single quiet clip never muffles normal
   speech.
-- **Files:** `Shared/` (`VideoMergeEngine.swift`, `MediaCompatibility.swift`, `ClipItem.swift`,
-  `ClipPreviewViewController.swift`, `ClipListRowViews.swift`, `ShareExtensionView.swift`,
-  `ClipListCollectionView.swift`),
-  `ios-shared` (`UICompatibility`), `MontageTests/` (`CompatibilityLayerTests.swift`,
-  `MergeConfigurationAndClipTests.swift`, `VideoMergeEngineTests.swift`).
+- **Files:** `Shared/` (`BlurredFillVideoCompositor.swift`, `VideoMergeEngine.swift`,
+  `MediaCompatibility.swift`, `ClipItem.swift`, `ClipPreviewViewController.swift`,
+  `ClipListRowViews.swift`, `ShareExtensionView.swift`, `ClipListCollectionView.swift`,
+  `AppSettings.swift`), `Montage/ContentView.swift`, `ios-shared` (`UICompatibility`),
+  `MontageTests/` (`CompatibilityLayerTests.swift`, `MergeConfigurationAndClipTests.swift`,
+  `VideoMergeEngineTests.swift`, `AppSettingsTests.swift`, `HostAppPresentationTests.swift`,
+  `AnalyticsTests.swift`), `MontageUITests/HostAppUITests.swift`.
 
 ### 3. Configurable Clip Transitions (Host App Setting)
 
@@ -255,14 +266,14 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   `host_settings` on sub-screen pop), and background refresh (leaving foreground-only `screen_view`
   files on disk, awaiting Firebase's worker queue, and rescheduling only if background-flushable
   records remain).
-- Emits 6 user properties (`pref_clip_order`, `pref_transition_style`, `pref_auto_trim`,
-  `pref_trim_interval`, `pref_source_cleanup`, `photo_auth_status`) and 23 events covering host
-  screens/settings/direct-merge/access/rating/links, sheet opens/origins/timings/dismissals,
-  warnings
+- Emits 7 user properties (`pref_clip_order`, `pref_transition_style`, `pref_blurred_fill`,
+  `pref_auto_trim`, `pref_trim_interval`, `pref_source_cleanup`, `photo_auth_status`) and 23 events
+  covering host screens/settings/direct-merge/access/rating/links, sheet
+  opens/origins/timings/dismissals, warnings
   (`orientation`, `heavy_trim`, `single_clip_trim`), clip curation/previews/Auto-Trim, merge
   starts/outcomes (preset tiers `passthrough` / `highest_quality` / `1080p`, passthrough
-  eligibility/fallback, latency, trimmed duration, date/location booleans without timestamps/GPS),
-  source cleanup, and sanitized error categories.
+  eligibility/fallback, latency, trimmed duration, blurred-fill state, date/location booleans
+  without timestamps/GPS), source cleanup, and sanitized error categories.
 - `Shared/PrivacyInfo.xcprivacy` declares unlinked analytics (`ProductInteraction`,
   `CoarseLocation`, `DeviceID`, `PerformanceData`, `OtherDiagnosticData`) and Required Reason APIs
   (`UserDefaults`, `FileTimestamp`, `SystemBootTime`), mirrored in `PRIVACY.md`,
