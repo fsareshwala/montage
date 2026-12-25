@@ -282,7 +282,7 @@ extension MediaPipelineTests.CompatibilityLayerTests {
 
   @Test("ClipRowContentConfiguration equality and ClipRowContentView cover thumbnail and reference badges")
   @MainActor
-  func clipRowConfigurationAndViewBranches() {
+  func clipRowConfigurationAndViewBranches() throws {
     let renderer = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20))
     let thumbnail = renderer.image { context in
       UIColor.systemBlue.setFill()
@@ -417,6 +417,76 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     expectRendersSafely(
       ClipTrimView(clip: plainClip, onCancel: {}, onApply: { _ in }),
       in: CGSize(width: 390, height: 844)
+    )
+
+    // Verify ClipStampContent, ClipStampRenderer, and ReverseGeocoderCompatibility formatting.
+    #expect(ClipStampContent(creationDate: nil, placeName: nil) == nil)
+    #expect(ClipStampContent(creationDate: nil, placeName: "   ") == nil)
+
+    let dateOnly = try #require(
+      ClipStampContent(
+        creationDate: Date(timeIntervalSince1970: 1_766_620_800),
+        placeName: "  ",
+        locale: Locale(identifier: "en_US")
+      )
+    )
+    #expect(dateOnly.dateLine != nil)
+    #expect(dateOnly.locationLine == nil)
+
+    let locationOnly = try #require(
+      ClipStampContent(creationDate: nil, placeName: "San Diego, CA")
+    )
+    #expect(locationOnly.dateLine == nil)
+    #expect(locationOnly.locationLine == "San Diego, CA")
+
+    let combined = try #require(
+      ClipStampContent(
+        creationDate: Date(timeIntervalSince1970: 1_766_620_800),
+        placeName: "San Diego, CA",
+        locale: Locale(identifier: "en_US")
+      )
+    )
+    let stampImage = try #require(
+      ClipStampRenderer.overlayImage(for: combined, outputSize: CGSize(width: 1080, height: 1920))
+    )
+    #expect(stampImage.extent.width > 0)
+    #expect(stampImage.extent.height > 0)
+    #expect(stampImage.extent.minX > 0)
+    #expect(stampImage.extent.minY > 0)
+    #expect(stampImage.extent.maxX < 1080)
+    #expect(stampImage.extent.maxY < 1920)
+
+    #expect(
+      ReverseGeocoderCompatibility.formattedPlaceName(
+        locality: "San Diego",
+        subLocality: "La Jolla",
+        administrativeArea: "CA",
+        country: "United States"
+      ) == "San Diego, CA"
+    )
+    #expect(
+      ReverseGeocoderCompatibility.formattedPlaceName(
+        locality: "Singapore",
+        subLocality: nil,
+        administrativeArea: "Singapore",
+        country: "Singapore"
+      ) == "Singapore"
+    )
+    #expect(
+      ReverseGeocoderCompatibility.formattedPlaceName(
+        locality: nil,
+        subLocality: "Shibuya",
+        administrativeArea: "Tokyo",
+        country: "Japan"
+      ) == "Shibuya, Tokyo"
+    )
+    #expect(
+      ReverseGeocoderCompatibility.formattedPlaceName(
+        locality: nil,
+        subLocality: nil,
+        administrativeArea: nil,
+        country: "Iceland"
+      ) == "Iceland"
     )
 
     // Reconfigure with a heavy/single-clip warning trim impact and verify amber warning styling.

@@ -12,7 +12,9 @@ filenames, capture dates, or GPS coordinates.
 All media processing—including video and Live Photo merging, orientation normalization, Slo-Mo
 speed-ramp and HDR/SDR color handling, audio loudness analysis and muting, transitions, previews,
 auto-trimming, and embedded or PhotoKit metadata preservation—happens entirely on your device using
-Apple's AVFoundation and PhotoKit frameworks. Your saved preferences—along with a non-personal
+Apple's AVFoundation and PhotoKit frameworks (and Apple's MapKit or CoreLocation reverse
+geocoding when optional Date and Location Stamps are enabled). Your saved preferences—along with a
+non-personal
 completed-merge count and dismissal flag for the optional in-app rating card—are stored locally in
 Montage's shared App Group UserDefaults container so both the app and the Share Sheet can read
 them. Selected clips and temporary exports are staged locally inside that App Group container

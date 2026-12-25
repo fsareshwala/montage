@@ -316,6 +316,7 @@ public nonisolated enum AnalyticsUserProperty: Sendable, Equatable {
   case preferredClipOrder(ClipOrder)
   case preferredTransitionStyle(TransitionStyle)
   case preferredBlurredBackgroundFillEnabled(Bool)
+  case preferredDateAndLocationStampsEnabled(Bool)
   case preferredAutoTrimEnabled(Bool)
   case preferredAutoTrimInterval(TrimInterval)
   case preferredSourceCleanupEnabled(Bool)
@@ -329,6 +330,8 @@ public nonisolated enum AnalyticsUserProperty: Sendable, Equatable {
       return "pref_transition_style"
     case .preferredBlurredBackgroundFillEnabled:
       return "pref_blurred_fill"
+    case .preferredDateAndLocationStampsEnabled:
+      return "pref_stamps_enabled"
     case .preferredAutoTrimEnabled:
       return "pref_auto_trim"
     case .preferredAutoTrimInterval:
@@ -347,6 +350,12 @@ public nonisolated enum AnalyticsUserProperty: Sendable, Equatable {
     case .preferredTransitionStyle(let style):
       return style.analyticsValue
     case .preferredBlurredBackgroundFillEnabled(let enabled):
+      if enabled {
+        return "true"
+      } else {
+        return "false"
+      }
+    case .preferredDateAndLocationStampsEnabled(let enabled):
       if enabled {
         return "true"
       } else {
@@ -379,6 +388,7 @@ public nonisolated enum AnalyticsSettingName: String, Sendable, Equatable, CaseI
   case defaultClipOrder = "default_clip_order"
   case transitionStyle = "transition_style"
   case blurredBackgroundFillEnabled = "blurred_background_fill"
+  case dateAndLocationStampsEnabled = "date_and_location_stamps"
   case autoTrimEnabled = "auto_trim_enabled"
   case autoTrimInterval = "auto_trim_interval"
   case sourceCleanupEnabled = "source_cleanup_enabled"
@@ -839,6 +849,7 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
         "default_clip_order": .string(payload.configuration.defaultClipOrder.analyticsValue),
         "transition_style": .string(payload.configuration.transitionStyle.analyticsValue),
         "blurred_fill_enabled": .bool(payload.configuration.blurredBackgroundFillEnabled),
+        "stamps_enabled": .bool(payload.configuration.dateAndLocationStampsEnabled),
         "auto_trim_enabled": .bool(payload.configuration.autoTrimEnabled),
         "auto_trim_interval": .string(payload.configuration.autoTrimInterval.analyticsValue),
         "source_cleanup_enabled": .bool(payload.configuration.deleteSourceClipsAfterMerge),
@@ -958,6 +969,7 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
         ),
         "transition_style": .string(payload.configuration.transitionStyle.analyticsValue),
         "blurred_fill_enabled": .bool(payload.configuration.blurredBackgroundFillEnabled),
+        "stamps_enabled": .bool(payload.configuration.dateAndLocationStampsEnabled),
         "auto_trim_active": .bool(payload.configuration.autoTrimEnabled),
         "auto_trim_skipped_override": .bool(payload.isAutoTrimSkippedOverride),
         "auto_trim_interval": .string(payload.configuration.autoTrimInterval.analyticsValue),
@@ -979,6 +991,7 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
         "trimmed_duration_sec": .int(roundedTrimmed),
         "transition_style": .string(payload.configuration.transitionStyle.analyticsValue),
         "blurred_fill_enabled": .bool(payload.configuration.blurredBackgroundFillEnabled),
+        "stamps_enabled": .bool(payload.configuration.dateAndLocationStampsEnabled),
         "auto_trim_active": .bool(payload.configuration.autoTrimEnabled),
         "auto_trim_skipped_override": .bool(payload.isAutoTrimSkippedOverride),
         "auto_trim_interval": .string(payload.configuration.autoTrimInterval.analyticsValue),
@@ -1047,6 +1060,9 @@ extension AnalyticsLogging {
     setUserProperty(.preferredTransitionStyle(configuration.transitionStyle))
     setUserProperty(
       .preferredBlurredBackgroundFillEnabled(configuration.blurredBackgroundFillEnabled)
+    )
+    setUserProperty(
+      .preferredDateAndLocationStampsEnabled(configuration.dateAndLocationStampsEnabled)
     )
     setUserProperty(.preferredAutoTrimEnabled(configuration.autoTrimEnabled))
     setUserProperty(.preferredAutoTrimInterval(configuration.autoTrimInterval))

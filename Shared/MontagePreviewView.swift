@@ -21,6 +21,9 @@ nonisolated struct PreviewClipInput: Equatable, Sendable {
   let nominalFrameRate: Float?
   let isMuted: Bool
   let scaledSegments: [TimeScaledSegment]?
+  let creationDate: Date?
+  let locationLatitude: Double?
+  let locationLongitude: Double?
 
   init(clip: ClipItem) {
     self.id = clip.id
@@ -34,6 +37,9 @@ nonisolated struct PreviewClipInput: Equatable, Sendable {
     self.nominalFrameRate = clip.nominalFrameRate
     self.isMuted = clip.isMuted
     self.scaledSegments = clip.scaledSegments
+    self.creationDate = clip.creationDate
+    self.locationLatitude = clip.location?.coordinate.latitude
+    self.locationLongitude = clip.location?.coordinate.longitude
   }
 
   static func == (lhs: PreviewClipInput, rhs: PreviewClipInput) -> Bool {
@@ -77,6 +83,18 @@ nonisolated struct PreviewClipInput: Equatable, Sendable {
       return false
     }
 
+    if lhs.creationDate != rhs.creationDate {
+      return false
+    }
+
+    if lhs.locationLatitude != rhs.locationLatitude {
+      return false
+    }
+
+    if lhs.locationLongitude != rhs.locationLongitude {
+      return false
+    }
+
     return lhs.scaledSegments == rhs.scaledSegments
   }
 
@@ -116,6 +134,7 @@ nonisolated struct PreviewInputs: Equatable, Sendable {
   let autoTrimEnabled: Bool
   let autoTrimInterval: TrimInterval
   let blurredBackgroundFillEnabled: Bool
+  let dateAndLocationStampsEnabled: Bool
   let clips: [PreviewClipInput]
 
   init(
@@ -126,6 +145,7 @@ nonisolated struct PreviewInputs: Equatable, Sendable {
     self.autoTrimEnabled = configuration.autoTrimEnabled
     self.autoTrimInterval = configuration.autoTrimInterval
     self.blurredBackgroundFillEnabled = configuration.blurredBackgroundFillEnabled
+    self.dateAndLocationStampsEnabled = configuration.dateAndLocationStampsEnabled
     self.clips = clips.map { clip in
       return PreviewClipInput(clip: clip)
     }

@@ -78,6 +78,20 @@ final class HostAppUITests: XCTestCase {
     )
     setToggleSwitch(titled: "Blurred Background Fill", to: false, in: app)
 
+    // Date and Location Stamps defaults OFF; toggle it ON and confirm persistence
+    let stampsToggle = toggleSwitch(titled: "Date and Location Stamps", in: app)
+    scrollIntoView(stampsToggle, in: app)
+    XCTAssertTrue(
+      stampsToggle.waitForExistence(timeout: 3),
+      "Date and Location Stamps toggle should appear in Settings."
+    )
+    XCTAssertEqual(
+      stampsToggle.value as? String,
+      "0",
+      "Date and Location Stamps should default to OFF."
+    )
+    setToggleSwitch(titled: "Date and Location Stamps", to: true, in: app)
+
     // Scroll to Auto-Trim toggle and turn it ON
     setToggleSwitch(titled: "Auto-Trim to Fixed Intervals", to: true, in: app)
 
@@ -118,10 +132,20 @@ final class HostAppUITests: XCTestCase {
       "Blurred Background Fill should persist as OFF after relaunch."
     )
 
-    // Restore clean defaults (Selection Order + None + Blurred Fill ON + Auto-Trim OFF)
+    let persistedStampsToggle = toggleSwitch(titled: "Date and Location Stamps", in: app)
+    scrollIntoView(persistedStampsToggle, in: app)
+    XCTAssertTrue(persistedStampsToggle.waitForExistence(timeout: 3))
+    XCTAssertEqual(
+      persistedStampsToggle.value as? String,
+      "1",
+      "Date and Location Stamps should persist as ON after relaunch."
+    )
+
+    // Restore clean defaults (Selection Order + None + Blurred Fill ON + Stamps OFF + Auto-Trim OFF)
     selectPickerOption("Selection Order", from: "Default Clip Order", in: app)
     selectPickerOption("None", from: "Transition Style", in: app)
     setToggleSwitch(titled: "Blurred Background Fill", to: true, in: app)
+    setToggleSwitch(titled: "Date and Location Stamps", to: false, in: app)
     setToggleSwitch(titled: "Auto-Trim to Fixed Intervals", to: false, in: app)
   }
 }

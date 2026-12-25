@@ -151,6 +151,9 @@ enum HostAppContent {
   static let blurredBackgroundFillTitle = "Blurred Background Fill"
   static let blurredBackgroundFillDescription =
     "Fill empty space around mismatched portrait and landscape clips with a soft blurred background instead of black bars."
+  static let dateAndLocationStampsTitle = "Date and Location Stamps"
+  static let dateAndLocationStampsDescription =
+    "Overlay each clip's capture date and location name subtly in the corner of the video."
   static let sourceCleanupTitle = "Post-Merge Source Cleanup"
   static let sourceCleanupDescription =
     "Prompt to delete the individual source clips from Photos after the merged montage is saved. Favorited items and items saved in albums are never deleted."
@@ -206,6 +209,8 @@ enum HostAppContent {
       transitionStyleTitle,
       blurredBackgroundFillTitle,
       blurredBackgroundFillDescription,
+      dateAndLocationStampsTitle,
+      dateAndLocationStampsDescription,
       sourceCleanupTitle,
       sourceCleanupDescription,
       autoTrimTitle,
@@ -488,6 +493,14 @@ struct ContentView: View {
       )
 
       SettingToggleRow(
+        title: HostAppContent.dateAndLocationStampsTitle,
+        description: HostAppContent.dateAndLocationStampsDescription,
+        systemImage: "mappin.and.ellipse",
+        color: .accentColor,
+        isOn: dateAndLocationStampsBinding
+      )
+
+      SettingToggleRow(
         title: HostAppContent.autoTrimTitle,
         description: HostAppContent.autoTrimDescription,
         systemImage: "scissors",
@@ -632,6 +645,15 @@ struct ContentView: View {
     )
   }
 
+  private var dateAndLocationStampsBinding: Binding<Bool> {
+    Binding(
+      get: { settings.dateAndLocationStampsEnabled },
+      set: { newValue in
+        Self.applyDateAndLocationStampsEnabled(newValue, to: settings, analytics: analytics)
+      }
+    )
+  }
+
   private var autoTrimEnabledBinding: Binding<Bool> {
     Binding(
       get: { settings.autoTrimEnabled },
@@ -730,6 +752,41 @@ struct ContentView: View {
     analytics.log(
       .settingChanged(
         setting: .blurredBackgroundFillEnabled,
+        value: newText,
+        previousValue: previousText
+      )
+    )
+  }
+
+  static func applyDateAndLocationStampsEnabled(
+    _ newValue: Bool,
+    to settings: AppSettings,
+    analytics: any AnalyticsLogging
+  ) {
+    let previous = settings.dateAndLocationStampsEnabled
+    guard newValue != previous else {
+      return
+    }
+
+    let previousText: String
+    if previous {
+      previousText = "true"
+    } else {
+      previousText = "false"
+    }
+
+    let newText: String
+    if newValue {
+      newText = "true"
+    } else {
+      newText = "false"
+    }
+
+    settings.dateAndLocationStampsEnabled = newValue
+    analytics.setUserProperty(.preferredDateAndLocationStampsEnabled(newValue))
+    analytics.log(
+      .settingChanged(
+        setting: .dateAndLocationStampsEnabled,
         value: newText,
         previousValue: previousText
       )

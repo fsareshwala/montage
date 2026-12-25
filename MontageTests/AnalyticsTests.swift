@@ -338,6 +338,7 @@ struct AnalyticsTests {
       .preferredClipOrder(.chronological),
       .preferredTransitionStyle(.dipToBlack),
       .preferredBlurredBackgroundFillEnabled(true),
+      .preferredDateAndLocationStampsEnabled(false),
       .preferredAutoTrimEnabled(true),
       .preferredAutoTrimInterval(.thirtySeconds),
       .preferredSourceCleanupEnabled(false),
@@ -766,6 +767,10 @@ struct AnalyticsTests {
     // Repeating the same selection should not emit a duplicate event.
     ContentView.applyBlurredBackgroundFillEnabled(false, to: settings, analytics: recorder)
 
+    ContentView.applyDateAndLocationStampsEnabled(true, to: settings, analytics: recorder)
+    // Repeating the same selection should not emit a duplicate event.
+    ContentView.applyDateAndLocationStampsEnabled(true, to: settings, analytics: recorder)
+
     ContentView.applyAutoTrimEnabled(true, to: settings, analytics: recorder)
     ContentView.applyAutoTrimInterval(.fifteenSeconds, to: settings, analytics: recorder)
     ContentView.applySourceCleanupEnabled(true, to: settings, analytics: recorder)
@@ -773,6 +778,7 @@ struct AnalyticsTests {
     #expect(settings.defaultClipOrder == .chronological)
     #expect(settings.transitionStyle == .crossDissolve)
     #expect(settings.blurredBackgroundFillEnabled == false)
+    #expect(settings.dateAndLocationStampsEnabled == true)
     #expect(settings.autoTrimEnabled == true)
     #expect(settings.autoTrimInterval == .fifteenSeconds)
     #expect(settings.deleteSourceClipsAfterMerge == true)
@@ -794,6 +800,11 @@ struct AnalyticsTests {
           setting: .blurredBackgroundFillEnabled,
           value: "false",
           previousValue: "true"
+        ),
+        .settingChanged(
+          setting: .dateAndLocationStampsEnabled,
+          value: "true",
+          previousValue: "false"
         ),
         .settingChanged(
           setting: .autoTrimEnabled,
@@ -818,6 +829,7 @@ struct AnalyticsTests {
         .preferredClipOrder(.chronological),
         .preferredTransitionStyle(.crossDissolve),
         .preferredBlurredBackgroundFillEnabled(false),
+        .preferredDateAndLocationStampsEnabled(true),
         .preferredAutoTrimEnabled(true),
         .preferredAutoTrimInterval(.fifteenSeconds),
         .preferredSourceCleanupEnabled(true),
@@ -936,7 +948,9 @@ struct AnalyticsTests {
 
     let events = recorder.eventsSnapshot()
     #expect(events[1].typedParameters["blurred_fill_enabled"] == .bool(true))
+    #expect(events[1].typedParameters["stamps_enabled"] == .bool(false))
     #expect(events[10].typedParameters["blurred_fill_enabled"] == .bool(true))
+    #expect(events[10].typedParameters["stamps_enabled"] == .bool(false))
 
     let removedParams = events[4].typedParameters
     #expect(removedParams["remaining_clip_count"] == .int(2))
@@ -953,6 +967,7 @@ struct AnalyticsTests {
 
     let completedParams = events[12].typedParameters
     #expect(completedParams["blurred_fill_enabled"] == .bool(true))
+    #expect(completedParams["stamps_enabled"] == .bool(false))
     #expect(completedParams["export_preset"] == .string("highest_quality"))
     #expect(completedParams["preserved_creation_date"] == .bool(true))
     #expect(completedParams["preserved_location"] == .bool(false))

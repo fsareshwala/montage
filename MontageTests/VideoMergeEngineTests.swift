@@ -6468,6 +6468,190 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
     return pixelBuffer
   }
+
+  // MARK: - Date and Location Stamps
+
+  @Test("Date and Location Stamps render in bottom-left when ON and preserve passthrough when OFF or metadata-free")
+  func dateAndLocationStampsEndToEnd() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let darkBlue = TestVideoFixtureFactory.RGBAColor(r: 12, g: 24, b: 90, a: 255)
+    let clip1URL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "stamp_c1.mov",
+      size: CGSize(width: 320, height: 180),
+      duration: 1.5,
+      fps: 15,
+      color: darkBlue,
+      includeAudio: true
+    )
+    let clip2URL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "stamp_c2.mov",
+      size: CGSize(width: 320, height: 180),
+      duration: 1.5,
+      fps: 15,
+      color: darkBlue,
+      includeAudio: true
+    )
+
+    let date = Date(timeIntervalSince1970: 1_766_620_800)
+    let location = CLLocation(latitude: 32.7157, longitude: -117.1611)
+    let stampedClip1 = ClipItem(
+      fileURL: clip1URL,
+      duration: 1.5,
+      naturalSize: CGSize(width: 320, height: 180),
+      creationDate: date,
+      location: location
+    )
+    let stampedClip2 = ClipItem(
+      fileURL: clip2URL,
+      duration: 1.5,
+      naturalSize: CGSize(width: 320, height: 180),
+      creationDate: date,
+      location: location
+    )
+
+    let resolver = MockLocationPlaceResolver(placeName: "San Diego, CA")
+    let engine = VideoMergeEngine(locationPlaceResolver: resolver)
+
+    // 1. Stamps OFF -> passthrough stays eligible, geocoder is never called.
+    let stampsOffConfig = MergeConfiguration(dateAndLocationStampsEnabled: false)
+    #expect(
+      try await engine.canUsePassthroughExport(
+        clips: [stampedClip1, stampedClip2],
+        configuration: stampsOffConfig
+      ) == true
+    )
+    #expect(resolver.callCount == 0)
+
+    // 2. Stamps ON with metadata-free clips -> bypasses custom compositor & stays passthrough.
+    let plainClip1 = makeClipItem(from: clip1URL, duration: 1.5, size: CGSize(width: 320, height: 180))
+    let plainClip2 = makeClipItem(from: clip2URL, duration: 1.5, size: CGSize(width: 320, height: 180))
+    let stampsOnConfig = MergeConfiguration(dateAndLocationStampsEnabled: true)
+    #expect(
+      try await engine.canUsePassthroughExport(
+        clips: [plainClip1, plainClip2],
+        configuration: stampsOnConfig
+      ) == true
+    )
+    let plainPreview = try await engine.makePreviewComposition(
+      clips: [plainClip1, plainClip2],
+      configuration: stampsOnConfig
+    )
+    #expect(plainPreview.videoComposition?.customVideoCompositorClass == nil)
+
+    // 3. Stamps ON with date + location -> disables passthrough, calls resolver, draws white text
+    // in bottom-left while leaving top-right dark blue.
+    #expect(
+      try await engine.canUsePassthroughExport(
+        clips: [stampedClip1, stampedClip2],
+        configuration: stampsOnConfig
+      ) == false
+    )
+    #expect(resolver.callCount > 0)
+
+    let stampedURL = dir.appendingPathComponent("stamped_output.mov")
+    _ = try await engine.mergeToFile(
+      clips: [stampedClip1, stampedClip2],
+      configuration: stampsOnConfig,
+      outputURL: stampedURL
+    )
+    let stampedFrame = try await Self.extractFrame(at: 0.75, from: stampedURL)
+    let bottomLeftMaxLuma = Self.maxLuminance(
+      in: stampedFrame,
+      rect: CGRect(x: 0, y: stampedFrame.height / 2, width: stampedFrame.width / 2, height: stampedFrame.height / 2)
+    )
+    let topRightMaxLuma = Self.maxLuminance(
+      in: stampedFrame,
+      rect: CGRect(x: stampedFrame.width / 2, y: 0, width: stampedFrame.width / 2, height: stampedFrame.height / 2)
+    )
+    #expect(bottomLeftMaxLuma > 180)
+    #expect(topRightMaxLuma < 80)
+
+    // 4. Black bars (blurred fill OFF) + Stamps ON keeps top letterbox bar pure black while
+    // rendering the stamp in the bottom-left corner.
+    let portraitURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "stamp_portrait_base.mov",
+      size: CGSize(width: 180, height: 320),
+      duration: 1.5,
+      fps: 15,
+      color: darkBlue
+    )
+    let portraitClip = ClipItem(
+      fileURL: portraitURL,
+      duration: 1.5,
+      naturalSize: CGSize(width: 180, height: 320),
+      creationDate: date,
+      location: location
+    )
+    let blackBarsStampedURL = dir.appendingPathComponent("black_bars_stamped.mov")
+    _ = try await engine.mergeToFile(
+      clips: [portraitClip, stampedClip1],
+      configuration: MergeConfiguration(
+        transitionStyle: .crossDissolve,
+        blurredBackgroundFillEnabled: false,
+        dateAndLocationStampsEnabled: true
+      ),
+      outputURL: blackBarsStampedURL
+    )
+    let mixedFrame = try await Self.extractFrame(at: 2.0, from: blackBarsStampedURL)
+    let topBar = try #require(Self.sampleRGB(of: mixedFrame, x: mixedFrame.width / 2, y: 12))
+    let mixedBottomLeftLuma = Self.maxLuminance(
+      in: mixedFrame,
+      rect: CGRect(x: 0, y: mixedFrame.height * 3 / 4, width: mixedFrame.width, height: mixedFrame.height / 4)
+    )
+    #expect(topBar.r < 15 && topBar.g < 15 && topBar.b < 15)
+    #expect(mixedBottomLeftLuma > 180)
+  }
+
+  private static func maxLuminance(in image: CGImage, rect: CGRect) -> UInt8 {
+    let minX = max(0, Int(rect.minX.rounded(.down)))
+    let maxX = min(image.width, Int(rect.maxX.rounded(.up)))
+    let minY = max(0, Int(rect.minY.rounded(.down)))
+    let maxY = min(image.height, Int(rect.maxY.rounded(.up)))
+    var highest: UInt8 = 0
+    for y in stride(from: minY, to: maxY, by: 2) {
+      for x in stride(from: minX, to: maxX, by: 2) {
+        if let rgb = sampleRGB(of: image, x: x, y: y) {
+          let luma = UInt8(
+            min(255, Int((0.299 * Double(rgb.r)) + (0.587 * Double(rgb.g)) + (0.114 * Double(rgb.b))))
+          )
+          if luma > highest {
+            highest = luma
+          }
+        }
+      }
+    }
+
+    return highest
+  }
+}
+
+private nonisolated final class MockLocationPlaceResolver: LocationPlaceResolving,
+  @unchecked Sendable
+{
+  private let placeName: String?
+  private let countBox = LockedValue<Int>(0)
+
+  init(placeName: String?) {
+    self.placeName = placeName
+  }
+
+  var callCount: Int {
+    return countBox.value
+  }
+
+  func resolvePlaceName(for location: CLLocation) async -> String? {
+    countBox.withLock { count in
+      count += 1
+    }
+    return placeName
+  }
 }
 
 // MARK: - Deterministic Mock Photo Library Controller

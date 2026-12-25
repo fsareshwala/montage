@@ -1,7 +1,9 @@
 import AVFoundation
 import CoreGraphics
+import CoreLocation
 import CoreMedia
 import Foundation
+import MapKit
 import Photos
 import UICompatibility
 import UIKit
@@ -1908,6 +1910,172 @@ public nonisolated final class PhotoAssetResourceCompatibility: Sendable {
     }
 
     return trimmed
+  }
+}
+
+// MARK: - Reverse Geocoding Compatibility
+
+/// Resolves human-readable place names from `CLLocation` coordinates for optional video stamps.
+public nonisolated protocol LocationPlaceResolving: Sendable {
+  func resolvePlaceName(for location: CLLocation) async -> String?
+}
+
+/// Single-API reverse geocoder using `MKReverseGeocodingRequest` on iOS 26+ and `CLGeocoder` on
+/// iOS 15–25 with a bounded `0.01°` coordinate-grid cache and timeout so offline merges never stall.
+public nonisolated final class ReverseGeocoderCompatibility: LocationPlaceResolving {
+  public static let shared = ReverseGeocoderCompatibility()
+
+  private struct CoordinateGridKey: Hashable, Sendable {
+    let latHundredths: Int
+    let lonHundredths: Int
+  }
+
+  private static let maxCacheEntries = 128
+
+  private let allowLiveLookupInTests: Bool
+  private let timeoutSeconds: TimeInterval
+  private let cache = LockedValue<[CoordinateGridKey: String]>([:])
+
+  init(allowLiveLookupInTests: Bool = false, timeoutSeconds: TimeInterval = 2.5) {
+    self.allowLiveLookupInTests = allowLiveLookupInTests
+    self.timeoutSeconds = max(0.05, timeoutSeconds)
+  }
+
+  public func resolvePlaceName(for location: CLLocation) async -> String? {
+    let coordinate = location.coordinate
+    guard
+      CLLocationCoordinate2DIsValid(coordinate),
+      coordinate.latitude.isFinite,
+      coordinate.longitude.isFinite
+    else {
+      return nil
+    }
+
+    let gridKey = CoordinateGridKey(
+      latHundredths: Int((coordinate.latitude * 100.0).rounded()),
+      lonHundredths: Int((coordinate.longitude * 100.0).rounded())
+    )
+    if let cached = cache.value[gridKey] {
+      return cached
+    }
+
+    if AppSettings.isRunningInTests, !allowLiveLookupInTests {
+      return nil
+    }
+
+    let timeoutMilliseconds = UInt64((timeoutSeconds * 1000.0).rounded())
+    let resolved: String? = await withTaskGroup(of: String?.self) { group in
+      group.addTask {
+        return await Self.performLookup(for: location)
+      }
+      group.addTask {
+        try? await TaskSleepCompatibility.shared.sleep(milliseconds: timeoutMilliseconds)
+        return nil
+      }
+
+      let firstResult = await group.next() ?? nil
+      group.cancelAll()
+      return firstResult
+    }
+
+    guard let resolved, !resolved.isEmpty else {
+      return nil
+    }
+
+    cache.withLock { storage in
+      if storage.count >= Self.maxCacheEntries {
+        storage.removeAll()
+      }
+
+      storage[gridKey] = resolved
+    }
+    return resolved
+  }
+
+  /// Formats `CLPlacemark` components into a concise city/region stamp label.
+  static func formattedPlaceName(
+    locality: String?,
+    subLocality: String?,
+    administrativeArea: String?,
+    country: String?
+  ) -> String? {
+    let cleanLocality = trimmedNonEmpty(locality)
+    let cleanSubLocality = trimmedNonEmpty(subLocality)
+    let cleanAdmin = trimmedNonEmpty(administrativeArea)
+    let cleanCountry = trimmedNonEmpty(country)
+
+    if let cleanLocality, let cleanAdmin {
+      if cleanLocality.caseInsensitiveCompare(cleanAdmin) == .orderedSame {
+        return cleanLocality
+      } else {
+        return "\(cleanLocality), \(cleanAdmin)"
+      }
+    }
+
+    if let cleanLocality {
+      return cleanLocality
+    }
+
+    if let cleanSubLocality, let cleanAdmin {
+      return "\(cleanSubLocality), \(cleanAdmin)"
+    }
+
+    if let cleanSubLocality {
+      return cleanSubLocality
+    }
+
+    if let cleanAdmin {
+      return cleanAdmin
+    }
+
+    return cleanCountry
+  }
+
+  private static func trimmedNonEmpty(_ value: String?) -> String? {
+    guard let value else {
+      return nil
+    }
+
+    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty {
+      return nil
+    } else {
+      return trimmed
+    }
+  }
+
+  private static func performLookup(for location: CLLocation) async -> String? {
+    if #available(iOS 26, *) {
+      guard let request = MKReverseGeocodingRequest(location: location) else {
+        return nil
+      }
+
+      guard let item = try? await request.mapItems.first else {
+        return nil
+      }
+
+      if let cityWithContext = trimmedNonEmpty(item.addressRepresentations?.cityWithContext) {
+        return cityWithContext
+      }
+
+      if let cityName = trimmedNonEmpty(item.addressRepresentations?.cityName) {
+        return cityName
+      }
+
+      return trimmedNonEmpty(item.name)
+    } else {
+      let geocoder = CLGeocoder()
+      guard let placemark = try? await geocoder.reverseGeocodeLocation(location).first else {
+        return nil
+      }
+
+      return formattedPlaceName(
+        locality: placemark.locality,
+        subLocality: placemark.subLocality,
+        administrativeArea: placemark.administrativeArea,
+        country: placemark.country
+      )
+    }
   }
 }
 

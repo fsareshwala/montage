@@ -23,6 +23,7 @@ struct AppSettingsTests {
     #expect(settings.defaultClipOrder == .selectionOrder)
     #expect(settings.transitionStyle == .none)
     #expect(settings.blurredBackgroundFillEnabled == true)
+    #expect(settings.dateAndLocationStampsEnabled == false)
     #expect(settings.deleteSourceClipsAfterMerge == false)
     #expect(settings.autoTrimEnabled == false)
     #expect(settings.autoTrimInterval == .thirtySeconds)
@@ -40,6 +41,7 @@ struct AppSettingsTests {
     hostSettings.defaultClipOrder = .chronological
     hostSettings.transitionStyle = .crossDissolve
     hostSettings.blurredBackgroundFillEnabled = false
+    hostSettings.dateAndLocationStampsEnabled = true
     hostSettings.deleteSourceClipsAfterMerge = true
     hostSettings.autoTrimEnabled = true
     hostSettings.autoTrimInterval = .fiveSeconds
@@ -50,6 +52,7 @@ struct AppSettingsTests {
     #expect(extensionSettings.defaultClipOrder == .chronological)
     #expect(extensionSettings.transitionStyle == .crossDissolve)
     #expect(extensionSettings.blurredBackgroundFillEnabled == false)
+    #expect(extensionSettings.dateAndLocationStampsEnabled == true)
     #expect(extensionSettings.deleteSourceClipsAfterMerge == true)
     #expect(extensionSettings.autoTrimEnabled == true)
     #expect(extensionSettings.autoTrimInterval == .fiveSeconds)
@@ -66,6 +69,7 @@ struct AppSettingsTests {
     defaults.set(ClipOrder.chronological.rawValue, forKey: "defaultClipOrder")
     defaults.set(TransitionStyle.slide.rawValue, forKey: "transitionStyle")
     defaults.set(false, forKey: "blurredBackgroundFillEnabled")
+    defaults.set(true, forKey: "dateAndLocationStampsEnabled")
     defaults.set(true, forKey: "deleteSourceClipsAfterMerge")
     defaults.set(true, forKey: "autoTrimEnabled")
     defaults.set(TrimInterval.fiveSeconds.rawValue, forKey: "autoTrimInterval")
@@ -75,6 +79,7 @@ struct AppSettingsTests {
     #expect(settings.defaultClipOrder == .chronological)
     #expect(settings.transitionStyle == .slide)
     #expect(settings.blurredBackgroundFillEnabled == false)
+    #expect(settings.dateAndLocationStampsEnabled == true)
     #expect(settings.deleteSourceClipsAfterMerge == true)
     #expect(settings.autoTrimEnabled == true)
     #expect(settings.autoTrimInterval == .fiveSeconds)
@@ -95,6 +100,7 @@ struct AppSettingsTests {
     defaults.set("unknown_order", forKey: "defaultClipOrder")
     defaults.set("unknown_style", forKey: "transitionStyle")
     defaults.removeObject(forKey: "blurredBackgroundFillEnabled")
+    defaults.removeObject(forKey: "dateAndLocationStampsEnabled")
     defaults.removeObject(forKey: "deleteSourceClipsAfterMerge")
     defaults.set(60, forKey: "autoTrimInterval")
 
@@ -103,6 +109,7 @@ struct AppSettingsTests {
     #expect(settings.defaultClipOrder == .selectionOrder)
     #expect(settings.transitionStyle == .none)
     #expect(settings.blurredBackgroundFillEnabled == true)
+    #expect(settings.dateAndLocationStampsEnabled == false)
     #expect(settings.deleteSourceClipsAfterMerge == false)
     #expect(settings.autoTrimInterval == .thirtySeconds)
 
@@ -120,6 +127,7 @@ struct AppSettingsTests {
     settings.defaultClipOrder = .chronological
     settings.transitionStyle = .dipToBlack
     settings.blurredBackgroundFillEnabled = false
+    settings.dateAndLocationStampsEnabled = true
     settings.deleteSourceClipsAfterMerge = true
     settings.autoTrimEnabled = true
     settings.autoTrimInterval = .fiveSeconds
@@ -130,14 +138,17 @@ struct AppSettingsTests {
     settings.defaultClipOrder = .selectionOrder
     settings.transitionStyle = .none
     settings.blurredBackgroundFillEnabled = true
+    settings.dateAndLocationStampsEnabled = false
     settings.autoTrimEnabled = false
 
     #expect(MergeConfiguration.transitionDuration == 0.5)
     #expect(snapshot.defaultClipOrder == .chronological)
     #expect(snapshot.withAutoTrimEnabled(false).defaultClipOrder == .chronological)
     #expect(snapshot.withAutoTrimEnabled(false).blurredBackgroundFillEnabled == false)
+    #expect(snapshot.withAutoTrimEnabled(false).dateAndLocationStampsEnabled == true)
     #expect(snapshot.transitionStyle == .dipToBlack)
     #expect(snapshot.blurredBackgroundFillEnabled == false)
+    #expect(snapshot.dateAndLocationStampsEnabled == true)
     #expect(snapshot.deleteSourceClipsAfterMerge == true)
     #expect(snapshot.autoTrimEnabled == true)
     #expect(snapshot.autoTrimInterval == .fiveSeconds)

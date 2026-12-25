@@ -105,10 +105,18 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   `<= 6.0` dB stay at `1.0` unity gain (preserving passthrough); spreads `> 6.0` dB attenuate clips
   `> 3.0` dB above the lower-median baseline by up to `-6.0` dB via `AVAudioMix` (15 ms boundary
   micro-ramps).
+- **Date and location stamps (Host App Setting — Default: OFF):** When `dateAndLocationStampsEnabled`
+  is ON, `ClipStampRenderer` renders each clip's formatted capture date and optional reverse-geocoded
+  place name (`ReverseGeocoderCompatibility` using `MKReverseGeocodingRequest` on iOS 26+ and
+  `CLGeocoder` on iOS 15–25 with a bounded `0.01°` coordinate-grid cache and `2.5s` timeout) inside a
+  subtle rounded translucent white-text pill in the bottom-left corner at `1.0` pixel scale (falling
+  back to date-only or location-only when one is absent, and skipping clips with neither). Renders
+  through the shared `BlurredFillVideoCompositor` path while keeping black bars intact when
+  `blurredBackgroundFillEnabled` is OFF.
 - **Passthrough fast path:** Requires matching dimensions, `preferredTransform`, video codec, color
   profile (`SDR` or uniform `HDR`), and audio presence/codec alongside `TransitionStyle.none`, no
-  Slo-Mo scaling, no manual per-clip trim, no outlier attenuation, and no Auto-Trim cut; preserves
-  track transform and otherwise falls back per `AGENTS.md §3`.
+  Slo-Mo scaling, no manual per-clip trim, no rendered date/location stamps, no outlier attenuation,
+  and no Auto-Trim cut; preserves track transform and otherwise falls back per `AGENTS.md §3`.
 - **Mismatch warning:** `ClipOrientationAudit` compares clips against Clip 1 (`portrait`,
   `landscape`, `square`), showing a non-blocking **Incompatible Orientations** banner (describing
   a blurred background or black bars per the active setting) and row highlights (amber tint, orange
@@ -272,14 +280,15 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   `host_settings` on sub-screen pop), and background refresh (leaving foreground-only `screen_view`
   files on disk, awaiting Firebase's worker queue, and rescheduling only if background-flushable
   records remain).
-- Emits 7 user properties (`pref_clip_order`, `pref_transition_style`, `pref_blurred_fill`,
-  `pref_auto_trim`, `pref_trim_interval`, `pref_source_cleanup`, `photo_auth_status`) and 24 events
-  covering host screens/settings/direct-merge/access/rating/links, sheet
-  opens/origins/timings/dismissals, warnings
+- Emits 8 user properties (`pref_clip_order`, `pref_transition_style`, `pref_blurred_fill`,
+  `pref_stamps_enabled`, `pref_auto_trim`, `pref_trim_interval`, `pref_source_cleanup`,
+  `photo_auth_status`) and 24 events covering host screens/settings/direct-merge/access/rating/links,
+  sheet opens/origins/timings/dismissals, warnings
   (`orientation`, `heavy_trim`, `single_clip_trim`), clip curation/trimming/previews/Auto-Trim,
   merge starts/outcomes (preset tiers `passthrough` / `highest_quality` / `1080p`, passthrough
-  eligibility/fallback, latency, trimmed duration, blurred-fill state, manually trimmed clip count,
-  date/location booleans without timestamps/GPS), source cleanup, and sanitized error categories.
+  eligibility/fallback, latency, trimmed duration, blurred-fill state, stamps state, manually
+  trimmed clip count, date/location booleans without timestamps/GPS), source cleanup, and sanitized
+  error categories.
 - `Shared/PrivacyInfo.xcprivacy` declares unlinked analytics (`ProductInteraction`,
   `CoarseLocation`, `DeviceID`, `PerformanceData`, `OtherDiagnosticData`) and Required Reason APIs
   (`UserDefaults`, `FileTimestamp`, `SystemBootTime`), mirrored in `PRIVACY.md`,

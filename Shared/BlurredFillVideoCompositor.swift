@@ -4,13 +4,253 @@ import CoreImage
 import CoreMedia
 import CoreVideo
 import Foundation
+import UIKit
 
-/// Per-track geometry metadata consumed by `BlurredFillVideoCompositor`.
+/// Formatted per-clip date and optional reverse-geocoded location text overlaid in the corner.
+public nonisolated struct ClipStampContent: Sendable, Equatable, Hashable {
+  public let dateLine: String?
+  public let locationLine: String?
+
+  public init?(
+    creationDate: Date?,
+    placeName: String?,
+    locale: Locale = .autoupdatingCurrent
+  ) {
+    let resolvedDateLine: String?
+    if let creationDate {
+      let formatted = creationDate.formatted(
+        Date.FormatStyle(date: .abbreviated, time: .omitted).locale(locale)
+      ).trimmingCharacters(in: .whitespacesAndNewlines)
+      if formatted.isEmpty {
+        resolvedDateLine = nil
+      } else {
+        resolvedDateLine = formatted
+      }
+    } else {
+      resolvedDateLine = nil
+    }
+
+    let resolvedLocationLine: String?
+    if let placeName {
+      let trimmed = placeName.trimmingCharacters(in: .whitespacesAndNewlines)
+      if trimmed.isEmpty {
+        resolvedLocationLine = nil
+      } else {
+        resolvedLocationLine = trimmed
+      }
+    } else {
+      resolvedLocationLine = nil
+    }
+
+    guard resolvedDateLine != nil || resolvedLocationLine != nil else {
+      return nil
+    }
+
+    self.dateLine = resolvedDateLine
+    self.locationLine = resolvedLocationLine
+  }
+}
+
+/// Renders resolution-independent corner stamp overlays at `1.0` pixel scale with a bounded cache
+/// so Share Extension memory remains well under 120 MB across repeated frames.
+nonisolated enum ClipStampRenderer {
+  private struct StampCacheKey: Hashable, Sendable {
+    let stamp: ClipStampContent
+    let canvasWidth: Int
+    let canvasHeight: Int
+  }
+
+  private static let maxCacheEntries = 32
+  private static let imageCache = LockedValue<[StampCacheKey: CIImage]>([:])
+
+  static func overlayImage(
+    for stamp: ClipStampContent,
+    outputSize: CGSize
+  ) -> CIImage? {
+    guard outputSize.width >= 16, outputSize.height >= 16 else {
+      return nil
+    }
+
+    let referenceDimension = min(outputSize.width, outputSize.height)
+    let margin = max(6.0, (referenceDimension * 0.042).rounded())
+    let cacheKey = StampCacheKey(
+      stamp: stamp,
+      canvasWidth: Int(outputSize.width.rounded()),
+      canvasHeight: Int(outputSize.height.rounded())
+    )
+
+    if let cached = imageCache.value[cacheKey] {
+      return cached.transformed(by: CGAffineTransform(translationX: margin, y: margin))
+    }
+
+    guard let rendered = renderStampImage(for: stamp, outputSize: outputSize, margin: margin) else {
+      return nil
+    }
+
+    imageCache.withLock { storage in
+      if storage.count >= maxCacheEntries {
+        storage.removeAll()
+      }
+
+      storage[cacheKey] = rendered
+    }
+    return rendered.transformed(by: CGAffineTransform(translationX: margin, y: margin))
+  }
+
+  private static func renderStampImage(
+    for stamp: ClipStampContent,
+    outputSize: CGSize,
+    margin: CGFloat
+  ) -> CIImage? {
+    let referenceDimension = min(outputSize.width, outputSize.height)
+    let dateFontSize = max(9.0, (referenceDimension * 0.032).rounded())
+    let locationFontSize = max(8.0, (dateFontSize * 0.85).rounded())
+    let horizontalPadding = max(5.0, (dateFontSize * 0.45).rounded())
+    let verticalPadding = max(3.0, (dateFontSize * 0.28).rounded())
+    let lineSpacing = max(1.0, (dateFontSize * 0.12).rounded())
+    let cornerRadius = max(4.0, (dateFontSize * 0.34).rounded())
+    let maxContentWidth = max(
+      24.0,
+      outputSize.width - (margin * 2.0) - (horizontalPadding * 2.0)
+    )
+
+    let paragraphStyle = NSMutableParagraphStyle()
+    paragraphStyle.lineBreakMode = .byTruncatingTail
+
+    let shadow = NSShadow()
+    shadow.shadowColor = UIColor(white: 0.0, alpha: 0.55)
+    shadow.shadowBlurRadius = max(1.5, dateFontSize * 0.12)
+    shadow.shadowOffset = CGSize(width: 0, height: 1)
+
+    let primaryFont = roundedFont(ofSize: dateFontSize, weight: .semibold)
+    let secondaryFont = roundedFont(ofSize: locationFontSize, weight: .medium)
+
+    var lines: [NSAttributedString] = []
+    if let dateLine = stamp.dateLine {
+      lines.append(
+        NSAttributedString(
+          string: dateLine,
+          attributes: [
+            .font: primaryFont,
+            .foregroundColor: UIColor.white,
+            .paragraphStyle: paragraphStyle,
+            .shadow: shadow,
+          ]
+        )
+      )
+    }
+
+    if let locationLine = stamp.locationLine {
+      let font: UIFont
+      let color: UIColor
+      if lines.isEmpty {
+        font = primaryFont
+        color = UIColor.white
+      } else {
+        font = secondaryFont
+        color = UIColor(white: 1.0, alpha: 0.90)
+      }
+
+      lines.append(
+        NSAttributedString(
+          string: locationLine,
+          attributes: [
+            .font: font,
+            .foregroundColor: color,
+            .paragraphStyle: paragraphStyle,
+            .shadow: shadow,
+          ]
+        )
+      )
+    }
+
+    guard !lines.isEmpty else {
+      return nil
+    }
+
+    var measuredSizes: [CGSize] = []
+    measuredSizes.reserveCapacity(lines.count)
+    var widestLine: CGFloat = 0
+    var totalTextHeight: CGFloat = 0
+
+    for (index, line) in lines.enumerated() {
+      let bounds = line.boundingRect(
+        with: CGSize(width: maxContentWidth, height: dateFontSize * 2.0),
+        options: [.usesLineFragmentOrigin, .usesFontLeading],
+        context: nil
+      ).integral
+      let lineSize = CGSize(
+        width: min(maxContentWidth, max(1.0, bounds.width)),
+        height: max(1.0, bounds.height)
+      )
+      measuredSizes.append(lineSize)
+      widestLine = max(widestLine, lineSize.width)
+      totalTextHeight += lineSize.height
+      if index > 0 {
+        totalTextHeight += lineSpacing
+      }
+    }
+
+    let boxWidth = ceil(widestLine + (horizontalPadding * 2.0))
+    let boxHeight = ceil(totalTextHeight + (verticalPadding * 2.0))
+    let boxSize = CGSize(width: boxWidth, height: boxHeight)
+
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1.0
+    format.opaque = false
+
+    let renderer = UIGraphicsImageRenderer(size: boxSize, format: format)
+    let uiImage = renderer.image { _ in
+      let pillRect = CGRect(origin: .zero, size: boxSize)
+      UIColor(white: 0.0, alpha: 0.36).setFill()
+      UIBezierPath(roundedRect: pillRect, cornerRadius: cornerRadius).fill()
+
+      var cursorY = verticalPadding
+      for (index, line) in lines.enumerated() {
+        let size = measuredSizes[index]
+        line.draw(in: CGRect(x: horizontalPadding, y: cursorY, width: size.width, height: size.height))
+        cursorY += size.height + lineSpacing
+      }
+    }
+
+    guard let cgImage = uiImage.cgImage else {
+      return nil
+    }
+
+    return CIImage(cgImage: cgImage)
+  }
+
+  private static func roundedFont(ofSize size: CGFloat, weight: UIFont.Weight) -> UIFont {
+    let baseFont = UIFont.systemFont(ofSize: size, weight: weight)
+    if let descriptor = baseFont.fontDescriptor.withDesign(.rounded) {
+      return UIFont(descriptor: descriptor, size: size)
+    } else {
+      return baseFont
+    }
+  }
+}
+
+/// Per-track geometry and optional corner stamp metadata consumed by `BlurredFillVideoCompositor`.
 nonisolated struct BlurredFillLayerSpec: Sendable, Equatable {
   let trackID: CMPersistentTrackID
   let naturalSize: CGSize
   let preferredTransform: CGAffineTransform
   let needsBackgroundFill: Bool
+  let stamp: ClipStampContent?
+
+  init(
+    trackID: CMPersistentTrackID,
+    naturalSize: CGSize,
+    preferredTransform: CGAffineTransform,
+    needsBackgroundFill: Bool,
+    stamp: ClipStampContent? = nil
+  ) {
+    self.trackID = trackID
+    self.naturalSize = naturalSize
+    self.preferredTransform = preferredTransform
+    self.needsBackgroundFill = needsBackgroundFill
+    self.stamp = stamp
+  }
 }
 
 /// Visual operation executed across an instruction's timeline span.
@@ -359,54 +599,63 @@ nonisolated final class BlurredFillVideoCompositor: NSObject,
 
     let foreground = clampedSource.transformed(by: foregroundCI).cropped(to: foregroundBounds)
 
+    let baseCard: CIImage
     if !layer.needsBackgroundFill {
-      return foreground.composited(over: blackCanvas).cropped(to: renderRect)
+      baseCard = foreground.composited(over: blackCanvas).cropped(to: renderRect)
+    } else {
+      let maxDimension = max(outputSize.width, outputSize.height)
+      let blurScale = min(1.0, max(0.05, Self.maxBlurWorkingDimension / max(1.0, maxDimension)))
+      let blurSize = CGSize(
+        width: max(2.0, (outputSize.width * blurScale).rounded()),
+        height: max(2.0, (outputSize.height * blurScale).rounded())
+      )
+      let blurRect = CGRect(origin: .zero, size: blurSize)
+
+      let backgroundTopLeft = VideoMergeEngine.aspectFillTransform(
+        naturalSize: sourceSize,
+        preferredTransform: layer.preferredTransform,
+        renderSize: blurSize
+      )
+      let backgroundCI = Self.topLeftToCoreImageTransform(
+        backgroundTopLeft,
+        sourceSize: sourceSize,
+        destinationSize: blurSize
+      )
+      let downscaledBackground = clampedSource.transformed(by: backgroundCI).cropped(to: blurRect)
+      let blurRadius = max(2.0, max(blurSize.width, blurSize.height) * Self.blurRadiusFraction)
+      let blurredDownscaled = downscaledBackground
+        .clampedToExtent()
+        .applyingFilter(
+          "CIGaussianBlur",
+          parameters: [kCIInputRadiusKey: blurRadius]
+        )
+        .cropped(to: blurRect)
+      let dimmedBackground = Self.applyBrightnessScale(
+        to: blurredDownscaled,
+        factor: Self.backgroundDimFactor,
+        cropTo: blurRect
+      )
+
+      let upscale = CGAffineTransform(
+        scaleX: outputSize.width / blurSize.width,
+        y: outputSize.height / blurSize.height
+      )
+      let background = dimmedBackground
+        .clampedToExtent()
+        .samplingLinear()
+        .transformed(by: upscale)
+        .cropped(to: renderRect)
+
+      baseCard = foreground.composited(over: background).cropped(to: renderRect)
     }
 
-    let maxDimension = max(outputSize.width, outputSize.height)
-    let blurScale = min(1.0, max(0.05, Self.maxBlurWorkingDimension / max(1.0, maxDimension)))
-    let blurSize = CGSize(
-      width: max(2.0, (outputSize.width * blurScale).rounded()),
-      height: max(2.0, (outputSize.height * blurScale).rounded())
-    )
-    let blurRect = CGRect(origin: .zero, size: blurSize)
+    if let stamp = layer.stamp,
+      let stampOverlay = ClipStampRenderer.overlayImage(for: stamp, outputSize: outputSize)
+    {
+      return stampOverlay.composited(over: baseCard).cropped(to: renderRect)
+    }
 
-    let backgroundTopLeft = VideoMergeEngine.aspectFillTransform(
-      naturalSize: sourceSize,
-      preferredTransform: layer.preferredTransform,
-      renderSize: blurSize
-    )
-    let backgroundCI = Self.topLeftToCoreImageTransform(
-      backgroundTopLeft,
-      sourceSize: sourceSize,
-      destinationSize: blurSize
-    )
-    let downscaledBackground = clampedSource.transformed(by: backgroundCI).cropped(to: blurRect)
-    let blurRadius = max(2.0, max(blurSize.width, blurSize.height) * Self.blurRadiusFraction)
-    let blurredDownscaled = downscaledBackground
-      .clampedToExtent()
-      .applyingFilter(
-        "CIGaussianBlur",
-        parameters: [kCIInputRadiusKey: blurRadius]
-      )
-      .cropped(to: blurRect)
-    let dimmedBackground = Self.applyBrightnessScale(
-      to: blurredDownscaled,
-      factor: Self.backgroundDimFactor,
-      cropTo: blurRect
-    )
-
-    let upscale = CGAffineTransform(
-      scaleX: outputSize.width / blurSize.width,
-      y: outputSize.height / blurSize.height
-    )
-    let background = dimmedBackground
-      .clampedToExtent()
-      .samplingLinear()
-      .transformed(by: upscale)
-      .cropped(to: renderRect)
-
-    return foreground.composited(over: background).cropped(to: renderRect)
+    return baseCard
   }
 
   private static func effectProgress(

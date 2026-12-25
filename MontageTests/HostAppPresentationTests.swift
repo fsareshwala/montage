@@ -93,6 +93,8 @@ struct HostAppPresentationTests {
     #expect(HostAppContent.defaultClipOrderTitle == "Default Clip Order")
     #expect(HostAppContent.blurredBackgroundFillTitle == "Blurred Background Fill")
     #expect(UIImage(systemName: "rectangle.inset.filled") != nil)
+    #expect(HostAppContent.dateAndLocationStampsTitle == "Date and Location Stamps")
+    #expect(UIImage(systemName: "mappin.and.ellipse") != nil)
     #expect(HostAppContent.sourceCleanupDescription.contains("Favorited items"))
     #expect(HostAppContent.sourceCleanupDescription.contains("albums"))
   }

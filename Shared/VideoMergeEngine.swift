@@ -259,6 +259,7 @@ public actor VideoMergeEngine {
   private let assetExporter: any VideoAssetExporting
   private let photoLibrary: any PhotoLibraryControlling
   private let livePhotoExtractor: any LivePhotoVideoExtracting
+  private let locationPlaceResolver: any LocationPlaceResolving
   private let thumbnailGenerator = VideoThumbnailGenerator.shared
   private let compositionBuilder = VideoCompositionBuilder.shared
   private let resourceCompatibility = PhotoAssetResourceCompatibility.shared
@@ -267,16 +268,19 @@ public actor VideoMergeEngine {
     self.assetExporter = VideoAssetExporter.shared
     self.photoLibrary = SystemPhotoLibraryController.shared
     self.livePhotoExtractor = LivePhotoVideoExtractor.shared
+    self.locationPlaceResolver = ReverseGeocoderCompatibility.shared
   }
 
   init(
     assetExporter: any VideoAssetExporting = VideoAssetExporter.shared,
     photoLibrary: any PhotoLibraryControlling = SystemPhotoLibraryController.shared,
-    livePhotoExtractor: any LivePhotoVideoExtracting = LivePhotoVideoExtractor.shared
+    livePhotoExtractor: any LivePhotoVideoExtracting = LivePhotoVideoExtractor.shared,
+    locationPlaceResolver: any LocationPlaceResolving = ReverseGeocoderCompatibility.shared
   ) {
     self.assetExporter = assetExporter
     self.photoLibrary = photoLibrary
     self.livePhotoExtractor = livePhotoExtractor
+    self.locationPlaceResolver = locationPlaceResolver
   }
 
   // MARK: - Loading Shared Clips
@@ -1194,6 +1198,17 @@ public actor VideoMergeEngine {
         renderSize: renderSize
       )
     }
+    let effectiveClipBackgroundFill = clipNeedsBackgroundFill.map { needsFill in
+      if configuration.blurredBackgroundFillEnabled {
+        return needsFill
+      } else {
+        return false
+      }
+    }
+    let clipStamps = try await resolveClipStamps(
+      for: clips,
+      enabled: configuration.dateAndLocationStampsEnabled
+    )
 
     let clipGains = try Self.measureOutlierAttenuationGains(
       for: trackInfos,
@@ -1210,7 +1225,8 @@ public actor VideoMergeEngine {
         in: composition,
         trackInfos: trackInfos,
         transforms: transforms,
-        clipNeedsBackgroundFill: clipNeedsBackgroundFill,
+        clipNeedsBackgroundFill: effectiveClipBackgroundFill,
+        clipStamps: clipStamps,
         clipGains: clipGains
       )
     } else {
@@ -1218,7 +1234,8 @@ public actor VideoMergeEngine {
         in: composition,
         trackInfos: trackInfos,
         transforms: transforms,
-        clipNeedsBackgroundFill: clipNeedsBackgroundFill,
+        clipNeedsBackgroundFill: effectiveClipBackgroundFill,
+        clipStamps: clipStamps,
         renderSize: renderSize,
         configuration: configuration,
         clipGains: clipGains
@@ -1295,15 +1312,21 @@ public actor VideoMergeEngine {
       primaryColorSpace = .automatic
     }
 
-    let usesBlurredFillCompositor =
+    let usesBlurredFill =
       configuration.blurredBackgroundFillEnabled
       && includedClipIndices.contains { index in
         return clipNeedsBackgroundFill[index]
       }
+    let usesStamps =
+      configuration.dateAndLocationStampsEnabled
+      && includedClipIndices.contains { index in
+        return clipStamps[index] != nil
+      }
+    let usesCustomCompositor = usesBlurredFill || usesStamps
 
     let videoComposition: AVVideoComposition
     let sdrFallbackVideoComposition: AVVideoComposition?
-    if usesBlurredFillCompositor {
+    if usesCustomCompositor {
       let primaryInstructions = builtTimeline.blurredFillInstructions.map { instruction in
         return instruction.withColorSpace(primaryColorSpace)
       }
@@ -1361,7 +1384,7 @@ public actor VideoMergeEngine {
       configuration: configuration,
       exportTimeRange: trimResult.exportTimeRange,
       needsAudioMix: needsAudioMix,
-      usesBlurredFillCompositor: usesBlurredFillCompositor
+      usesCustomCompositor: usesCustomCompositor
     )
 
     let manualTrimmedSeconds = clips.reduce(0.0) { partial, clip in
@@ -1534,19 +1557,44 @@ public actor VideoMergeEngine {
     return CMFormatDescriptionGetMediaSubType(description)
   }
 
+  private func resolveClipStamps(
+    for clips: [ClipItem],
+    enabled: Bool
+  ) async throws -> [ClipStampContent?] {
+    guard enabled else {
+      return Array(repeating: nil, count: clips.count)
+    }
+
+    var stamps: [ClipStampContent?] = []
+    stamps.reserveCapacity(clips.count)
+    for clip in clips {
+      try Task.checkCancellation()
+      let placeName: String?
+      if let location = clip.location {
+        placeName = await locationPlaceResolver.resolvePlaceName(for: location)
+      } else {
+        placeName = nil
+      }
+
+      stamps.append(ClipStampContent(creationDate: clip.creationDate, placeName: placeName))
+    }
+
+    return stamps
+  }
+
   private func isPassthroughEligible(
     trackInfos: [LoadedTrackInfo],
     configuration: MergeConfiguration,
     exportTimeRange: CMTimeRange?,
     needsAudioMix: Bool,
-    usesBlurredFillCompositor: Bool
+    usesCustomCompositor: Bool
   ) -> Bool {
     let hasManualTrim = trackInfos.contains { info in
       return info.isManuallyTrimmed
     }
     guard
       !hasManualTrim,
-      !usesBlurredFillCompositor,
+      !usesCustomCompositor,
       configuration.transitionStyle == .none,
       exportTimeRange == nil,
       !needsAudioMix,
@@ -1843,6 +1891,7 @@ public actor VideoMergeEngine {
     trackInfos: [LoadedTrackInfo],
     transforms: [CGAffineTransform],
     clipNeedsBackgroundFill: [Bool],
+    clipStamps: [ClipStampContent?],
     clipGains: [Float]
   ) async throws -> BuiltTrackTimeline {
     guard let compVideoTrack = addTracks(to: composition, mediaType: .video, count: 1).first else {
@@ -1905,7 +1954,8 @@ public actor VideoMergeEngine {
         trackID: compVideoTrack.trackID,
         naturalSize: trackInfos[index].naturalSize,
         preferredTransform: trackInfos[index].preferredTransform,
-        needsBackgroundFill: clipNeedsBackgroundFill[index]
+        needsBackgroundFill: clipNeedsBackgroundFill[index],
+        stamp: clipStamps[index]
       )
       blurredFillInstructions.append(
         BlurredFillVideoCompositionInstruction(
@@ -1969,6 +2019,7 @@ public actor VideoMergeEngine {
     trackInfos: [LoadedTrackInfo],
     transforms: [CGAffineTransform],
     clipNeedsBackgroundFill: [Bool],
+    clipStamps: [ClipStampContent?],
     renderSize: CGSize,
     configuration: MergeConfiguration,
     clipGains: [Float]
@@ -2087,7 +2138,8 @@ public actor VideoMergeEngine {
         trackID: videoTracks[lane].trackID,
         naturalSize: trackInfos[index].naturalSize,
         preferredTransform: trackInfos[index].preferredTransform,
-        needsBackgroundFill: clipNeedsBackgroundFill[index]
+        needsBackgroundFill: clipNeedsBackgroundFill[index],
+        stamp: clipStamps[index]
       )
 
       if CMTimeCompare(passEnd, passStart) > 0 {
@@ -2145,7 +2197,8 @@ public actor VideoMergeEngine {
         trackID: videoTracks[nextLane].trackID,
         naturalSize: trackInfos[index + 1].naturalSize,
         preferredTransform: trackInfos[index + 1].preferredTransform,
-        needsBackgroundFill: clipNeedsBackgroundFill[index + 1]
+        needsBackgroundFill: clipNeedsBackgroundFill[index + 1],
+        stamp: clipStamps[index + 1]
       )
 
       videoInstructions.append(

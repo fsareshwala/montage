@@ -77,6 +77,11 @@ washing out colors.
 Every saved video copies the first clip's capture date, time, and GPS coordinates so it stays in
 chronological order in Apple Photos.
 
+### Date and Location Stamps
+
+Optionally toggle **Date and Location Stamps** in the app (off by default) to overlay each clip's
+capture date and place name subtly in the bottom-left corner of the video and live preview.
+
 ### Auto-Trim and Single-Clip Trim
 
 Turn on Auto-Trim to cut outputs down to the nearest completed 5-, 15-, or 30-second mark with a

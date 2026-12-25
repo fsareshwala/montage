@@ -180,6 +180,7 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
   public let autoTrimEnabled: Bool
   public let autoTrimInterval: TrimInterval
   public let blurredBackgroundFillEnabled: Bool
+  public let dateAndLocationStampsEnabled: Bool
 
   public init(
     defaultClipOrder: ClipOrder = .selectionOrder,
@@ -187,7 +188,8 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
     deleteSourceClipsAfterMerge: Bool = false,
     autoTrimEnabled: Bool = false,
     autoTrimInterval: TrimInterval = .thirtySeconds,
-    blurredBackgroundFillEnabled: Bool = true
+    blurredBackgroundFillEnabled: Bool = true,
+    dateAndLocationStampsEnabled: Bool = false
   ) {
     self.defaultClipOrder = defaultClipOrder
     self.transitionStyle = transitionStyle
@@ -195,6 +197,7 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
     self.autoTrimEnabled = autoTrimEnabled
     self.autoTrimInterval = autoTrimInterval
     self.blurredBackgroundFillEnabled = blurredBackgroundFillEnabled
+    self.dateAndLocationStampsEnabled = dateAndLocationStampsEnabled
   }
 
   /// Computes the effective overlap duration for a boundary between two adjacent clips,
@@ -293,7 +296,8 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
       deleteSourceClipsAfterMerge: deleteSourceClipsAfterMerge,
       autoTrimEnabled: enabled,
       autoTrimInterval: autoTrimInterval,
-      blurredBackgroundFillEnabled: blurredBackgroundFillEnabled
+      blurredBackgroundFillEnabled: blurredBackgroundFillEnabled,
+      dateAndLocationStampsEnabled: dateAndLocationStampsEnabled
     )
   }
 
@@ -454,6 +458,7 @@ public final class AppSettings: ObservableObject {
     static let autoTrimEnabled = "autoTrimEnabled"
     static let autoTrimInterval = "autoTrimInterval"
     static let blurredBackgroundFillEnabled = "blurredBackgroundFillEnabled"
+    static let dateAndLocationStampsEnabled = "dateAndLocationStampsEnabled"
   }
 
   private let defaults: UserDefaults
@@ -495,6 +500,12 @@ public final class AppSettings: ObservableObject {
     }
   }
 
+  @Published public var dateAndLocationStampsEnabled: Bool {
+    didSet {
+      defaults.set(dateAndLocationStampsEnabled, forKey: Keys.dateAndLocationStampsEnabled)
+    }
+  }
+
   @Published public private(set) var completedMergeCount: Int
   @Published public private(set) var isRatingPromptDismissed: Bool
 
@@ -515,6 +526,7 @@ public final class AppSettings: ObservableObject {
     let autoTrimEnabled: Bool
     let autoTrimInterval: TrimInterval
     let blurredBackgroundFillEnabled: Bool
+    let dateAndLocationStampsEnabled: Bool
   }
 
   private static func loadStoredValues(from defaults: UserDefaults) -> StoredValues {
@@ -538,13 +550,16 @@ public final class AppSettings: ObservableObject {
       blurredBackgroundFillEnabled = true
     }
 
+    let dateAndLocationStampsEnabled = defaults.bool(forKey: Keys.dateAndLocationStampsEnabled)
+
     return StoredValues(
       defaultClipOrder: defaultClipOrder,
       transitionStyle: transitionStyle,
       deleteSourceClipsAfterMerge: deleteSourceClipsAfterMerge,
       autoTrimEnabled: autoTrimEnabled,
       autoTrimInterval: autoTrimInterval,
-      blurredBackgroundFillEnabled: blurredBackgroundFillEnabled
+      blurredBackgroundFillEnabled: blurredBackgroundFillEnabled,
+      dateAndLocationStampsEnabled: dateAndLocationStampsEnabled
     )
   }
 
@@ -572,6 +587,7 @@ public final class AppSettings: ObservableObject {
     self.autoTrimEnabled = stored.autoTrimEnabled
     self.autoTrimInterval = stored.autoTrimInterval
     self.blurredBackgroundFillEnabled = stored.blurredBackgroundFillEnabled
+    self.dateAndLocationStampsEnabled = stored.dateAndLocationStampsEnabled
     self.completedMergeCount = ratingStore.eventCount
     self.isRatingPromptDismissed = ratingStore.isDismissed
   }
@@ -601,6 +617,10 @@ public final class AppSettings: ObservableObject {
 
     if blurredBackgroundFillEnabled != stored.blurredBackgroundFillEnabled {
       blurredBackgroundFillEnabled = stored.blurredBackgroundFillEnabled
+    }
+
+    if dateAndLocationStampsEnabled != stored.dateAndLocationStampsEnabled {
+      dateAndLocationStampsEnabled = stored.dateAndLocationStampsEnabled
     }
 
     let latestMergeCount = ratingPromptStore.eventCount
@@ -641,7 +661,8 @@ public final class AppSettings: ObservableObject {
       deleteSourceClipsAfterMerge: deleteSourceClipsAfterMerge,
       autoTrimEnabled: autoTrimEnabled,
       autoTrimInterval: autoTrimInterval,
-      blurredBackgroundFillEnabled: blurredBackgroundFillEnabled
+      blurredBackgroundFillEnabled: blurredBackgroundFillEnabled,
+      dateAndLocationStampsEnabled: dateAndLocationStampsEnabled
     )
   }
 }
