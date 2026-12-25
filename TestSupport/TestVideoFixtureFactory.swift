@@ -13,6 +13,8 @@ import UniformTypeIdentifiers
 enum TestVideoFixtureFactory {
   private static let defaultAudioSampleRate: Double = 44_100
   private static let audioChunkSize = 4_410  // 0.1s chunks at 44.1 kHz
+  private static let readinessPollMilliseconds = 15
+  private static let readinessPollLeewayMilliseconds = 5
   private static let writeWatchdogSeconds: TimeInterval = 20.0
   private static let cancelGraceSeconds: TimeInterval = 2.0
   private static let maxTimeoutRetries = 1
@@ -407,8 +409,9 @@ enum TestVideoFixtureFactory {
   }
 
   /// Coordinates `AVAssetWriter` multi-track sample pumping and `finishWriting` finalization on a
-  /// single serial dispatch queue while running overall and cancellation-grace watchdogs on an
-  /// independent timer queue so wedged `FigAssetWriter` / `H264SW` callbacks never block resumption.
+  /// single serial dispatch queue, pairing `requestMediaDataWhenReady` with a repeating readiness
+  /// poll timer on `queue` (so dropped edge-triggered `AVFCore` KVO notifications never stall
+  /// writes) while running overall and cancellation-grace watchdogs on an independent timer queue.
   nonisolated final class SerialWriterCoordinator: @unchecked Sendable {
     private let writer: AVAssetWriter
     private let stagingURL: URL
@@ -426,6 +429,8 @@ enum TestVideoFixtureFactory {
     private let audioFormatDescription: CMAudioFormatDescription?
     private let watchdogSeconds: TimeInterval
     private let cancelGraceSeconds: TimeInterval
+    private let readinessPollMilliseconds: Int
+    private let registerReadinessCallbacks: Bool
     private let finishWritingHook: (@Sendable (@escaping @Sendable () -> Void) -> Void)?
     private let queue = DispatchQueue(label: "TestVideoFixtureFactory.writer")
     private let watchdogQueue = DispatchQueue(label: "TestVideoFixtureFactory.watchdog")
@@ -435,11 +440,13 @@ enum TestVideoFixtureFactory {
     private var pendingResult: Result<Void, any Error>?
     private var hasResumed = false
     private var isTaskCancelled = false
+    private var lastProgressSummary = "not-started"
     private var overallWatchdogItem: DispatchWorkItem?
     private var cancelGraceItem: DispatchWorkItem?
 
     // Accessed exclusively on `queue`.
     private var statusObservation: NSKeyValueObservation?
+    private var readinessPollTimer: DispatchSourceTimer?
     private var frameIndex = 0
     private var audioOffset = 0
     private var videoMarkedFinished = false
@@ -464,6 +471,8 @@ enum TestVideoFixtureFactory {
       audioFormatDescription: CMAudioFormatDescription?,
       watchdogSeconds: TimeInterval,
       cancelGraceSeconds: TimeInterval,
+      readinessPollMilliseconds: Int = TestVideoFixtureFactory.readinessPollMilliseconds,
+      registerReadinessCallbacks: Bool = true,
       finishWritingHook: (@Sendable (@escaping @Sendable () -> Void) -> Void)? = nil
     ) {
       self.writer = writer
@@ -482,12 +491,19 @@ enum TestVideoFixtureFactory {
       self.audioFormatDescription = audioFormatDescription
       self.watchdogSeconds = max(0.01, watchdogSeconds)
       self.cancelGraceSeconds = max(0.01, cancelGraceSeconds)
+      self.readinessPollMilliseconds = max(1, readinessPollMilliseconds)
+      self.registerReadinessCallbacks = registerReadinessCallbacks
       self.finishWritingHook = finishWritingHook
       if audioInput == nil {
         self.audioMarkedFinished = true
       } else {
         self.audioMarkedFinished = false
       }
+    }
+
+    deinit {
+      readinessPollTimer?.cancel()
+      statusObservation?.invalidate()
     }
 
     func start(with continuation: CheckedContinuation<Void, any Error>) {
@@ -566,9 +582,23 @@ enum TestVideoFixtureFactory {
       watchdogQueue.asyncAfter(deadline: .now() + cancelGraceSeconds, execute: item)
     }
 
+    private func updateProgressSummary(_ summary: String) {
+      continuationLock.lock()
+      lastProgressSummary = summary
+      continuationLock.unlock()
+    }
+
+    private func currentProgressSummary() -> String {
+      continuationLock.lock()
+      let summary = lastProgressSummary
+      continuationLock.unlock()
+      return summary
+    }
+
     private func handleOverallWatchdogTimeout() {
+      let summary = currentProgressSummary()
       let timeoutError = FixtureError.writerTimedOut(
-        "Timed out after \(watchdogSeconds)s waiting for AVAssetWriter"
+        "Timed out after \(watchdogSeconds)s waiting for AVAssetWriter (\(summary))"
       )
       let didWin = resumeContinuationOnce(with: .failure(timeoutError))
       if didWin {
@@ -621,15 +651,45 @@ enum TestVideoFixtureFactory {
         return
       }
 
-      videoInput.requestMediaDataWhenReady(on: queue) { [weak self] in
-        self?.pumpOnQueue()
-      }
+      startReadinessPollTimerOnQueue()
 
-      if let audioInput, !audioMarkedFinished {
-        audioInput.requestMediaDataWhenReady(on: queue) { [weak self] in
+      if registerReadinessCallbacks {
+        videoInput.requestMediaDataWhenReady(on: queue) { [weak self] in
           self?.pumpOnQueue()
         }
+
+        if let audioInput, !audioMarkedFinished {
+          audioInput.requestMediaDataWhenReady(on: queue) { [weak self] in
+            self?.pumpOnQueue()
+          }
+        }
+      } else {
+        pumpOnQueue()
       }
+    }
+
+    private func startReadinessPollTimerOnQueue() {
+      dispatchPrecondition(condition: .onQueue(queue))
+      guard readinessPollTimer == nil else {
+        return
+      }
+
+      // AVFCore's -[AVAssetWriterInputWritingHelper requestMediaDataWhenReadyOnQueue:usingBlock:]
+      // registers its internal KVO observer for "readyForMoreMediaData" asynchronously with
+      // options: 0 (edge-triggered, no initial re-check). Keep a lightweight resumed timer on
+      // `queue` while pumping so a false -> true readiness edge occurring before KVO registration
+      // completes (or coalesced under TSan / CI contention) still re-polls and drains inputs.
+      let timer = DispatchSource.makeTimerSource(queue: queue)
+      timer.schedule(
+        deadline: .now() + .milliseconds(readinessPollMilliseconds),
+        repeating: .milliseconds(readinessPollMilliseconds),
+        leeway: .milliseconds(TestVideoFixtureFactory.readinessPollLeewayMilliseconds)
+      )
+      timer.setEventHandler { [weak self] in
+        self?.pumpOnQueue()
+      }
+      readinessPollTimer = timer
+      timer.resume()
     }
 
     private func handleWriterStatusChange() {
@@ -689,7 +749,7 @@ enum TestVideoFixtureFactory {
 
         if videoMarkedFinished, audioMarkedFinished {
           pumpStopped = true
-          invalidateStatusObservationOnQueue()
+          invalidateObserversOnQueue()
           beginFinishWritingOnQueue()
           return
         }
@@ -709,6 +769,9 @@ enum TestVideoFixtureFactory {
         }
 
         if !canAppendVideo, !canAppendAudio {
+          updateProgressSummary(
+            "parked frames=\(frameIndex)/\(totalFrames) audio=\(audioOffset)/\(totalAudioSamples)"
+          )
           return
         }
 
@@ -778,6 +841,9 @@ enum TestVideoFixtureFactory {
 
     private func beginFinishWritingOnQueue() {
       dispatchPrecondition(condition: .onQueue(queue))
+      updateProgressSummary(
+        "finishWriting frames=\(frameIndex)/\(totalFrames) audio=\(audioOffset)/\(totalAudioSamples)"
+      )
       if let finishWritingHook {
         finishWritingHook { [weak self] in
           self?.handleFinishWritingCompletion()
@@ -802,7 +868,7 @@ enum TestVideoFixtureFactory {
       }
 
       hasTerminatedOnQueue = true
-      invalidateStatusObservationOnQueue()
+      invalidateObserversOnQueue()
 
       if currentTaskIsCancelled() {
         try? FileManager.default.removeItem(at: stagingURL)
@@ -832,7 +898,7 @@ enum TestVideoFixtureFactory {
 
       hasTerminatedOnQueue = true
       pumpStopped = true
-      invalidateStatusObservationOnQueue()
+      invalidateObserversOnQueue()
 
       if writer.status == .writing {
         writer.cancelWriting()
@@ -849,7 +915,7 @@ enum TestVideoFixtureFactory {
 
       hasTerminatedOnQueue = true
       pumpStopped = true
-      invalidateStatusObservationOnQueue()
+      invalidateObserversOnQueue()
 
       if writer.status == .writing {
         writer.cancelWriting()
@@ -867,8 +933,10 @@ enum TestVideoFixtureFactory {
       _ = resumeContinuationOnce(with: .failure(effectiveError))
     }
 
-    private func invalidateStatusObservationOnQueue() {
+    private func invalidateObserversOnQueue() {
       dispatchPrecondition(condition: .onQueue(queue))
+      readinessPollTimer?.cancel()
+      readinessPollTimer = nil
       statusObservation?.invalidate()
       statusObservation = nil
     }
@@ -945,7 +1013,7 @@ enum TestVideoFixtureFactory {
     return buffer
   }
 
-  private static func makePCMFormatDescription(
+  static func makePCMFormatDescription(
     sampleRate: Double
   ) throws -> CMAudioFormatDescription {
     var asbd = AudioStreamBasicDescription(

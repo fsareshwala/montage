@@ -3505,6 +3505,141 @@ extension MediaPipelineTests.CompatibilityLayerTests {
       }
     }
   }
+
+  @Test("SerialWriterCoordinator fallback readiness timer drains multi-track writes without KVO callbacks and under concurrent 120fps load")
+  func serialWriterCoordinatorDrainsMissedReadinessEdgesAndConcurrentHighFrameRateWrites()
+    async throws
+  {
+    let tempDir = try TestVideoFixtureFactory.makeTempDirectory(
+      named: "SerialWriterReadinessFallbackTests"
+    )
+    defer {
+      try? FileManager.default.removeItem(at: tempDir)
+    }
+
+    // 1. Deterministic missed-KVO simulation: disable requestMediaDataWhenReady registration
+    //    entirely so only SerialWriterCoordinator's fallback DispatchSourceTimer re-polls
+    //    isReadyForMoreMediaData across 120 video frames (120 fps) + 1.0s of 44.1 kHz audio.
+    var pixelBufferOut: CVPixelBuffer?
+    let attrs: [CFString: Any] = [
+      kCVPixelBufferCGImageCompatibilityKey: true,
+      kCVPixelBufferCGBitmapContextCompatibilityKey: true,
+      kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+    ]
+    let bufferStatus = CVPixelBufferCreate(
+      kCFAllocatorDefault,
+      160,
+      90,
+      kCVPixelFormatType_32BGRA,
+      attrs as CFDictionary,
+      &pixelBufferOut
+    )
+    #expect(bufferStatus == kCVReturnSuccess)
+    let pixelBuffer = try #require(pixelBufferOut)
+
+    let fallbackURL = tempDir.appendingPathComponent("timer_only_multitrack.mov")
+    let fallbackWriter = try AVAssetWriter(outputURL: fallbackURL, fileType: .mov)
+    let videoSettings: [String: Any] = [
+      AVVideoCodecKey: AVVideoCodecType.h264,
+      AVVideoWidthKey: 160,
+      AVVideoHeightKey: 90,
+      AVVideoCompressionPropertiesKey: [
+        AVVideoAllowFrameReorderingKey: false,
+      ],
+    ]
+    let audioSettings: [String: Any] = [
+      AVFormatIDKey: kAudioFormatMPEG4AAC,
+      AVNumberOfChannelsKey: 1,
+      AVSampleRateKey: 44_100,
+      AVEncoderBitRateKey: 64_000,
+    ]
+    let fallbackVideoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+    let fallbackAdaptor = AVAssetWriterInputPixelBufferAdaptor(
+      assetWriterInput: fallbackVideoInput,
+      sourcePixelBufferAttributes: nil
+    )
+    let fallbackAudioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
+    let audioFormat = try TestVideoFixtureFactory.makePCMFormatDescription(sampleRate: 44_100)
+
+    fallbackWriter.add(fallbackVideoInput)
+    fallbackWriter.add(fallbackAudioInput)
+    #expect(fallbackWriter.startWriting() == true)
+    fallbackWriter.startSession(atSourceTime: .zero)
+
+    let timerOnlyCoordinator = TestVideoFixtureFactory.SerialWriterCoordinator(
+      writer: fallbackWriter,
+      stagingURL: fallbackURL,
+      videoInput: fallbackVideoInput,
+      adaptor: fallbackAdaptor,
+      audioInput: fallbackAudioInput,
+      pixelBuffer: pixelBuffer,
+      totalFrames: 120,
+      frameStep: 1,
+      videoTimescale: 120,
+      audioSampleRate: 44_100,
+      totalAudioSamples: 44_100,
+      audioStartOffsetSamples: 0,
+      audioSineAmplitude: 0.2,
+      audioFormatDescription: audioFormat,
+      watchdogSeconds: 20.0,
+      cancelGraceSeconds: 1.0,
+      readinessPollMilliseconds: 5,
+      registerReadinessCallbacks: false
+    )
+
+    try await withCheckedThrowingContinuation {
+      (continuation: CheckedContinuation<Void, any Error>) in
+      timerOnlyCoordinator.start(with: continuation)
+    }
+
+    let timerOnlyAsset = AVURLAsset(url: fallbackURL)
+    let timerOnlyVideoTracks = try await timerOnlyAsset.loadTracks(withMediaType: .video)
+    let timerOnlyAudioTracks = try await timerOnlyAsset.loadTracks(withMediaType: .audio)
+    let timerOnlyDuration = try await timerOnlyAsset.load(.duration)
+    #expect(timerOnlyVideoTracks.count == 1)
+    #expect(timerOnlyAudioTracks.count == 1)
+    #expect(abs(timerOnlyDuration.seconds - 1.0) < 0.1)
+
+    // 2. End-to-end stress: repeated concurrent waves of high-frame-count (120 fps, audio-enabled)
+    //    multi-track TestVideoFixtureFactory.makeVideo writes saturating VTCompressionSession
+    //    readiness transitions across parallel serial writer queues.
+    for wave in 0..<2 {
+      let urls = try await withThrowingTaskGroup(of: URL.self) { group -> [URL] in
+        for slot in 0..<4 {
+          let filename = "hfr_w\(wave)_s\(slot).mov"
+          group.addTask {
+            return try await TestVideoFixtureFactory.makeVideo(
+              in: tempDir,
+              filename: filename,
+              size: CGSize(width: 160, height: 90),
+              duration: 1.0,
+              fps: 120,
+              includeAudio: true,
+              audioSineAmplitude: 0.25
+            )
+          }
+        }
+
+        var collected: [URL] = []
+        for try await url in group {
+          collected.append(url)
+        }
+
+        return collected
+      }
+
+      #expect(urls.count == 4)
+      for url in urls {
+        let asset = AVURLAsset(url: url)
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        let duration = try await asset.load(.duration)
+        #expect(videoTracks.count == 1)
+        #expect(audioTracks.count == 1)
+        #expect(abs(duration.seconds - 1.0) < 0.1)
+      }
+    }
+  }
 }
 
 private actor PreviewRebuildTestEngine: VideoMerging {
