@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**Effective Date:** December 19, 2026
+**Effective Date:** December 25, 2026
 
 Your privacy is our priority. Montage is designed to combine and trim your video clips and Live
 Photos locally on your device. Montage requires no user account, operates no developer servers, and
@@ -12,7 +12,8 @@ filenames, capture dates, or GPS coordinates.
 All media processing—including video and Live Photo merging, orientation normalization, Slo-Mo
 speed-ramp and HDR/SDR color handling, audio loudness analysis and muting, transitions, previews,
 auto-trimming, and embedded or PhotoKit metadata preservation—happens entirely on your device using
-Apple's AVFoundation and PhotoKit frameworks. Your saved preferences are stored locally in
+Apple's AVFoundation and PhotoKit frameworks. Your saved preferences—along with a non-personal
+completed-merge count and dismissal flag for the optional in-app rating card—are stored locally in
 Montage's shared App Group UserDefaults container so both the app and the Share Sheet can read
 them. Selected clips and temporary exports are staged locally inside that App Group container
 (excluded from iCloud backups) and deleted automatically when a clip is removed, when your save
@@ -64,9 +65,9 @@ solely for the unlinked product analytics and diagnostics described above. No pe
 video or audio content, thumbnails, filenames, capture timestamps, or GPS coordinates are ever sent
 to Google Analytics. Details on how Google processes data are available in Google's Privacy Policy
 at [https://policies.google.com/privacy](https://policies.google.com/privacy). Tapping optional
-links in the app—such as GitHub for source code or issue reports, or the Apple App Store under
-Other Apps from the Developer—opens those external destinations under their respective privacy
-policies.
+links in the app—such as GitHub for source code or issue reports, or the Apple App Store to rate
+Montage or view apps under Other Apps from the Developer—opens those external destinations under
+their respective privacy policies.
 
 ## 6. Changes to This Policy
 

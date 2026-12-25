@@ -187,6 +187,7 @@ struct AnalyticsTests {
       .photoAccessBannerShown(status: .limited),
       .openSystemSettingsTapped(status: .denied),
       .aboutActionTapped(.privacyPolicy),
+      .ratingPromptAction(action: .rateTapped, completedMergeCount: 3),
       .otherAppTapped(appName: "Forecash"),
       .hostSelectVideosTapped,
       .shareSheetOpened(
@@ -302,10 +303,10 @@ struct AnalyticsTests {
   @Test("Every AnalyticsEvent and AnalyticsUserProperty conforms to GA4 naming and size limits")
   func eventAndUserPropertySchemaConformsToGA4Limits() {
     let events = Self.sampleEventsCoveringAllCases
-    #expect(events.count == 22)
+    #expect(events.count == 23)
 
     let uniqueEventNames = Set(events.map(\.name))
-    #expect(uniqueEventNames.count == 22)
+    #expect(uniqueEventNames.count == 23)
 
     for event in events {
       #expect(event.name.count <= AnalyticsEvent.maxNameLength)
@@ -347,6 +348,11 @@ struct AnalyticsTests {
     for aboutAction in AnalyticsAboutAction.allCases {
       #expect(Self.isValidGA4Identifier(aboutAction.rawValue))
       #expect(aboutAction.rawValue.count <= AnalyticsParameterValue.maxStringLength)
+    }
+
+    for ratingAction in RatingPromptAction.allCases {
+      #expect(Self.isValidGA4Identifier(ratingAction.rawValue))
+      #expect(ratingAction.rawValue.count <= AnalyticsParameterValue.maxStringLength)
     }
   }
 

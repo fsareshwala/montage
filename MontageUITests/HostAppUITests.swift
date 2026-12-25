@@ -29,6 +29,13 @@ final class HostAppUITests: XCTestCase {
       "'Privacy Policy' row should be visible in About section."
     )
 
+    let rateAppRow = app.buttons["Rate on the App Store"].firstMatch
+    scrollIntoView(rateAppRow, in: app)
+    XCTAssertTrue(
+      rateAppRow.waitForExistence(timeout: 3),
+      "'Rate on the App Store' row should be visible in About section."
+    )
+
     privacyRow.tap()
     XCTAssertTrue(
       app.navigationBars["Privacy Policy"].waitForExistence(timeout: 5),

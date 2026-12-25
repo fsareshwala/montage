@@ -17,8 +17,9 @@ clips into one montage from the Photos Share Sheet or host app—no timeline edi
 ## 3. Core Architectural Invariants
 
 - **Shared Code & Persistence:** Both targets share folder-synced `Shared/`
-  (`montage.xcodeproj/project.xcproj`), link `ios-shared` (`OtherApps`, `UICompatibility`), and
-  store preferences in `UserDefaults(suiteName: "group.com.sareshwala.faraaz.montage")`.
+  (`montage.xcodeproj/project.xcproj`), link `ios-shared` (`AppRating`, `OtherApps`,
+  `UICompatibility`), and store preferences in
+  `UserDefaults(suiteName: "group.com.sareshwala.faraaz.montage")`.
 - **Strict UI Separation:**
   - **Share Extension & Merge Sheet:** Storyboardless `NSExtensionPrincipalClass`
     (`ShareViewController`) + `ShareExtensionViewModel` (`docs/FEATURES.md §1`), scoped strictly to

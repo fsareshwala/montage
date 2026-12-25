@@ -25,6 +25,9 @@ struct AppSettingsTests {
     #expect(settings.deleteSourceClipsAfterMerge == false)
     #expect(settings.autoTrimEnabled == false)
     #expect(settings.autoTrimInterval == .thirtySeconds)
+    #expect(settings.completedMergeCount == 0)
+    #expect(settings.isRatingPromptDismissed == false)
+    #expect(settings.shouldShowRatingPrompt == false)
   }
 
   @Test("Changes persist across separate AppSettings instances sharing UserDefaults")
@@ -211,5 +214,50 @@ struct AppSettingsTests {
       ]
     )
     #expect(ClipOrder.chronological.sorted([newer]).map(\.id) == [newer.id])
+  }
+
+  @Test("Rating prompt becomes eligible at 3 completed merges, syncs across reload, and dismisses permanently")
+  func ratingPromptMilestoneAndDismissalPersistence() {
+    let (defaults, suiteName) = makeIsolatedDefaults()
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let extensionSettings = AppSettings(defaults: defaults)
+    let hostSettings = AppSettings(defaults: defaults)
+
+    #expect(AppSettings.requiredMergesForRatingPrompt == 3)
+    #expect(hostSettings.shouldShowRatingPrompt == false)
+
+    #expect(extensionSettings.recordCompletedMerge() == 1)
+    #expect(extensionSettings.shouldShowRatingPrompt == false)
+
+    #expect(extensionSettings.recordCompletedMerge() == 2)
+    hostSettings.reload()
+    #expect(hostSettings.completedMergeCount == 2)
+    #expect(hostSettings.shouldShowRatingPrompt == false)
+
+    #expect(extensionSettings.recordCompletedMerge() == 3)
+    #expect(extensionSettings.shouldShowRatingPrompt == true)
+
+    hostSettings.reload()
+    #expect(hostSettings.completedMergeCount == 3)
+    #expect(hostSettings.isRatingPromptDismissed == false)
+    #expect(hostSettings.shouldShowRatingPrompt == true)
+
+    hostSettings.dismissRatingPrompt()
+    #expect(hostSettings.isRatingPromptDismissed == true)
+    #expect(hostSettings.shouldShowRatingPrompt == false)
+
+    // Subsequent merges or reloads must never resurrect a dismissed rating prompt.
+    #expect(extensionSettings.recordCompletedMerge() == 4)
+    extensionSettings.reload()
+    #expect(extensionSettings.isRatingPromptDismissed == true)
+    #expect(extensionSettings.shouldShowRatingPrompt == false)
+
+    let freshHostSettings = AppSettings(defaults: defaults)
+    #expect(freshHostSettings.completedMergeCount == 4)
+    #expect(freshHostSettings.isRatingPromptDismissed == true)
+    #expect(freshHostSettings.shouldShowRatingPrompt == false)
   }
 }

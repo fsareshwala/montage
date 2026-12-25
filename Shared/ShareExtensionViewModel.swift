@@ -1122,6 +1122,7 @@ final class ShareExtensionViewModel: ObservableObject {
           )
         )
 
+        self.settings.recordCompletedMerge()
         self.hasFinalizedSession = true
         self.stopSessionHeartbeatLoop()
         self.mergePhase = .completed

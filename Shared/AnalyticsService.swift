@@ -383,9 +383,16 @@ public nonisolated enum MergeSessionOrigin: String, Sendable, Equatable, CaseIte
 /// Actions available inside the Host App's "About" section.
 public nonisolated enum AnalyticsAboutAction: String, Sendable, Equatable, CaseIterable {
   case privacyPolicy = "privacy_policy"
+  case rateApp = "rate_app"
   case shareMontage = "share_montage"
   case bugsOrFeatureRequests = "bugs_or_feature_requests"
   case sourceCode = "source_code"
+}
+
+/// User interactions with the Host App's inline App Store rating prompt card.
+public nonisolated enum RatingPromptAction: String, Sendable, Equatable, CaseIterable {
+  case rateTapped = "rate_tapped"
+  case dismissed = "dismissed"
 }
 
 /// High-level Share Sheet session mode determined after initial clips finish loading.
@@ -633,6 +640,7 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
   case photoAccessBannerShown(status: PHAuthorizationStatus)
   case openSystemSettingsTapped(status: PHAuthorizationStatus)
   case aboutActionTapped(AnalyticsAboutAction)
+  case ratingPromptAction(action: RatingPromptAction, completedMergeCount: Int)
   case otherAppTapped(appName: String)
   case hostSelectVideosTapped
 
@@ -703,6 +711,8 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
       return "open_system_settings_tapped"
     case .aboutActionTapped:
       return "about_action_tapped"
+    case .ratingPromptAction:
+      return "rating_prompt_action"
     case .otherAppTapped:
       return "tap_other_app"
     case .hostSelectVideosTapped:
@@ -768,6 +778,12 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
     case .aboutActionTapped(let action):
       return [
         "action": .string(action.rawValue),
+      ]
+
+    case .ratingPromptAction(let action, let completedMergeCount):
+      return [
+        "action": .string(action.rawValue),
+        "completed_merge_count": .int(max(0, completedMergeCount)),
       ]
 
     case .otherAppTapped(let appName):

@@ -2238,6 +2238,56 @@ struct ShareExtensionViewModelTests {
       )
     }
   }
+
+  @Test("Completed merges increment shared rating counter while failed merges do not")
+  func completedMergesIncrementRatingCounter() async {
+    let (settings, cleanup) = makeIsolatedSettings()
+    defer {
+      cleanup()
+    }
+
+    let clip1 = makeClip(name: "rate_clip1", duration: 5.0)
+    let clip2 = makeClip(name: "rate_clip2", duration: 6.0)
+
+    let failingEngine = MockVideoMergeEngine(
+      initialClips: [clip1, clip2],
+      mergeError: VideoMergeError.exportFailed("disk full")
+    )
+    let failingViewModel = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: failingEngine,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+    await failingViewModel.loadSharedClips()
+    await failingViewModel.startMerge()?.value
+
+    #expect(settings.completedMergeCount == 0)
+    #expect(settings.shouldShowRatingPrompt == false)
+
+    for expectedCount in 1...3 {
+      let engine = MockVideoMergeEngine(initialClips: [clip1, clip2])
+      let viewModel = ShareExtensionViewModel(
+        extensionItems: [NSExtensionItem()],
+        settings: settings,
+        engine: engine,
+        completionDismissDelayMilliseconds: 0,
+        onCancel: {},
+        onComplete: {}
+      )
+      await viewModel.loadSharedClips()
+      await viewModel.startMerge()?.value
+
+      #expect(settings.completedMergeCount == expectedCount)
+      if expectedCount < AppSettings.requiredMergesForRatingPrompt {
+        #expect(settings.shouldShowRatingPrompt == false)
+      } else {
+        #expect(settings.shouldShowRatingPrompt == true)
+      }
+    }
+  }
 }
 
 private nonisolated struct ClosureAnalyticsLogger: AnalyticsLogging {

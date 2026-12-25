@@ -97,9 +97,16 @@ struct HostAppPresentationTests {
 
   @Test("HostAppContent external links point to valid App Store and GitHub HTTPS URLs")
   func externalLinksAreValidHTTPS() {
+    #expect(HostAppContent.rateAppTitle == "Rate on the App Store")
+    #expect(HostAppContent.appStoreURL == DeveloperAppInfo.montage.appStoreURL)
+    #expect(HostAppContent.writeReviewURL == DeveloperAppInfo.montage.writeReviewURL)
     #expect(HostAppContent.appStoreURL.scheme == "https")
     #expect(HostAppContent.appStoreURL.host == "apps.apple.com")
     #expect(HostAppContent.appStoreURL.absoluteString.hasSuffix("/id6837926533"))
+    #expect(HostAppContent.writeReviewURL.scheme == "https")
+    #expect(HostAppContent.writeReviewURL.host == "apps.apple.com")
+    #expect(HostAppContent.writeReviewURL.absoluteString.contains("/id6837926533"))
+    #expect(HostAppContent.writeReviewURL.query == "action=write-review")
     #expect(HostAppContent.githubURL.scheme == "https")
     #expect(HostAppContent.githubURL.host == "github.com")
     #expect(HostAppContent.issuesURL.scheme == "https")
@@ -206,13 +213,116 @@ struct HostAppPresentationTests {
     }
   }
 
+  @Test("Rating prompt card and About Rate on the App Store actions dismiss prompt, log analytics, and return write-review URL")
+  @MainActor
+  func ratingActionsDismissPromptAndLogAnalytics() {
+    let suiteA = "com.sareshwala.faraaz.montage.tests.host.rate.\(UUID().uuidString)"
+    let defaultsA = UserDefaults(suiteName: suiteA)!
+    defaultsA.removePersistentDomain(forName: suiteA)
+    defer {
+      defaultsA.removePersistentDomain(forName: suiteA)
+    }
+
+    let settingsA = AppSettings(defaults: defaultsA)
+    _ = settingsA.recordCompletedMerge()
+    _ = settingsA.recordCompletedMerge()
+    _ = settingsA.recordCompletedMerge()
+    #expect(settingsA.shouldShowRatingPrompt == true)
+
+    let recorderA = LockedRecorder<AnalyticsEvent>()
+    let loggerA = HostPresentationAnalyticsLogger(recorder: recorderA)
+    let cardReviewURL = ContentView.handleRatingPromptRateTap(
+      settings: settingsA,
+      analytics: loggerA
+    )
+    #expect(cardReviewURL == HostAppContent.writeReviewURL)
+    #expect(settingsA.shouldShowRatingPrompt == false)
+    #expect(settingsA.isRatingPromptDismissed == true)
+    #expect(
+      recorderA.snapshot() == [
+        .ratingPromptAction(action: .rateTapped, completedMergeCount: 3)
+      ]
+    )
+
+    let suiteB = "com.sareshwala.faraaz.montage.tests.host.dismiss.\(UUID().uuidString)"
+    let defaultsB = UserDefaults(suiteName: suiteB)!
+    defaultsB.removePersistentDomain(forName: suiteB)
+    defer {
+      defaultsB.removePersistentDomain(forName: suiteB)
+    }
+
+    let settingsB = AppSettings(defaults: defaultsB)
+    for _ in 0..<4 {
+      _ = settingsB.recordCompletedMerge()
+    }
+
+    let recorderB = LockedRecorder<AnalyticsEvent>()
+    let loggerB = HostPresentationAnalyticsLogger(recorder: recorderB)
+    ContentView.handleRatingPromptDismiss(settings: settingsB, analytics: loggerB)
+    #expect(settingsB.shouldShowRatingPrompt == false)
+    #expect(
+      recorderB.snapshot() == [
+        .ratingPromptAction(action: .dismissed, completedMergeCount: 4)
+      ]
+    )
+
+    let suiteC = "com.sareshwala.faraaz.montage.tests.host.about.\(UUID().uuidString)"
+    let defaultsC = UserDefaults(suiteName: suiteC)!
+    defaultsC.removePersistentDomain(forName: suiteC)
+    defer {
+      defaultsC.removePersistentDomain(forName: suiteC)
+    }
+
+    let settingsC = AppSettings(defaults: defaultsC)
+    let recorderC = LockedRecorder<AnalyticsEvent>()
+    let loggerC = HostPresentationAnalyticsLogger(recorder: recorderC)
+    let aboutReviewURL = ContentView.handleAboutRateAppTap(
+      settings: settingsC,
+      analytics: loggerC
+    )
+    #expect(aboutReviewURL == HostAppContent.writeReviewURL)
+    #expect(settingsC.isRatingPromptDismissed == true)
+    for _ in 0..<3 {
+      _ = settingsC.recordCompletedMerge()
+    }
+
+    #expect(settingsC.shouldShowRatingPrompt == false)
+    #expect(recorderC.snapshot() == [.aboutActionTapped(.rateApp)])
+  }
+
   @Test("Host app views host cleanly in UIHostingController")
   @MainActor
   func hostAppViewsRenderSafely() {
+    let suiteName = "com.sareshwala.faraaz.montage.tests.host.render.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defaults.removePersistentDomain(forName: suiteName)
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let eligibleSettings = AppSettings(defaults: defaults)
+    for _ in 0..<AppSettings.requiredMergesForRatingPrompt {
+      _ = eligibleSettings.recordCompletedMerge()
+    }
+
     expectRendersSafely(ContentView(), in: CGSize(width: 390, height: 844))
+    expectRendersSafely(
+      ContentView(settings: eligibleSettings),
+      in: CGSize(width: 390, height: 844)
+    )
     expectRendersSafely(PrivacyPolicyView(), in: CGSize(width: 390, height: 844))
     expectRendersSafely(Form { OtherAppsView() }, in: CGSize(width: 390, height: 400))
   }
+}
+
+private struct HostPresentationAnalyticsLogger: AnalyticsLogging {
+  let recorder: LockedRecorder<AnalyticsEvent>
+
+  func log(_ event: AnalyticsEvent) {
+    recorder.record(event)
+  }
+
+  func setUserProperty(_ property: AnalyticsUserProperty) {}
 }
 
 private final class BundleToken {}

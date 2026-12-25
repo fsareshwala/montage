@@ -1,3 +1,4 @@
+import AppRating
 import OtherApps
 import Photos
 import PhotosUI
@@ -113,6 +114,12 @@ enum HostAppContent {
   static let statusSectionTitle = "Status"
   static let openSettingsButtonTitle = "Open Settings"
 
+  static let ratingPromptTitle = "Enjoying Montage?"
+  static let ratingPromptMessage =
+    "If Montage saved you time joining clips, a quick App Store rating helps others find it."
+  static let ratingPromptRateButtonTitle = "Rate on App Store"
+  static let ratingPromptDismissButtonTitle = "Not Now"
+
   static let howItWorksSectionTitle = "How It Works"
   static let selectVideosButtonTitle = "Select Videos to Merge"
 
@@ -151,6 +158,7 @@ enum HostAppContent {
 
   static let aboutSectionTitle = "About"
   static let privacyPolicyTitle = "Privacy Policy"
+  static let rateAppTitle = "Rate on the App Store"
   static let shareMontageTitle = "Share Montage"
   static let shareMontageMessage =
     "Check out Montage, the easiest way to merge clips from Photos!"
@@ -161,7 +169,18 @@ enum HostAppContent {
 
   static let otherAppsSectionTitle = "Other Apps from the Developer"
 
-  static let appStoreURL = URL(string: "https://apps.apple.com/app/id6837926533")!
+  static var appInfo: DeveloperAppInfo {
+    DeveloperAppsCatalog.app() ?? .montage
+  }
+
+  static var appStoreURL: URL {
+    appInfo.appStoreURL!
+  }
+
+  static var writeReviewURL: URL {
+    appInfo.writeReviewURL!
+  }
+
   static let githubURL = URL(string: "https://github.com/fsareshwala/montage")!
   static let issuesURL = URL(string: "https://github.com/fsareshwala/montage/issues")!
 
@@ -172,6 +191,10 @@ enum HostAppContent {
       introText,
       statusSectionTitle,
       openSettingsButtonTitle,
+      ratingPromptTitle,
+      ratingPromptMessage,
+      ratingPromptRateButtonTitle,
+      ratingPromptDismissButtonTitle,
       howItWorksSectionTitle,
       selectVideosButtonTitle,
       settingsSectionTitle,
@@ -185,6 +208,7 @@ enum HostAppContent {
       trimIntervalTitle,
       aboutSectionTitle,
       privacyPolicyTitle,
+      rateAppTitle,
       shareMontageTitle,
       shareMontageMessage,
       bugsOrFeatureRequestsTitle,
@@ -205,7 +229,7 @@ enum HostAppContent {
 /// All preferences persist immediately to the shared App Group `UserDefaults`
 /// so the Share Extension reads them automatically.
 struct ContentView: View {
-  @StateObject private var settings = AppSettings()
+  @StateObject private var settings: AppSettings
   @State private var photoAuthStatus: PHAuthorizationStatus = Self.initialPhotoAuthStatus()
   @State private var lastLoggedBannerStatus: PHAuthorizationStatus?
   @State private var isShowingHostVideoPicker = false
@@ -218,7 +242,11 @@ struct ContentView: View {
 
   private let analytics: any AnalyticsLogging
 
-  init(analytics: (any AnalyticsLogging)? = nil) {
+  init(
+    settings: AppSettings? = nil,
+    analytics: (any AnalyticsLogging)? = nil
+  ) {
+    _settings = StateObject(wrappedValue: settings ?? AppSettings())
     if let analytics {
       self.analytics = analytics
     } else if AppSettings.isRunningInTests || AppSettings.isRunningInPreviews {
@@ -248,6 +276,10 @@ struct ContentView: View {
           photoAccessSection
         }
 
+        if settings.shouldShowRatingPrompt {
+          ratingPromptSection
+        }
+
         howItWorksSection
         settingsSection
         aboutSection
@@ -258,6 +290,10 @@ struct ContentView: View {
       .animation(
         AnimationCompatibility.shared.snappy(duration: 0.25),
         value: settings.autoTrimEnabled
+      )
+      .animation(
+        AnimationCompatibility.shared.snappy(duration: 0.25),
+        value: settings.shouldShowRatingPrompt
       )
       .compatibleSensoryFeedback(.selection, trigger: settings.defaultClipOrder)
       .compatibleSensoryFeedback(.selection, trigger: settings.transitionStyle)
@@ -358,6 +394,35 @@ struct ContentView: View {
     .padding(.vertical, 4)
   }
 
+  // MARK: - Rating Prompt
+
+  private var ratingPromptSection: some View {
+    Section {
+      RatingPromptCardView(
+        title: HostAppContent.ratingPromptTitle,
+        message: HostAppContent.ratingPromptMessage,
+        rateButtonTitle: HostAppContent.ratingPromptRateButtonTitle,
+        dismissButtonTitle: HostAppContent.ratingPromptDismissButtonTitle,
+        onRate: {
+          let reviewURL = Self.handleRatingPromptRateTap(
+            settings: settings,
+            analytics: analytics
+          )
+          openURL(reviewURL)
+        },
+        onDismiss: {
+          Self.handleRatingPromptDismiss(
+            settings: settings,
+            analytics: analytics
+          )
+        }
+      )
+      .listRowInsets(EdgeInsets())
+      .listRowBackground(Color.clear)
+      .listRowSeparator(.hidden)
+    }
+  }
+
   // MARK: - Section 2: How It Works
 
   private var howItWorksSection: some View {
@@ -450,6 +515,19 @@ struct ContentView: View {
         SettingActionLabel(
           title: HostAppContent.privacyPolicyTitle,
           systemImage: SystemSymbolCompatibility.shared.privacyPolicy
+        )
+      }
+
+      Button {
+        let reviewURL = Self.handleAboutRateAppTap(
+          settings: settings,
+          analytics: analytics
+        )
+        openURL(reviewURL)
+      } label: {
+        SettingActionLabel(
+          title: HostAppContent.rateAppTitle,
+          systemImage: "star"
         )
       }
 
@@ -690,6 +768,34 @@ struct ContentView: View {
         previousValue: previousText
       )
     )
+  }
+
+  static func handleRatingPromptRateTap(
+    settings: AppSettings,
+    analytics: any AnalyticsLogging
+  ) -> URL {
+    let mergeCount = settings.completedMergeCount
+    settings.dismissRatingPrompt()
+    analytics.log(.ratingPromptAction(action: .rateTapped, completedMergeCount: mergeCount))
+    return HostAppContent.writeReviewURL
+  }
+
+  static func handleRatingPromptDismiss(
+    settings: AppSettings,
+    analytics: any AnalyticsLogging
+  ) {
+    let mergeCount = settings.completedMergeCount
+    settings.dismissRatingPrompt()
+    analytics.log(.ratingPromptAction(action: .dismissed, completedMergeCount: mergeCount))
+  }
+
+  static func handleAboutRateAppTap(
+    settings: AppSettings,
+    analytics: any AnalyticsLogging
+  ) -> URL {
+    settings.dismissRatingPrompt()
+    analytics.log(.aboutActionTapped(.rateApp))
+    return HostAppContent.writeReviewURL
   }
 
   private func refreshState(logScreenView: Bool) {

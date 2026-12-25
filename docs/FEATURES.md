@@ -186,26 +186,44 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   `ShareExtensionViewModelTests.swift`, `VideoMergeEngineTests.swift`),
   `MontageUITests/PhotosShareSheetUITests.swift`.
 
-### 7. Host App Photo Access Status, About, and Other Apps Sections
+### 7. Host App Photo Access Status, Rating Prompt, About, and Other Apps Sections
 
 - Defers Photo Library permission until Save. `PhotoAccessPresentation` hides **Status** for
   `.notDetermined` / `.authorized` and shows neutral guidance (+ **Open Settings** for `.limited` /
   `.denied`) otherwise.
-- Host `Form` includes `About` (`Privacy Policy`, `Share Montage` sharing
-  `HostAppContent.appStoreURL` (`https://apps.apple.com/app/id6837926533`), `Bugs or Feature
-  Requests`, `Source Code` — explicit `Color.primary` titles with accent icons) and
+- **Milestone App Store rating card (`RatingPromptCardView` & `RatingPromptStore` via `ios-shared`
+  `AppRating`):** Every completed merge or single-clip trim (`ShareExtensionViewModel.startMerge`)
+  increments `completedMergeCount` in the shared App Group `UserDefaults` via `AppSettings`. Once
+  `completedMergeCount >= 3` and `!isRatingPromptDismissed`, `ContentView` displays a dismissible
+  inline `RatingPromptCardView` Rich Card above **How It Works** (**Rate on App Store** opens
+  `HostAppContent.writeReviewURL` derived from `DeveloperAppInfo.writeReviewURL`, marks the prompt
+  dismissed, and logs `.ratingPromptAction(action: .rateTapped, ...)`; **Not Now** / `xmark` marks
+  the prompt dismissed and logs `.ratingPromptAction(action: .dismissed, ...)`).
+- Host `Form` includes `About` (`Privacy Policy`, `Rate on the App Store` opening
+  `HostAppContent.writeReviewURL` (`?action=write-review`) while marking `RatingPromptStore`
+  dismissed and logging `.aboutActionTapped(.rateApp)`, `Share Montage` sharing
+  `HostAppContent.appStoreURL` from `DeveloperAppInfo.montage`, `Bugs or Feature Requests`,
+  `Source Code` — explicit `Color.primary` titles with accent icons) and
   `Other Apps from the Developer` (`Forecash`, `Clean Dial`). `PrivacyPolicyView.policyText`
   (verbatim-synced with `PRIVACY.md` in `HostAppPresentationTests`) covers on-device processing, App
-  Group temp staging/cleanup (`§1`), `PHPicker` vs. save-time PhotoKit matching (Slo-Mo/Live Photo
-  iCloud Photos downloads, `§5` Favorite/album protection), MIT source verification, `§9`
-  `FirebaseAnalyticsCore` telemetry / app-instance ID / IP-derived region + Google Privacy Policy
-  link, and GitHub Issues contact.
+  Group temp staging/cleanup and non-personal merge-count/rating-dismissal flags (`§1`, `§7`),
+  `PHPicker` vs. save-time PhotoKit matching (Slo-Mo/Live Photo iCloud Photos downloads, `§5`
+  Favorite/album protection), MIT source verification, `§9` `FirebaseAnalyticsCore` telemetry /
+  app-instance ID / IP-derived region + Google Privacy Policy link, App Store rating/cross-promo
+  links, and GitHub Issues contact.
 - **Rationale:** Meets App Store Guideline 5.1.1(iv) without pressuring Limited Access users;
   explicit `Color.primary` prevents SwiftUI `.primary` from inheriting `Button` / `ShareLink` tint
-  inside `Form` so rows match `NavigationLink`.
-- **Files:** `Montage/` (`ContentView.swift`, `PrivacyPolicyView.swift`), `PRIVACY.md`,
-  `Shared/UICompatibility.swift`, `MontageTests/HostAppPresentationTests.swift`, `ios-shared`
-  (`OtherApps`, `UICompatibility`).
+  inside `Form` so rows match `NavigationLink`. Hosting an app-controlled inline rating card in
+  `ContentView` (backed by App Group merge counts) and using `?action=write-review` avoids iOS Share
+  Extension URL/`requestReview` sandbox blocks, preserves the Share Sheet's `1.1s` auto-dismiss
+  flow, and guarantees neither the milestone prompt nor **Rate on the App Store** is silently
+  suppressed by StoreKit throttling.
+- **Files:** `Montage/` (`ContentView.swift`, `PrivacyPolicyView.swift`), `Shared/`
+  (`AppSettings.swift`, `ShareExtensionViewModel.swift`, `AnalyticsService.swift`,
+  `UICompatibility.swift`), `PRIVACY.md`, `MontageTests/` (`AppSettingsTests.swift`,
+  `HostAppPresentationTests.swift`, `ShareExtensionViewModelTests.swift`, `AnalyticsTests.swift`),
+  `MontageUITests/HostAppUITests.swift`, `ios-shared` (`AppRating`, `OtherApps`,
+  `UICompatibility`).
 
 ### 8. Automated Release Versioning & App Store Connect Submission
 
@@ -238,8 +256,9 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   files on disk, awaiting Firebase's worker queue, and rescheduling only if background-flushable
   records remain).
 - Emits 6 user properties (`pref_clip_order`, `pref_transition_style`, `pref_auto_trim`,
-  `pref_trim_interval`, `pref_source_cleanup`, `photo_auth_status`) and 22 events covering host
-  screens/settings/direct-merge/access/links, sheet opens/origins/timings/dismissals, warnings
+  `pref_trim_interval`, `pref_source_cleanup`, `photo_auth_status`) and 23 events covering host
+  screens/settings/direct-merge/access/rating/links, sheet opens/origins/timings/dismissals,
+  warnings
   (`orientation`, `heavy_trim`, `single_clip_trim`), clip curation/previews/Auto-Trim, merge
   starts/outcomes (preset tiers `passthrough` / `highest_quality` / `1080p`, passthrough
   eligibility/fallback, latency, trimmed duration, date/location booleans without timestamps/GPS),

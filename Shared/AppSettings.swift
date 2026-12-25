@@ -1,3 +1,4 @@
+import AppRating
 import Combine
 import CoreMedia
 import Foundation
@@ -398,6 +399,9 @@ public final class AppSettings: ObservableObject {
   /// App Group identifier matching both targets' entitlements.
   public nonisolated static let appGroupIdentifier = "group.com.sareshwala.faraaz.montage"
 
+  /// Minimum completed merges or single-clip trims required before showing the rating card.
+  public nonisolated static let requiredMergesForRatingPrompt = 3
+
   /// Indicates whether the current process is running inside Xcode SwiftUI Previews.
   public nonisolated static var isRunningInPreviews: Bool {
     return ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1"
@@ -428,6 +432,7 @@ public final class AppSettings: ObservableObject {
   }
 
   private let defaults: UserDefaults
+  private let ratingPromptStore: RatingPromptStore
 
   @Published public var defaultClipOrder: ClipOrder {
     didSet {
@@ -457,6 +462,19 @@ public final class AppSettings: ObservableObject {
     didSet {
       defaults.set(autoTrimInterval.rawValue, forKey: Keys.autoTrimInterval)
     }
+  }
+
+  @Published public private(set) var completedMergeCount: Int
+  @Published public private(set) var isRatingPromptDismissed: Bool
+
+  /// Whether the user has completed enough merges to see the inline App Store rating card
+  /// and has not permanently dismissed or acted on it.
+  public var shouldShowRatingPrompt: Bool {
+    if isRatingPromptDismissed {
+      return false
+    }
+
+    return completedMergeCount >= Self.requiredMergesForRatingPrompt
   }
 
   private struct StoredValues {
@@ -501,6 +519,11 @@ public final class AppSettings: ObservableObject {
     }
 
     self.defaults = suite
+    let ratingStore = RatingPromptStore(
+      userDefaults: suite,
+      minimumEventCount: Self.requiredMergesForRatingPrompt
+    )
+    self.ratingPromptStore = ratingStore
 
     let stored = Self.loadStoredValues(from: suite)
     self.defaultClipOrder = stored.defaultClipOrder
@@ -508,6 +531,8 @@ public final class AppSettings: ObservableObject {
     self.deleteSourceClipsAfterMerge = stored.deleteSourceClipsAfterMerge
     self.autoTrimEnabled = stored.autoTrimEnabled
     self.autoTrimInterval = stored.autoTrimInterval
+    self.completedMergeCount = ratingStore.eventCount
+    self.isRatingPromptDismissed = ratingStore.isDismissed
   }
 
   /// Re-reads all values from the shared App Group UserDefaults store.
@@ -531,6 +556,35 @@ public final class AppSettings: ObservableObject {
 
     if autoTrimInterval != stored.autoTrimInterval {
       autoTrimInterval = stored.autoTrimInterval
+    }
+
+    let latestMergeCount = ratingPromptStore.eventCount
+    if completedMergeCount != latestMergeCount {
+      completedMergeCount = latestMergeCount
+    }
+
+    let latestDismissed = ratingPromptStore.isDismissed
+    if isRatingPromptDismissed != latestDismissed {
+      isRatingPromptDismissed = latestDismissed
+    }
+  }
+
+  /// Increments the persisted completed-merge count in the shared App Group store.
+  @discardableResult
+  public func recordCompletedMerge() -> Int {
+    let updatedCount = ratingPromptStore.recordCompletedEvent()
+    if completedMergeCount != updatedCount {
+      completedMergeCount = updatedCount
+    }
+
+    return updatedCount
+  }
+
+  /// Permanently marks the inline App Store rating prompt as dismissed.
+  public func dismissRatingPrompt() {
+    ratingPromptStore.markDismissed()
+    if !isRatingPromptDismissed {
+      isRatingPromptDismissed = true
     }
   }
 
