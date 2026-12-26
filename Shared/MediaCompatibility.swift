@@ -26,6 +26,43 @@ public nonisolated protocol VideoAssetExporting: Sendable {
     fileType: AVFileType,
     onProgress: @escaping @Sendable (Double) -> Void
   ) async throws
+
+  func export(
+    composition: AVComposition,
+    presetName: String,
+    videoComposition: AVVideoComposition?,
+    audioMix: AVAudioMix?,
+    timeRange: CMTimeRange?,
+    metadata: [AVMetadataItem],
+    outputURL: URL,
+    fileType: AVFileType,
+    onProgress: @escaping @Sendable (Double) -> Void
+  ) async throws
+}
+
+extension VideoAssetExporting {
+  public nonisolated func export(
+    composition: AVComposition,
+    presetName: String,
+    videoComposition: AVVideoComposition?,
+    audioMix: AVAudioMix?,
+    timeRange: CMTimeRange?,
+    metadata: [AVMetadataItem],
+    outputURL: URL,
+    fileType: AVFileType,
+    onProgress: @escaping @Sendable (Double) -> Void
+  ) async throws {
+    try await export(
+      composition: composition,
+      presetName: presetName,
+      videoComposition: videoComposition,
+      audioMix: audioMix,
+      timeRange: timeRange,
+      outputURL: outputURL,
+      fileType: fileType,
+      onProgress: onProgress
+    )
+  }
 }
 
 /// Single-API exporter for `AVComposition` assets that hides the difference between
@@ -39,6 +76,7 @@ public nonisolated final class VideoAssetExporter: VideoAssetExporting {
     let videoComposition: AVVideoComposition?
     let audioMix: AVAudioMix?
     let timeRange: CMTimeRange?
+    let metadata: [AVMetadataItem]
     let outputURL: URL
     let fileType: AVFileType
   }
@@ -104,6 +142,30 @@ public nonisolated final class VideoAssetExporter: VideoAssetExporting {
     fileType: AVFileType,
     onProgress: @escaping @Sendable (Double) -> Void
   ) async throws {
+    try await export(
+      composition: composition,
+      presetName: presetName,
+      videoComposition: videoComposition,
+      audioMix: audioMix,
+      timeRange: timeRange,
+      metadata: [],
+      outputURL: outputURL,
+      fileType: fileType,
+      onProgress: onProgress
+    )
+  }
+
+  public func export(
+    composition: AVComposition,
+    presetName: String,
+    videoComposition: AVVideoComposition?,
+    audioMix: AVAudioMix?,
+    timeRange: CMTimeRange?,
+    metadata: [AVMetadataItem],
+    outputURL: URL,
+    fileType: AVFileType,
+    onProgress: @escaping @Sendable (Double) -> Void
+  ) async throws {
     try Task.checkCancellation()
     let request = ExportRequest(
       composition: composition,
@@ -111,6 +173,7 @@ public nonisolated final class VideoAssetExporter: VideoAssetExporting {
       videoComposition: videoComposition,
       audioMix: audioMix,
       timeRange: timeRange,
+      metadata: metadata,
       outputURL: outputURL,
       fileType: fileType
     )
@@ -196,6 +259,10 @@ public nonisolated final class VideoAssetExporter: VideoAssetExporting {
     session.videoComposition = request.videoComposition
     session.audioMix = request.audioMix
     session.shouldOptimizeForNetworkUse = false
+    if !request.metadata.isEmpty {
+      session.metadata = request.metadata
+    }
+
     if let timeRange = request.timeRange {
       session.timeRange = timeRange
     }
@@ -518,6 +585,10 @@ private actor ModernExportSessionActor {
     session.videoComposition = request.videoComposition
     session.audioMix = request.audioMix
     session.shouldOptimizeForNetworkUse = false
+    if !request.metadata.isEmpty {
+      session.metadata = request.metadata
+    }
+
     if let timeRange = request.timeRange {
       session.timeRange = timeRange
     }
@@ -2422,6 +2493,23 @@ public nonisolated protocol StaticPhotoVideoExtracting: Sendable {
     index: Int,
     destinationDirectory: URL
   ) async throws -> StaticPhotoExtractedSource?
+  func extractStaticPhoto(
+    fromImageFileURL imageFileURL: URL,
+    originalFilename: String,
+    index: Int,
+    destinationDirectory: URL
+  ) async throws -> StaticPhotoExtractedSource?
+}
+
+extension StaticPhotoVideoExtracting {
+  public nonisolated func extractStaticPhoto(
+    fromImageFileURL imageFileURL: URL,
+    originalFilename: String,
+    index: Int,
+    destinationDirectory: URL
+  ) async throws -> StaticPhotoExtractedSource? {
+    return nil
+  }
 }
 
 /// Default `StaticPhotoVideoExtracting` implementation using ImageIO downsampling, EXIF/GPS
@@ -2517,6 +2605,20 @@ public nonisolated final class StaticPhotoVideoExtractor: StaticPhotoVideoExtrac
 
     return try await encodeCarrierVideo(
       fromImageFileURL: tempSourceURL,
+      originalFilename: originalFilename,
+      index: index,
+      destinationDirectory: destinationDirectory
+    )
+  }
+
+  public func extractStaticPhoto(
+    fromImageFileURL imageFileURL: URL,
+    originalFilename: String,
+    index: Int,
+    destinationDirectory: URL
+  ) async throws -> StaticPhotoExtractedSource? {
+    return try await encodeCarrierVideo(
+      fromImageFileURL: imageFileURL,
       originalFilename: originalFilename,
       index: index,
       destinationDirectory: destinationDirectory

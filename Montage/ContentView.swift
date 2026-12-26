@@ -245,6 +245,7 @@ enum HostAppContent {
     }
 
     strings.append(contentsOf: PresetEditorContent.allUserFacingStrings)
+    strings.append(contentsOf: ShortcutContent.allUserFacingStrings)
 
     return strings
   }

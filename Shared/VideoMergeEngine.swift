@@ -140,6 +140,64 @@ public nonisolated struct PreviewCompositionSpec: @unchecked Sendable {
   }
 }
 
+/// Output summary returned after a headless Apple Shortcuts merge finishes exporting.
+public nonisolated struct HeadlessMergeOutput: Sendable {
+  public let outputURL: URL
+  public let outputDuration: TimeInterval
+  public let clipCount: Int
+  public let staticPhotoCount: Int
+  public let trimmedDuration: TimeInterval
+  public let exportPreset: ExportPresetKind
+  public let wasPassthroughEligible: Bool
+  public let usedFallbackPreset: Bool
+  public let exportDurationMilliseconds: Int
+  public let preservedCreationDate: Bool
+  public let preservedLocation: Bool
+
+  public init(
+    outputURL: URL,
+    outputDuration: TimeInterval,
+    clipCount: Int,
+    staticPhotoCount: Int,
+    trimmedDuration: TimeInterval,
+    exportPreset: ExportPresetKind,
+    wasPassthroughEligible: Bool,
+    usedFallbackPreset: Bool,
+    exportDurationMilliseconds: Int,
+    preservedCreationDate: Bool,
+    preservedLocation: Bool
+  ) {
+    self.outputURL = outputURL
+    self.outputDuration = outputDuration
+    self.clipCount = clipCount
+    self.staticPhotoCount = staticPhotoCount
+    self.trimmedDuration = trimmedDuration
+    self.exportPreset = exportPreset
+    self.wasPassthroughEligible = wasPassthroughEligible
+    self.usedFallbackPreset = usedFallbackPreset
+    self.exportDurationMilliseconds = exportDurationMilliseconds
+    self.preservedCreationDate = preservedCreationDate
+    self.preservedLocation = preservedLocation
+  }
+}
+
+/// File input passed to `VideoMergeEngine.runHeadlessShortcutMerge(...)`.
+public nonisolated struct HeadlessShortcutInput: Sendable {
+  public let fileURL: URL
+  public let suggestedFilename: String?
+  public let typeIdentifier: String?
+
+  public init(
+    fileURL: URL,
+    suggestedFilename: String? = nil,
+    typeIdentifier: String? = nil
+  ) {
+    self.fileURL = fileURL
+    self.suggestedFilename = suggestedFilename
+    self.typeIdentifier = typeIdentifier
+  }
+}
+
 /// Output summary returned after a merge finishes saving to the Photo Library.
 public nonisolated struct MergeResult: Sendable {
   public let savedAssetIdentifier: String?
@@ -289,8 +347,8 @@ public actor VideoMergeEngine {
 
   // MARK: - Loading Shared Clips
 
-  /// Extracts video, Live Photo, and static photo attachments from `NSExtensionItem`s, copies them
-  /// to a temporary directory, generates low-memory thumbnails, and resolves matching `PHAsset`
+  /// Extracts videos, Live Photos, and static photos from `NSExtensionItem`s, copies them to a
+  /// temporary directory, generates low-memory thumbnails, and resolves matching `PHAsset`
   /// metadata when authorized.
   public func loadClips(
     from extensionItems: [NSExtensionItem],
@@ -753,6 +811,138 @@ public actor VideoMergeEngine {
     )
   }
 
+  /// Composes, transitions, optionally auto-trims, exports, and returns a pure output `.mov`
+  /// file for Apple Shortcuts without writing to or deleting from the Photo Library.
+  public func runHeadlessShortcutMerge(
+    inputs: [HeadlessShortcutInput],
+    configuration: MergeConfiguration,
+    highlightAnalyzer: any HighlightWindowAnalyzing = SmartHighlightAnalyzer.shared
+  ) async throws -> HeadlessMergeOutput {
+    guard !inputs.isEmpty else {
+      throw VideoMergeError.insufficientClips
+    }
+
+    let inputRoot = Self.inputStagingRootURL
+    try Self.ensureStagingDirectoryExists(at: inputRoot)
+    let sessionDir = inputRoot.appendingPathComponent(
+      "Shortcut-\(UUID().uuidString)",
+      isDirectory: true
+    )
+    try FileManager.default.createDirectory(at: sessionDir, withIntermediateDirectories: true)
+    Self.registerActiveSessionDirectory(sessionDir)
+    defer {
+      Self.unregisterActiveSessionDirectory(sessionDir)
+      try? FileManager.default.removeItem(at: sessionDir)
+    }
+
+    var loadedClips: [ClipItem] = []
+    loadedClips.reserveCapacity(inputs.count)
+
+    for (index, input) in inputs.enumerated() {
+      try Task.checkCancellation()
+      if let clip = try await loadHeadlessClip(
+        from: input,
+        index: index,
+        destinationDirectory: sessionDir
+      ) {
+        loadedClips.append(clip)
+      }
+    }
+
+    guard !loadedClips.isEmpty else {
+      throw VideoMergeError.unreadableVideo
+    }
+
+    // Read-only enrichment when Photo Library access is already granted (never prompts or writes).
+    if photoLibrary.authorizationStatus().allowsPhotoAccess {
+      try Task.checkCancellation()
+      loadedClips = photoLibrary.resolvePhotoAssets(
+        for: loadedClips,
+        defaultResolver: { [self] clips in
+          self.resolvePhotoAssets(for: clips)
+        }
+      )
+      loadedClips = try await enrichSloMoSegmentsIfNeeded(for: loadedClips)
+    }
+
+    let pureConfig = MergeConfiguration(
+      defaultClipOrder: configuration.defaultClipOrder,
+      transitionStyle: configuration.transitionStyle,
+      deleteSourceClipsAfterMerge: false,
+      autoTrimEnabled: configuration.autoTrimEnabled,
+      autoTrimInterval: configuration.autoTrimInterval,
+      blurredBackgroundFillEnabled: configuration.blurredBackgroundFillEnabled,
+      dateAndLocationStampsEnabled: configuration.dateAndLocationStampsEnabled,
+      highlightMode: configuration.highlightMode,
+      backgroundMusic: configuration.backgroundMusic
+    )
+
+    var processedClips = pureConfig.defaultClipOrder.sorted(loadedClips)
+    if let targetDuration = pureConfig.highlightMode.targetDurationSeconds {
+      for index in processedClips.indices {
+        try Task.checkCancellation()
+        let clip = processedClips[index]
+        if clip.isStaticPhoto {
+          if pureConfig.highlightMode == .threeSeconds {
+            let trim = ClipTrimRange.normalized(
+              start: 0,
+              end: targetDuration,
+              untrimmedDuration: clip.untrimmedDuration
+            )
+            processedClips[index] = clip.withHighlightTrim(trim)
+          }
+        } else if clip.untrimmedDuration > targetDuration + ClipTrimRange.boundaryTolerance {
+          let profile = await highlightAnalyzer.analyzeClipProfile(for: clip)
+          processedClips[index] = clip.withHighlightTrim(
+            profile.bestWindow(targetDuration: targetDuration)
+          )
+        }
+      }
+    }
+
+    guard pureConfig.canProcess(clips: processedClips) else {
+      throw VideoMergeError.insufficientClips
+    }
+
+    let exportDir = Self.exportStagingRootURL
+    try Self.ensureStagingDirectoryExists(at: exportDir)
+    let outputURL = exportDir.appendingPathComponent("Montage-\(UUID().uuidString).mov")
+
+    let processingStartTime = ProcessInfo.processInfo.systemUptime
+    let exportSummary: ExportSummary
+    do {
+      exportSummary = try await exportMergedClips(
+        clips: processedClips,
+        configuration: pureConfig,
+        outputURL: outputURL
+      )
+    } catch {
+      try? FileManager.default.removeItem(at: outputURL)
+      throw error
+    }
+
+    let elapsedMilliseconds = max(
+      0,
+      Int(((ProcessInfo.processInfo.systemUptime - processingStartTime) * 1000.0).rounded())
+    )
+    let firstClip = processedClips.first
+    let staticPhotoCount = processedClips.filter(\.isStaticPhoto).count
+
+    return HeadlessMergeOutput(
+      outputURL: outputURL,
+      outputDuration: exportSummary.outputDuration,
+      clipCount: processedClips.count,
+      staticPhotoCount: staticPhotoCount,
+      trimmedDuration: exportSummary.trimmedDuration,
+      exportPreset: exportSummary.exportPreset,
+      wasPassthroughEligible: exportSummary.wasPassthroughEligible,
+      usedFallbackPreset: exportSummary.usedFallbackPreset,
+      exportDurationMilliseconds: elapsedMilliseconds,
+      preservedCreationDate: firstClip?.creationDate != nil,
+      preservedLocation: firstClip?.location != nil
+    )
+  }
+
   /// Composes, transitions, optionally auto-trims, and exports ordered clips directly to `outputURL`.
   /// Separated from Photo Library saving so the video processing pipeline can be verified end-to-end.
   func mergeToFile(
@@ -827,6 +1017,11 @@ public actor VideoMergeEngine {
 
     try Task.checkCancellation()
 
+    let exportMetadata = Self.makeQuickTimeExportMetadata(
+      creationDate: clips.first?.creationDate,
+      location: clips.first?.location
+    )
+
     onPhaseChange?(.merging(0))
     let exportOutcome = try await exportComposition(
       prepared.composition,
@@ -834,12 +1029,23 @@ public actor VideoMergeEngine {
       sdrFallbackVideoComposition: prepared.sdrFallbackVideoComposition,
       audioMix: prepared.audioMix,
       timeRange: prepared.exportTimeRange,
+      metadata: exportMetadata,
       canUsePassthrough: prepared.canUsePassthrough,
       to: outputURL,
       onProgress: { progress in
         onPhaseChange?(.merging(progress))
       }
     )
+
+    if let creationDate = clips.first?.creationDate {
+      try? FileManager.default.setAttributes(
+        [
+          .creationDate: creationDate,
+          .modificationDate: creationDate,
+        ],
+        ofItemAtPath: outputURL.path
+      )
+    }
 
     return ExportSummary(
       outputDuration: prepared.outputDuration,
@@ -1300,12 +1506,13 @@ public actor VideoMergeEngine {
     }
 
     var attachedBackgroundMusic = false
-    if configuration.backgroundMusic.isEnabled,
+    let effectiveMusic = configuration.backgroundMusic
+    if effectiveMusic.isEnabled,
       CMTimeCompare(effectiveOutputEnd, .zero) > 0,
       trimResult.outputDuration > 0.05
     {
       if let musicSchedule = try await attachBackgroundMusicTrack(
-        selection: configuration.backgroundMusic,
+        selection: effectiveMusic,
         to: composition,
         targetEnd: effectiveOutputEnd,
         trackInfos: trackInfos,
@@ -2795,6 +3002,7 @@ public actor VideoMergeEngine {
     sdrFallbackVideoComposition: AVVideoComposition?,
     audioMix: AVAudioMix?,
     timeRange: CMTimeRange?,
+    metadata: [AVMetadataItem] = [],
     canUsePassthrough: Bool,
     to outputURL: URL,
     onProgress: @escaping @Sendable (Double) -> Void
@@ -2868,6 +3076,7 @@ public actor VideoMergeEngine {
           videoComposition: attempt.videoComposition,
           audioMix: attempt.audioMix,
           timeRange: timeRange,
+          metadata: metadata,
           outputURL: outputURL,
           fileType: .mov,
           onProgress: onProgress
@@ -4390,6 +4599,272 @@ public actor VideoMergeEngine {
       filename: resolvedFilename,
       nominalFrameRate: nominalFrameRate
     )
+  }
+
+  private func loadHeadlessClip(
+    from input: HeadlessShortcutInput,
+    index: Int,
+    destinationDirectory: URL
+  ) async throws -> ClipItem? {
+    let sourceURL = input.fileURL
+    let didStartAccess = sourceURL.startAccessingSecurityScopedResource()
+    defer {
+      if didStartAccess {
+        sourceURL.stopAccessingSecurityScopedResource()
+      }
+    }
+
+    var isDirectory: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: sourceURL.path, isDirectory: &isDirectory) else {
+      return nil
+    }
+
+    let resolvedSourceURL: URL
+    if isDirectory.boolValue {
+      guard let videoChild = Self.findPairedVideoURL(inBundleDirectory: sourceURL) else {
+        return nil
+      }
+
+      resolvedSourceURL = videoChild
+    } else {
+      resolvedSourceURL = sourceURL
+    }
+
+    let candidateName = input.suggestedFilename ?? resolvedSourceURL.lastPathComponent
+    let rawType: UTType?
+    if let typeIdentifier = input.typeIdentifier, let explicitType = UTType(typeIdentifier) {
+      rawType = explicitType
+    } else if !resolvedSourceURL.pathExtension.isEmpty {
+      rawType = UTType(filenameExtension: resolvedSourceURL.pathExtension)
+    } else {
+      rawType = nil
+    }
+
+    let isKnownVideoType: Bool
+    if let rawType {
+      if rawType.conforms(to: .movie) || rawType.conforms(to: .video) {
+        isKnownVideoType = true
+      } else {
+        isKnownVideoType = false
+      }
+    } else {
+      isKnownVideoType = false
+    }
+
+    let isKnownImageType: Bool
+    if let rawType, !isKnownVideoType {
+      if rawType.conforms(to: .image) {
+        isKnownImageType = true
+      } else {
+        isKnownImageType = false
+      }
+    } else {
+      isKnownImageType = false
+    }
+
+    if isKnownImageType {
+      return try await makeHeadlessStaticPhotoClip(
+        from: resolvedSourceURL,
+        suggestedFilename: candidateName,
+        index: index,
+        destinationDirectory: destinationDirectory
+      )
+    }
+
+    let sanitizedFilename = PhotoAssetResourceCompatibility.sanitizedFilename(candidateName)
+    let stagedComponents = PhotoAssetResourceCompatibility.stagedFileComponents(
+      for: sanitizedFilename,
+      fallbackBaseName: "Clip"
+    )
+    let destinationFilename = String(
+      format: "%02d_%@.%@",
+      index,
+      stagedComponents.baseName,
+      stagedComponents.fileExtension
+    )
+    let copiedURL = destinationDirectory.appendingPathComponent(destinationFilename)
+    if FileManager.default.fileExists(atPath: copiedURL.path) {
+      try? FileManager.default.removeItem(at: copiedURL)
+    }
+
+    try FileManager.default.copyItem(at: resolvedSourceURL, to: copiedURL)
+
+    let asset = AVURLAsset(url: copiedURL)
+    let videoTracks = (try? await asset.loadTracks(withMediaType: .video)) ?? []
+    guard let videoTrack = videoTracks.first else {
+      try? FileManager.default.removeItem(at: copiedURL)
+      return try await makeHeadlessStaticPhotoClip(
+        from: resolvedSourceURL,
+        suggestedFilename: candidateName,
+        index: index,
+        destinationDirectory: destinationDirectory
+      )
+    }
+
+    let assetDuration = try await asset.load(.duration)
+    let (
+      trackTimeRange,
+      naturalSize,
+      preferredTransform
+    ) = try await videoTrack.load(
+      .timeRange,
+      .naturalSize,
+      .preferredTransform
+    )
+    let trackSegments = (try? await videoTrack.load(.segments)) ?? []
+
+    guard
+      let effectiveRange = Self.effectiveVideoTimeRange(
+        trackTimeRange: trackTimeRange,
+        segments: trackSegments,
+        assetDuration: assetDuration
+      )
+    else {
+      try? FileManager.default.removeItem(at: copiedURL)
+      throw VideoMergeError.unreadableVideo
+    }
+
+    let nominalFrameRate = try? await videoTrack.load(.nominalFrameRate)
+    let creationDate = await loadCreationDate(from: asset)
+    let location = await extractLocation(from: asset)
+    let resolvedFilename = Self.meaningfulClipFilename(sanitizedFilename)
+
+    return ClipItem(
+      fileURL: copiedURL,
+      duration: effectiveRange.duration.seconds,
+      mediaDuration: effectiveRange.duration,
+      sourceVideoTimeRange: effectiveRange,
+      thumbnail: nil,
+      naturalSize: naturalSize,
+      preferredTransform: preferredTransform,
+      creationDate: creationDate,
+      location: location,
+      filename: resolvedFilename,
+      nominalFrameRate: nominalFrameRate
+    )
+  }
+
+  private func makeHeadlessStaticPhotoClip(
+    from imageURL: URL,
+    suggestedFilename: String,
+    index: Int,
+    destinationDirectory: URL
+  ) async throws -> ClipItem? {
+    guard
+      let extracted = try await staticPhotoExtractor.extractStaticPhoto(
+        fromImageFileURL: imageURL,
+        originalFilename: suggestedFilename,
+        index: index,
+        destinationDirectory: destinationDirectory
+      )
+    else {
+      return nil
+    }
+
+    let slideDuration = CMTime(
+      seconds: ClipItem.defaultStaticPhotoDuration,
+      preferredTimescale: Self.compositionTimescale
+    )
+    let resolvedFilename = Self.meaningfulClipFilename(extracted.originalFilename)
+    return ClipItem(
+      fileURL: extracted.videoFileURL,
+      duration: ClipItem.defaultStaticPhotoDuration,
+      mediaDuration: slideDuration,
+      sourceVideoTimeRange: CMTimeRange(start: .zero, duration: slideDuration),
+      thumbnail: nil,
+      naturalSize: extracted.carrierSize,
+      preferredTransform: .identity,
+      creationDate: extracted.creationDate,
+      location: extracted.location,
+      filename: resolvedFilename,
+      nominalFrameRate: 1.0,
+      isMuted: false,
+      isStaticPhoto: true,
+      kenBurnsAnchor: extracted.kenBurnsAnchor
+    )
+  }
+
+  private nonisolated static func findPairedVideoURL(inBundleDirectory directoryURL: URL) -> URL? {
+    guard
+      let entries = try? FileManager.default.contentsOfDirectory(
+        at: directoryURL,
+        includingPropertiesForKeys: nil,
+        options: [.skipsHiddenFiles]
+      )
+    else {
+      return nil
+    }
+
+    for entry in entries {
+      if let type = UTType(filenameExtension: entry.pathExtension),
+        type.conforms(to: .movie) || type.conforms(to: .video)
+      {
+        return entry
+      }
+    }
+
+    return nil
+  }
+
+  /// Formats a `CLLocation` as a QuickTime ISO 6709 coordinate string compatible with
+  /// `parseISO6709Location(_:)`.
+  nonisolated static func formatISO6709Location(_ location: CLLocation) -> String? {
+    let lat = location.coordinate.latitude
+    let lon = location.coordinate.longitude
+    guard
+      CLLocationCoordinate2DIsValid(location.coordinate),
+      lat.isFinite,
+      lon.isFinite,
+      abs(lat) <= 90.0,
+      abs(lon) <= 180.0
+    else {
+      return nil
+    }
+
+    let posix = Locale(identifier: "en_US_POSIX")
+    if location.verticalAccuracy >= 0, location.altitude.isFinite {
+      return String(
+        format: "%+09.5f%+010.5f%+08.2f/",
+        locale: posix,
+        lat,
+        lon,
+        location.altitude
+      )
+    } else {
+      return String(
+        format: "%+09.5f%+010.5f/",
+        locale: posix,
+        lat,
+        lon
+      )
+    }
+  }
+
+  /// Builds QuickTime metadata items embedding original capture date and ISO 6709 GPS location
+  /// directly inside exported `.mov` files.
+  nonisolated static func makeQuickTimeExportMetadata(
+    creationDate: Date?,
+    location: CLLocation?
+  ) -> [AVMetadataItem] {
+    var items: [AVMetadataItem] = []
+
+    if let creationDate {
+      let item = AVMutableMetadataItem()
+      item.identifier = .quickTimeMetadataCreationDate
+      item.dataType = kCMMetadataBaseDataType_UTF8 as String
+      item.value = ISO8601DateFormatter().string(from: creationDate) as NSString
+      items.append(item)
+    }
+
+    if let location, let isoString = formatISO6709Location(location) {
+      let item = AVMutableMetadataItem()
+      item.identifier = .quickTimeMetadataLocationISO6709
+      item.dataType = kCMMetadataBaseDataType_UTF8 as String
+      item.value = isoString as NSString
+      items.append(item)
+    }
+
+    return items
   }
 
   private nonisolated static func meaningfulClipFilename(_ rawFilename: String?) -> String? {

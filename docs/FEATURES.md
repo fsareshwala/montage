@@ -282,8 +282,8 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   records remain).
 - Emits 9 user properties (`pref_clip_order`, `pref_transition_style`, `pref_blurred_fill`,
   `pref_stamps_enabled`, `pref_auto_trim`, `pref_trim_interval`, `pref_highlight_mode`,
-  `pref_source_cleanup`, `photo_auth_status`) and 28 events covering host
-  screens/settings/direct-merge/access/rating/links/preset CRUD, sheet opens/origins/timings/dismissals
+  `pref_source_cleanup`, `photo_auth_status`) and 29 events covering host
+  screens/settings/direct-merge/access/rating/links/preset CRUD/Shortcuts executions, sheet opens/origins/timings/dismissals
   (including `static_photo_count` and `highlight_mode`), warnings
   (`orientation`, `heavy_trim`, `single_clip_trim`), clip
   curation/trimming/previews/Presets/Highlight Mode/Background Music/Auto-Trim, merge starts/outcomes
@@ -316,7 +316,7 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   (`AppSettingsTests.swift`, `AnalyticsTests.swift`, `ShareExtensionViewModelTests.swift`),
   `MontageUITests/HostAppUITests.swift`.
 
-### 11. Static Photos with Ken Burns Motion, Smart Highlight Mode, Background Music with Auto-Ducking, & Saved Merge Presets
+### 11. Static Photos with Ken Burns Motion, Smart Highlight Mode, Background Music with Auto-Ducking, Saved Merge Presets, & Native Apple Shortcuts
 
 - Every user can mix static photos into montages (`VideoLibraryPickerView` always configures
   `.any(of: [.videos, .livePhotos, .images])`; fixed `4.0`-second slide duration, no extra
@@ -377,16 +377,29 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
     **hidden whenever no saved presets exist** to keep the UI minimal. Switching back to **None**
     resets every per-merge control—including canonical selection order, highlight trims,
     background music, and Auto-Trim—back to the current Host App defaults.
+- **Native Apple Shortcuts (`AppIntents` — `Merge Media`):**
+  - Pure input-to-output `MergeMediaIntent` (`iOS 16+`, `MontageShortcutsProvider` on `iOS 17+`
+    under `Montage/MontageShortcuts.swift`, never linked into `ShareExtension`) accepting
+    `[IntentFile]` media plus an optional `ShortcutPresetEntity` and per-run overrides (Clip Order,
+    Transition Style, Highlight Mode, Background Music, Blurred Background Fill, Date and Location
+    Stamps, and Auto-Trim).
+  - Runs `VideoMergeEngine.runHeadlessShortcutMerge(...)` on-device (handling video, `.pvt` Live
+    Photo bundles, and static photos with Ken Burns), **embeds the first clip's QuickTime creation
+    date and ISO 6709 GPS coordinates directly inside the exported `.mov`**, deletes temporary
+    input copies immediately, and returns the `.mov` `IntentFile` (`removedOnCompletion = true`)
+    with **zero Photo Library writes or source asset deletions**.
 - **Rationale:** Lets parents mix still photos, surface the best moments, add auto-ducked background
-  music, and reuse saved presets without manual timelines or leaving a lightweight Share Extension.
-- **Files:** `Montage/` (`PresetEditorView.swift`, `ContentView.swift`, `PrivacyPolicyView.swift`),
-  `Shared/` (`AppSettings.swift`, `MergePreset.swift`, `VideoLibraryPickerView.swift`,
-  `AudioFilePickerView.swift`, `BackgroundMusicBed.swift`, `ClipItem.swift`,
-  `SmartHighlightAnalyzer.swift`, `MediaCompatibility.swift`, `BlurredFillVideoCompositor.swift`,
-  `ClipPreviewViewController.swift`, `MontagePreviewView.swift`, `ClipListRowViews.swift`,
-  `ClipTrimView.swift`, `VideoMergeEngine.swift`, `ShareExtensionViewModel.swift`,
-  `ShareExtensionView.swift`, `ClipListCollectionView.swift`, `AnalyticsService.swift`),
-  `PRIVACY.md`, `README.md`, `MontageTests/` (`SmartHighlightAnalyzerTests.swift`,
-  `BackgroundMusicTests.swift`, `MergePresetTests.swift`, `CompatibilityLayerTests.swift`,
-  `VideoMergeEngineTests.swift`, `ShareExtensionViewModelTests.swift`, `AppSettingsTests.swift`,
-  `HostAppPresentationTests.swift`, `AnalyticsTests.swift`).
+  music, reuse saved presets, and automate merges via Apple Shortcuts without manual timelines or
+  adding clutter to a lightweight Share Extension.
+- **Files:** `Montage/` (`PresetEditorView.swift`, `MontageShortcuts.swift`, `ContentView.swift`,
+  `PrivacyPolicyView.swift`), `Shared/` (`AppSettings.swift`, `MergePreset.swift`,
+  `VideoLibraryPickerView.swift`, `AudioFilePickerView.swift`, `BackgroundMusicBed.swift`,
+  `ClipItem.swift`, `SmartHighlightAnalyzer.swift`, `MediaCompatibility.swift`,
+  `BlurredFillVideoCompositor.swift`, `ClipPreviewViewController.swift`, `MontagePreviewView.swift`,
+  `ClipListRowViews.swift`, `ClipTrimView.swift`, `VideoMergeEngine.swift`,
+  `ShareExtensionViewModel.swift`, `ShareExtensionView.swift`, `ClipListCollectionView.swift`,
+  `AnalyticsService.swift`), `PRIVACY.md`, `README.md`, `MontageTests/`
+  (`SmartHighlightAnalyzerTests.swift`, `BackgroundMusicTests.swift`, `MergePresetTests.swift`,
+  `ShortcutMergeTests.swift`, `CompatibilityLayerTests.swift`, `VideoMergeEngineTests.swift`,
+  `ShareExtensionViewModelTests.swift`, `AppSettingsTests.swift`, `HostAppPresentationTests.swift`,
+  `AnalyticsTests.swift`).

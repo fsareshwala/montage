@@ -315,16 +315,23 @@ struct AnalyticsTests {
         errorCategory: "export_failed"
       ),
       .sourceCleanupPrompted(outcome: .confirmed, sourceClipCount: 3),
+      .shortcutMergeExecuted(
+        outcome: .succeeded,
+        clipCount: 3,
+        usedPreset: true,
+        highlightMode: .threeSeconds,
+        backgroundMusic: BuiltInMusicMood.warmAcoustic.rawValue
+      ),
     ]
   }
 
   @Test("Every AnalyticsEvent and AnalyticsUserProperty conforms to GA4 naming and size limits")
   func eventAndUserPropertySchemaConformsToGA4Limits() {
     let events = Self.sampleEventsCoveringAllCases
-    #expect(events.count == 28)
+    #expect(events.count == 29)
 
     let uniqueEventNames = Set(events.map(\.name))
-    #expect(uniqueEventNames.count == 28)
+    #expect(uniqueEventNames.count == 29)
 
     for event in events {
       #expect(event.name.count <= AnalyticsEvent.maxNameLength)
@@ -384,6 +391,11 @@ struct AnalyticsTests {
     for action in PresetAnalyticsAction.allCases {
       #expect(Self.isValidGA4Identifier(action.rawValue))
       #expect(action.rawValue.count <= AnalyticsParameterValue.maxStringLength)
+    }
+
+    for outcome in ShortcutMergeOutcome.allCases {
+      #expect(Self.isValidGA4Identifier(outcome.rawValue))
+      #expect(outcome.rawValue.count <= AnalyticsParameterValue.maxStringLength)
     }
 
     #expect(BackgroundMusicSelection.none.analyticsValue == "none")

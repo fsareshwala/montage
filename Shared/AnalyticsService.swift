@@ -459,6 +459,12 @@ public nonisolated enum PresetAnalyticsAction: String, Sendable, Equatable, Case
   case deleted = "deleted"
 }
 
+/// Outcome of executing the Apple Shortcuts `Merge Media` App Intent.
+public nonisolated enum ShortcutMergeOutcome: String, Sendable, Equatable, CaseIterable {
+  case succeeded = "succeeded"
+  case failed = "failed"
+}
+
 /// User interactions with the Host App's inline App Store rating prompt card.
 public nonisolated enum RatingPromptAction: String, Sendable, Equatable, CaseIterable {
   case rateTapped = "rate_tapped"
@@ -799,6 +805,14 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
     errorCategory: String
   )
   case sourceCleanupPrompted(outcome: SourceCleanupOutcome, sourceClipCount: Int)
+  case shortcutMergeExecuted(
+    outcome: ShortcutMergeOutcome,
+    clipCount: Int,
+    usedPreset: Bool,
+    highlightMode: HighlightMode,
+    backgroundMusic: String,
+    errorCategory: String? = nil
+  )
 
   public var name: String {
     switch self {
@@ -858,6 +872,8 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
       return "merge_failed"
     case .sourceCleanupPrompted:
       return "source_cleanup_prompted"
+    case .shortcutMergeExecuted:
+      return "shortcut_merge_executed"
     }
   }
 
@@ -1131,6 +1147,23 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
       return [
         "outcome": .string(outcome.rawValue),
         "source_clip_count": .int(sourceClipCount),
+      ]
+
+    case .shortcutMergeExecuted(
+      let outcome,
+      let clipCount,
+      let usedPreset,
+      let highlightMode,
+      let backgroundMusic,
+      let errorCategory
+    ):
+      return [
+        "outcome": .string(outcome.rawValue),
+        "clip_count": .int(max(0, clipCount)),
+        "used_preset": .bool(usedPreset),
+        "highlight_mode": .string(highlightMode.analyticsValue),
+        "background_music": .string(backgroundMusic),
+        "error_category": .string(errorCategory ?? "none"),
       ]
     }
   }

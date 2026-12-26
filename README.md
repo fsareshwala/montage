@@ -118,7 +118,7 @@ are fitted without cropping or stretching over a soft blurred background (defaul
 After a save succeeds, an optional iOS prompt can move the used source clips to Recently Deleted.
 Favorites, clips in user albums, and trailing clips cut out by Auto-Trim are never deleted.
 
-### Highlight Mode, Background Music, and Presets
+### Highlight Mode, Background Music, Presets, and Shortcuts
 
 All features in Montage are free and unlocked with no ads, watermarks, subscriptions, or merge
 limits:
@@ -129,6 +129,9 @@ limits:
   from Files, automatically ducked under voices and laughter.
 - **Saved Merge Presets:** Create reusable setups with all preferences in the Montage app and
   switch between them directly in the Share Sheet.
+- **Apple Shortcuts Support:** Use the pure input-to-output **Merge Media** action to combine
+  media into a merged `.mov` with embedded capture date and GPS metadata without modifying your
+  Photo Library.
 
 ### Native iOS Design
 
