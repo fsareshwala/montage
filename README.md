@@ -5,12 +5,11 @@
 **Join video clips, Live Photos, and photos into one video from the iOS Photos Share Sheet, the
 Montage app, or Apple Shortcuts.**
 
-Montage is a small iOS utility, Share Sheet extension, and Apple Shortcut action for combining short
-clips without opening a timeline editor. Pick up to 30 videos, Live Photos, or photos in Apple
-Photos (or tap **Select Videos to Merge** in Montage), drag them into order, preview the result, and
-save the combined video back to your library with the first clip's original capture date and GPS
-location. Montage can also prompt to delete the source clips afterward while skipping favorites and
-clips saved in albums.
+Montage combines short clips without opening a timeline editor. Pick up to 30 videos, Live Photos,
+or photos in Apple Photos (or tap **Select Videos to Merge** in the app), drag them into order,
+preview the result, and save the combined video back to your library with the first clip's original
+capture date and GPS location. It can also prompt you to delete the source clips afterward, skipping
+favorites and clips saved in albums.
 
 Available on the App Store as [Montage](https://apps.apple.com/app/id6837926533).
 
@@ -25,21 +24,20 @@ job calls for:
 2. Exported videos get stamped with today's date and lose their GPS coordinates. Join clips a week
    later and the saved video lands in the wrong spot in your library unless you fix the date and
    location by hand.
-3. Once the combined video is saved, you still have to go back into Photos, hunt down each original
-   clip, and delete them yourself.
+3. Once the combined video is saved, you still have to go back into Photos, hunt down the original
+   clips, and delete them yourself.
 
 ## The Solution
 
-Montage lives inside the iOS Photos Share Sheet and includes a **Select Videos to Merge** button in
-the app when you prefer starting there:
+Montage runs inside the iOS Photos Share Sheet, with no project or timeline to set up:
 
-1. Select videos, Live Photos, or photos in Apple Photos and share them to Montage, or pick them
-   inside the Montage app.
-2. Drag clips to confirm their order and tap **Merge and Save**.
+1. Select videos, Live Photos, or photos in Apple Photos and share them to Montage, or tap **Select
+   Videos to Merge** in the app.
+2. Drag clips into order and tap **Merge and Save**.
 
-Montage takes care of orientation mismatches, volume spikes, Slo-Mo and HDR clips, original date and
-GPS metadata, and any transitions, Highlight Mode cuts, background music, auto-trimming, or source
-cleanup you've turned on.
+Montage takes care of orientation mismatches, volume spikes, Slo-Mo, HDR, and original date and GPS
+metadata. It also applies any transitions, Highlight Mode cuts, background music, auto-trimming, or
+source cleanup you've turned on.
 
 ## Screenshots
 
@@ -57,31 +55,30 @@ without starting over.
 
 ### Static Photos, Live Photos, Slo-Mo, and HDR
 
-Slo-Mo speed ramps stay in sync with audio, and mixed HDR (HLG/PQ) and SDR clips are handled without
-washing out colors. Selecting Live Photos extracts their video portion automatically, and static
-photos become 4-second slides with subtle on-device Vision Ken Burns pan and zoom motion.
+Slo-Mo speed ramps stay in sync with audio, and mixed HDR (HLG/PQ) and SDR clips merge without
+washing out colors. Montage extracts the video portion of Live Photos automatically, and turns
+static photos into 4-second slides with subtle Ken Burns pan and zoom framed on-device with Vision.
 
 ### Original Date and GPS
 
-Every saved video copies the first clip's capture date, time, and GPS coordinates so it stays in
+Saved videos keep the first clip's capture date, time, and GPS coordinates so they stay in
 chronological order in Apple Photos. Montage also embeds QuickTime creation date and ISO 6709 GPS
-metadata inside exported `.mov` files so outputs returned from Apple Shortcuts keep their metadata
-too.
+metadata in exported `.mov` files, so videos returned from Apple Shortcuts keep their metadata too.
 
 ### Instant Previews and Quick Clip Trim
 
 Press and hold any clip to watch a looping preview, mute it, or choose **Trim Clip…** to shave off
-shaky starts and ends with a simple dual-handle scrubber (1-second minimum, non-destructive until
-you save). Trimming a single clip lets you save right away even when Auto-Trim is off. Tap the `▶`
+shaky starts and ends with a dual-handle scrubber (1-second minimum, non-destructive until you
+save). Trimming a single clip lets you save right away even when Auto-Trim is off. Tap the `▶`
 summary pill at the top to preview the full montage before saving, without waiting on a temporary
 export.
 
 ### Highlight Mode
 
 Choose **Highlight Mode** (`Off`, `3 seconds`, `5 seconds`, or `10 seconds`) in app settings or per
-merge inside **Merge Options**. Montage uses on-device Vision and SoundAnalysis scoring to extract
-the best window from each video clip, and shortens static photo slides from 4 seconds to 3 seconds
-when set to 3 seconds. Any manual clip trim you make takes priority over the automatic window.
+merge inside **Merge Options**. Montage scores each video clip on-device with Vision and
+SoundAnalysis to pick its best window, and shortens static photo slides from 4 to 3 seconds in the
+3-second mode. Any manual clip trim you make overrides the automatic window.
 
 ### Audio Leveling and Per-Clip Mute
 
@@ -112,21 +109,21 @@ bottom-left corner of the video and live preview.
 
 ### Transitions
 
-Join clips with instant cuts (None, default) or 0.5-second transitions (Cross Dissolve, Dip to
+Join clips using instant cuts (None, default) or 0.5-second transitions (Cross Dissolve, Dip to
 Black, or Slide) with audio crossfades.
 
 ### Auto-Trim and Single-Clip Trim
 
-Turn on Auto-Trim to cut outputs down to the nearest completed 5-, 15-, or 30-second mark with a
-short audio fade-out, overriding your default for a single save from the **Merge Options** menu next
-to **Merge and Save**. It also works on a single clip (**Trim and Save**), leaves shorter videos
-untouched, and warns when any clip loses more than half its length or gets cut out completely.
+Auto-Trim cuts videos down to the nearest completed 5-, 15-, or 30-second mark with a short audio
+fade-out. Set a default in the app or override it for a single save from **Merge Options**. It also
+works on a single clip (**Trim and Save**), leaves shorter videos untouched, and warns you when any
+clip loses more than half its length or gets cut out completely.
 
 ### Mixed Orientations
 
-The first clip sets the output frame (portrait, landscape, or square). Any clips that don't match
-are fitted without cropping or stretching over a soft blurred background (default) or black bars
-(configurable in the app), and their rows are highlighted with a live warning as you reorder.
+The first clip sets the output frame (portrait, landscape, or square). Mismatched clips fit over a
+soft blurred background (default) or black bars (configurable in the app) without cropping or
+stretching, and Montage highlights their rows with a live warning as you reorder.
 
 ### Lossless When Clips Match
 
@@ -153,10 +150,10 @@ saving.
 
 ## Montage Is Not a Video Editor
 
-Most iOS video apps are full editors packed with ads, watermarks, or subscriptions, and they still
-strip metadata and leave duplicate clips behind in Photos. Montage is a video joiner. It is built
-for one job: joining video clips. There are no filters, multi-track timelines, or other editing
-clutter. Every feature is free, with no ads, watermarks, in-app purchases, or subscriptions.
+Most iOS video apps are full editors gated behind watermarks or subscriptions, and they still strip
+metadata and leave duplicate clips behind in Photos. Montage is built to do one thing: join clips,
+without filters, multi-track timelines, or other editing clutter. Every feature is free, with no
+ads, watermarks, in-app purchases, or subscriptions.
 
 | Montage                                                                                                                                | Typical Video Joiners / Editors                                             |
 | -------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
@@ -171,9 +168,9 @@ clutter. Every feature is free, with no ads, watermarks, in-app purchases, or su
 
 ## Long-Term Goal
 
-Joining a few clips while keeping their capture date and GPS location is a workflow that belongs in
-Apple Photos itself. Montage fills that gap today. However, a goal of the project is for the app to
-be deprecated in the future once Apple Photos supports merging clips natively.
+Joining a few clips while keeping their capture date and GPS location belongs in Apple Photos
+itself. Montage fills that gap today, and the goal is to deprecate it once Apple Photos can merge
+clips natively.
 
 ## How to Use
 
@@ -182,10 +179,10 @@ be deprecated in the future once Apple Photos supports merging clips natively.
 2. Drag clips to change their order, swipe left to remove one, or tap **+ Add** to pick more. Press
    and hold a clip to preview, trim, or mute it (photos support previewing), or tap the `▶` pill at
    the top to preview the combined video.
-3. If you have saved presets in the app, choose one from the **Preset** row above the buttons, or
-   tap the sliders (**Merge Options**) button next to **Merge and Save** to set **Highlight Mode**,
-   **Background Music**, **Date and Location Stamps**, or **Auto-Trim** for this save. Tap **Merge
-   and Save** (or **Trim and Save** when trimming a single clip).
+3. If you've saved presets in the app, you can pick one from the **Preset** row above the buttons.
+   Use the sliders (**Merge Options**) button next to **Merge and Save** to change **Highlight
+   Mode**, **Background Music**, **Date and Location Stamps**, or **Auto-Trim** for this save, then
+   tap **Merge and Save** (or **Trim and Save** when trimming a single clip).
 4. If **Post-Merge Source Cleanup** is enabled, confirm the iOS prompt to move the used source clips
    to Recently Deleted. Favorited items, clips in user albums, and clips cut out by Auto-Trim are
    skipped automatically.
@@ -196,10 +193,10 @@ and source cleanup. Both the app and the Share Sheet use the same saved settings
 
 ## Privacy
 
-Your videos, Live Photos, and photos stay on your device. Montage processes media locally using
-Apple's AVFoundation, PhotoKit, Vision, SoundAnalysis, AppIntents, and (when Date and Location
-Stamps are enabled) MapKit or CoreLocation frameworks, stages temporary working files and saved
-preset audio in an App Group folder excluded from iCloud backups, and deletes temporary files
+Your videos, Live Photos, and photos stay on your device. Montage processes media locally with
+Apple's AVFoundation, PhotoKit, Vision, SoundAnalysis, and AppIntents frameworks (plus MapKit or
+CoreLocation when Date and Location Stamps are enabled). Temporary working files and saved preset
+audio live in an App Group folder excluded from iCloud backups, and Montage deletes temporary files
 automatically when a save finishes or the sheet closes. Selecting clips uses Apple's system
 `PHPickerViewController`, so Montage only asks for Photo Library permission when saving.
 
@@ -207,12 +204,12 @@ Montage has no user accounts, account or media servers, ads, or advertising iden
 never collects your videos, Live Photos, photos, audio, thumbnails, filenames, capture timestamps,
 or GPS coordinates. It uses Google Analytics for Firebase (`FirebaseAnalyticsCore`, linked without
 IDFA or cross-app tracking) for unlinked usage and diagnostic telemetry such as preference choices,
-clip counts, rounded durations, export preset tier, and sanitized error codes; Share Extension
-events are forwarded via the open-source, stateless App Check-authenticated relay in
-[`relay/`](relay) (truncating IPs to `/24` or `/48` with no stored IP or payload logs and local App
-Group queue fallback). Because the app is open source under the MIT License, you can inspect every
-PhotoKit query, media pipeline step, relay rule, and analytics event in this repository. Read the
-[Privacy Policy](PRIVACY.md) for full details.
+clip counts, rounded durations, export preset tier, and sanitized error codes. Share Extension
+events go through the open-source, stateless, App Check-authenticated relay in [`relay/`](relay),
+which truncates IPs to `/24` or `/48`, stores no IP or payload logs, and falls back to a local App
+Group queue if delivery fails. Because the app is open source under the MIT License, you can inspect
+every PhotoKit query, media pipeline step, relay rule, and analytics event in this repository. Read
+the [Privacy Policy](PRIVACY.md) for full details.
 
 ## Contributing
 
