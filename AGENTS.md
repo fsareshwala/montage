@@ -2,8 +2,9 @@
 
 ## 1. Product Vision & User Intent
 
-**Montage** is a zero-frills iOS utility + Share Extension for parents combining short (10–30s) kid
-clips into one montage from the Photos Share Sheet or host app—no timeline editor like iMovie.
+**Montage** is a 100% free iOS utility + Share Extension for parents combining short (10–30s) kid
+clips, Live Photos, and photos into one montage from the Photos Share Sheet, host app, or Apple
+Shortcuts—no timeline editor like iMovie, and no ads, subscriptions, or In-App Purchases.
 
 ## 2. Project Identifiers & Targets
 
@@ -18,22 +19,38 @@ clips into one montage from the Photos Share Sheet or host app—no timeline edi
 
 - **Shared Code & Persistence:** Both targets share folder-synced `Shared/`
   (`montage.xcodeproj/project.xcproj`), link `ios-shared` (`AppRating`, `OtherApps`,
-  `UICompatibility`), and store preferences in
-  `UserDefaults(suiteName: "group.com.sareshwala.faraaz.montage")`.
+  `UICompatibility`), and store preferences plus `MergePreset` records in
+  `UserDefaults(suiteName: "group.com.sareshwala.faraaz.montage")`; procedural ambient `.wav` beds
+  (`MontageMusicCache/`) and custom preset audio files (`MontagePresetAudio/`, referenced by
+  relative filename, never absolute container paths) live in backup-excluded App Group
+  subdirectories.
 - **Strict UI Separation:**
   - **Share Extension & Merge Sheet:** Storyboardless `NSExtensionPrincipalClass`
     (`ShareViewController`) + `ShareExtensionViewModel` (`docs/FEATURES.md §1`), scoped strictly to
-    per-merge curation, previews, warnings, docked Auto-Trim override (`docs/FEATURES.md §6`), and
-    **Merge and Save** / **Trim and Save**—never persistent settings, gear icons, or config menus.
-  - **Host App:** Owns persistent preferences (`.insetGrouped` settings) and **Select Videos to
-    Merge**.
-- **Extension Memory (~120 MB ceiling) & Export:** Cap thumbnails at `maxSize <= 240x240`; prefer
-  lossless `AVAssetExportPresetPassthrough` (`docs/FEATURES.md §2`), falling back to
-  `AVAssetExportPresetHEVCHighestQuality` (HDR) -> `AVAssetExportPresetHighestQuality` ->
-  `AVAssetExportPreset1920x1080`; stage temp files in
-  `FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.com.sareshwala.faraaz.montage")`,
-  delete exports in `defer` after `PHPhotoLibrary` save, and sweep orphans >1h old via
-  `VideoMergeEngine.cleanupStaleTemporaryFiles(...)`.
+    per-merge curation, previews, Quick Per-Clip Trim (`ClipTrimView`), warnings, a conditional
+    **Preset** picker (shown above the action row only when `!savedPresets.isEmpty`), removable
+    active-override chips, and the inline **Merge Options** (`slider.horizontal.3`) pull-down
+    `Menu` (housing **Highlight Mode**, **Background Music**, and per-merge **Auto-Trim**,
+    `docs/FEATURES.md §1, §6, §11`) beside **Merge and Save** / **Trim and Save**—never persistent
+    settings, gear icons, or preset editors.
+  - **Host App:** Owns persistent preferences (`.insetGrouped` settings), **Merge Presets** CRUD
+    (`PresetEditorView`), **Select Videos to Merge**, and headless pure-pipeline **Apple Shortcuts**
+    (`AppIntents` in `Montage/MontageShortcuts.swift`, never linked into `ShareExtension`,
+    returning a `.mov` `IntentFile` with embedded QuickTime creation date and ISO 6709 GPS metadata
+    without writing to the Photo Library or deleting source assets).
+- **Extension Memory (~120 MB ceiling) & Export:** Cap image/analysis buffers (`maxSize <= 240x240`
+  thumbnails, `<= 120x120` trim filmstrips, `<= 160x160` highlight frames, `<= 320px`
+  `BlurredFillVideoCompositor` background, `<= 512px` Vision photo analysis, `<= 1920px` 4-frame
+  H.264 photo carrier) and run per-clip `Vision` / `SoundAnalysis` / 16 kHz mono Float32 PCM
+  streaming sequentially inside `autoreleasepool`; prefer lossless `AVAssetExportPresetPassthrough`
+  (`docs/FEATURES.md §2`), falling back to `AVAssetExportPresetHEVCHighestQuality` (HDR) ->
+  `AVAssetExportPresetHighestQuality` -> `AVAssetExportPreset1920x1080` while embedding QuickTime
+  creation date and ISO 6709 GPS metadata (`VideoMergeEngine.makeQuickTimeExportMetadata`); stage
+  temporary files in
+  `FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.com.sareshwala.faraaz.montage")`
+  (`MontageInput` / `MontageExports`), delete exports in `defer` after `PHPhotoLibrary` save, and
+  sweep orphans >1h old via `VideoMergeEngine.cleanupStaleTemporaryFiles(...)` without touching
+  `MontageMusicCache` or `MontagePresetAudio`.
 - **Design Language:** Apple HIG + iOS 26+ Liquid Glass (`.glassEffect()`, `.ultraThinMaterial`
   fallback via `UICompatibility`), semantic colors, Dynamic Type, `.monospacedDigit()`
   timers/counters, `44x44pt` minimum hit targets.

@@ -2,15 +2,16 @@
 
 Tracks implemented features, defaults, rationale, and repo-root-relative files (`AGENTS.md §2–§4`).
 
-## Implemented Features (v1.0 Baseline)
+## Implemented Features
 
 ### 1. Share Sheet and In-App Clip Ordering, Removal, Mute, Add, Preview, and Merging
 
 - Runs as the Photos Share Extension (`AGENTS.md §3`) and in-app via **Select Videos to Merge**
   (**How It Works** -> `VideoLibraryPickerView` -> `ShareExtensionView`, `origin = host_app`).
   `ShareExtensionViewModel` token-guards progress callbacks, reloads `AppSettings` and resolves
-  newly authorized PhotoKit / Slo-Mo metadata on foreground return (preserving per-merge Auto-Trim
-  overrides and clearing stale photo-access-denied banners) so preview matches Save, disables
+  newly authorized PhotoKit / Slo-Mo metadata on foreground return (preserving active preset
+  selection and per-merge **Merge Options** overrides across Highlight Mode, Background Music, and
+  Auto-Trim while clearing stale photo-access-denied banners) so preview matches Save, disables
   mutations/Save during picker, preview, clip-add, or merge/completion phases, and blocks
   pull-to-dismiss while merging/saving.
 - Accepts 1–30 videos, **Live Photos**, and **static photos** (`§11`;
@@ -35,22 +36,26 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
 - **Context-menu preview, trim, & mute:** `UIContextMenuConfiguration` (excluding drag handles)
   zooms from the thumbnail with an instant poster frame and aspect-matched looping
   `ClipPreviewViewController` (`AVQueuePlayer` + `AVPlayerLooper` + `AVPlayerLayer`, 1s buffer,
-  unbaked Slo-Mo ramps `§2`, loop-scoped to any manual trim range, immediate teardown on dismiss),
-  plus **Trim Clip…** (presents `ClipTrimView` modal sheet with dual-handle filmstrip scrubber,
-  `<= 8` `120x120` thumbnails, `1.0s` minimum kept duration, coalesced frame scrubbing, and
-  **Reset Trim**; kept duration becomes the row headline with a `0:XX–0:YY` scissors badge and
-  single manually trimmed clips enable **Trim and Save** regardless of Auto-Trim), **Reset Trim**
-  (when trimmed), **Mute Clip** / **Unmute Clip** (also on VoiceOver; neutral `Muted` badge, omits
-  clip audio in previews/exports), and **Remove Clip**.
+  unbaked Slo-Mo ramps `§2`, loop-scoped to the active trim range—manual trim or Highlight Mode
+  window—and immediate teardown on dismiss), plus **Trim Clip…** (presents `ClipTrimView` modal
+  sheet with dual-handle filmstrip scrubber, `<= 8` `120x120` thumbnails, `1.0s` minimum kept
+  duration, coalesced frame scrubbing, and **Reset Trim**; kept duration becomes the row headline
+  with a `0:XX–0:YY` scissors badge and single manually or highlight-trimmed video clips enable
+  **Trim and Save** regardless of Auto-Trim, while photo rows display a `Photo` badge and omit
+  Trim/Mute actions `§11`), **Reset Trim** (when manually trimmed), **Mute Clip** / **Unmute Clip**
+  (also on VoiceOver; neutral `Muted` badge, omits clip audio in previews/exports), and
+  **Remove Clip**.
 - **Whole-montage preview:** Summary pill presents `MontagePreviewView` (`AVPlayerViewController`,
   PiP disabled) playing `VideoMergeEngine.makePreviewComposition` (`AVComposition` +
-  `AVVideoComposition` + `AVAudioMix` cut to any Auto-Trim endpoint with `forwardPlaybackEndTime`
-  set so the scrubber matches trimmed runtime) directly from staged files—zero temp export,
-  uninterrupted full-screen transitions, live teardown-before-rebuild when foreground settings or
-  newly resolved Slo-Mo metadata change preview inputs (including while expanded to full-screen,
-  leaving unchanged foreground returns uninterrupted, and exiting full-screen to
-  **Preview Unavailable** on build errors without stale `.task` rebuilds while remaining
-  recoverable on subsequent updates), and deterministic teardown on sheet dismiss.
+  `AVVideoComposition` + `AVAudioMix` reflecting active manual/highlight trims, Ken Burns photo
+  motion, Blurred Background Fill or black bars, Date and Location Stamps, and auto-ducked
+  Background Music, cut to any Auto-Trim endpoint with `forwardPlaybackEndTime` set so the scrubber
+  matches trimmed runtime) directly from staged files—zero temp export, uninterrupted full-screen
+  transitions, live teardown-before-rebuild when foreground settings or newly resolved Slo-Mo
+  metadata change preview inputs (including while expanded to full-screen, leaving unchanged
+  foreground returns uninterrupted, and exiting full-screen to **Preview Unavailable** on build
+  errors without stale `.task` rebuilds while remaining recoverable on subsequent updates), and
+  deterministic teardown on sheet dismiss.
 - Stages `MontageInput` / `MontageExports` in the App Group container (`AGENTS.md §3`, iCloud-backup
   excluded, grapheme-bounding on-disk staging stems and extensions well below APFS `NAME_MAX` /
   `PATH_MAX`, stripping leading dots from staged stems, validating staged extensions as recognized
@@ -66,9 +71,10 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   clutter and fit the extension RAM ceiling (`AGENTS.md §3`).
 - **Files:** `ShareExtension/` (`Info.plist`, `ShareViewController.swift`),
   `Montage/ContentView.swift`, `Shared/` (`ShareExtensionView.swift`,
-  `ClipListCollectionView.swift`, `VideoLibraryPickerView.swift`, `MontagePreviewView.swift`,
-  `ClipTrimView.swift`, `ShareExtensionViewModel.swift`, `ClipListRowViews.swift`,
-  `ClipPreviewViewController.swift`, `AppSettings.swift`, `ClipItem.swift`,
+  `ClipListCollectionView.swift`, `VideoLibraryPickerView.swift`, `AudioFilePickerView.swift`,
+  `MontagePreviewView.swift`, `ClipTrimView.swift`, `ShareExtensionViewModel.swift`,
+  `ClipListRowViews.swift`, `ClipPreviewViewController.swift`, `AppSettings.swift`,
+  `MergePreset.swift`, `BackgroundMusicBed.swift`, `SmartHighlightAnalyzer.swift`, `ClipItem.swift`,
   `VideoMergeEngine.swift`, `MediaCompatibility.swift`, `UICompatibility.swift`), `ios-shared`
   (`UICompatibility`), `MontageTests/` (`CompatibilityLayerTests.swift`,
   `MergeConfigurationAndClipTests.swift`, `ShareExtensionViewModelTests.swift`,
@@ -118,9 +124,11 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   through the shared `BlurredFillVideoCompositor` path while keeping black bars intact when
   `blurredBackgroundFillEnabled` is OFF.
 - **Passthrough fast path:** Requires matching dimensions, `preferredTransform`, video codec, color
-  profile (`SDR` or uniform `HDR`), and audio presence/codec alongside `TransitionStyle.none`, no
-  Slo-Mo scaling, no manual per-clip trim, no rendered date/location stamps, no outlier attenuation,
-  and no Auto-Trim cut; preserves track transform and otherwise falls back per `AGENTS.md §3`.
+  profile (`SDR` or uniform `HDR`), and audio presence/codec across 2+ video clips alongside
+  `TransitionStyle.none`, no static photo slides, no Slo-Mo scaling, no manual or Highlight Mode
+  per-clip trim, no custom compositor pass (active Blurred Background Fill or rendered date/location
+  stamps), no Background Music bed, no outlier attenuation, and no Auto-Trim cut; preserves track
+  transform and otherwise falls back per `AGENTS.md §3`.
 - **Mismatch warning:** `ClipOrientationAudit` compares clips against Clip 1 (`portrait`,
   `landscape`, `square`), showing a non-blocking **Incompatible Orientations** banner (describing
   a blurred background or black bars per the active setting) and row highlights (amber tint, orange
@@ -153,17 +161,21 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
 ### 4. Automatic Date and Location Preservation (Always On)
 
 - Copies Clip 1's `creationDate` and `location` onto `PHAssetCreationRequest`, matching `PHAsset`s
-  within ±30s or via independent duration-scoped `.video` and `.photoLive` filename/dimension
-  fallback queries in descending match confidence order with precision timestamp, duration, and
-  aspect-ratio tie-breaking (so large Live Photo libraries never evict short videos from the
-  candidate cap, chronological unnamed burst Live Photos or videos never swap assets, looser unnamed
-  neighbors never steal a sibling's `PHAsset` before filename- or exact-timestamp-matched clips,
-  conflicting names are rejected while unnamed Live Photo resources stay eligible, and claimed
-  assets are reused only for verified duplicates—forbidding unnamed duplicate claims under Limited
-  Access while permitting `<= 1.0`s QuickTime-rounded Full Access duplicates alongside dotted
-  `suggestedName` stems like `trim.<UUID>`, Photos-adjusted dates, mixed timestamp/untimestamped
-  batches, shared + `PHPicker` duplicates, and save-time permission grants/retries); noted in the
-  **Settings** footer without a toggle.
+  within ±30s or via independent duration-scoped `.video`, `.photoLive`, and `.image`
+  (`!mediaSubtypes.contains(.photoLive)`, backed by ImageIO EXIF/GPS extraction in
+  `StaticPhotoVideoExtractor`) filename/dimension fallback queries in descending match confidence
+  order with precision timestamp, duration, and aspect-ratio tie-breaking (so large Live Photo
+  libraries never evict short videos from the candidate cap, chronological unnamed burst Live Photos
+  or videos never swap assets, looser unnamed neighbors never steal a sibling's `PHAsset` before
+  filename- or exact-timestamp-matched clips, conflicting names are rejected while unnamed Live
+  Photo resources stay eligible, and claimed assets are reused only for verified duplicates—forbidding
+  unnamed duplicate claims under Limited Access while permitting `<= 1.0`s QuickTime-rounded Full
+  Access duplicates alongside dotted `suggestedName` stems like `trim.<UUID>`, Photos-adjusted
+  dates, mixed timestamp/untimestamped batches, shared + `PHPicker` duplicates, and save-time
+  permission grants/retries). `VideoMergeEngine.makeQuickTimeExportMetadata` also embeds Clip 1's
+  `.quickTimeMetadataCreationDate` and `.quickTimeMetadataLocationISO6709` directly inside
+  exported `.mov` files so both Photos saves and headless Apple Shortcuts exports (`§11`) carry the
+  original date and GPS metadata; noted in the **Settings** footer without a toggle.
 - **Rationale:** Merging days later would otherwise stamp "today" and drop GPS; Photos natively
   supports editing/stripping metadata afterward.
 - **Files:** `Shared/` (`ClipItem.swift`, `MediaCompatibility.swift`, `VideoMergeEngine.swift`),
@@ -198,12 +210,13 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
 - **Multi-clip warnings (`ClipTrimAudit`):** Stacked amber **Heavy Auto-Trim** or
   **Clip Will Be Cut Out** banner when any clip loses `> 50%` / `100%` (including transition
   overlaps), stating trimmed, before/after, and extra footage needed for the next interval while
-  pointing to header **+ Add** or the Auto-Trim toggle.
+  pointing to header **+ Add** or **Auto-Trim** in **Merge Options**.
 - **Single-clip trim:** Enables **Trim and Save** when 1 clip exceeds an interval with Auto-Trim
   ON—or is an unbaked HFR source awaiting PhotoKit Slo-Mo resolution (under `.notDetermined` or
   newly granted mid-session photo access) whose potential Slo-Mo stretch reaches the interval
   (`§2`)—showing **Single Clip Trim** (trimmed + before/after lengths once resolved); otherwise
-  disables Save with an explanatory notice.
+  disables Save with an explanatory notice unless the single video clip has an active manual trim
+  (`§1`) or Highlight Mode cut (`§11`), which enables **Trim and Save** directly.
 - **Per-merge toggle:** The **Auto-Trim** toggle inside the docked **Merge Options** menu (`§1`,
   showing the configured interval) initializes from `AppSettings` and overrides it per merge without
   persisting (showing a removable active chip above the action row when enabled outside a preset).
