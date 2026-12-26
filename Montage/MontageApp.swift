@@ -43,7 +43,15 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
           if newPhase == .active {
             _ = FirebaseAnalyticsLogger.configureIfPossible()
             _ = FirebaseAnalyticsLogger.shared.flushQueuedEvents()
+            AnalyticsRelayCredentialPublisher.publish(
+              recordsSession: true,
+              isCollectionEnabled: FirebaseAnalyticsLogger.isCollectionEnabled
+            )
           } else if newPhase == .background, FirebaseAnalyticsLogger.isConfigured {
+            AnalyticsRelayCredentialPublisher.publish(
+              recordsSession: true,
+              isCollectionEnabled: FirebaseAnalyticsLogger.isCollectionEnabled
+            )
             AnalyticsBackgroundFlushScheduler.scheduleFlushIfNeeded()
           }
         }

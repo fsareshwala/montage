@@ -22,6 +22,7 @@ nonisolated struct FirebaseAnalyticsLogger: AnalyticsLogging {
   private static let registrationLock = NSLock()
   private static let activeScreenLock = NSLock()
   nonisolated(unsafe) private static var didRegisterBackgroundTask = false
+  nonisolated(unsafe) private static var isCollectionEnabledStorage = false
   nonisolated(unsafe) private static var activeHostScreenStorage: HostScreenContext?
 
   static var activeHostScreen: HostScreenContext? {
@@ -46,7 +47,20 @@ nonisolated struct FirebaseAnalyticsLogger: AnalyticsLogging {
       configurationLock.unlock()
     }
 
-    return FirebaseApp.app() != nil
+    if FirebaseApp.app() != nil {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  static var isCollectionEnabled: Bool {
+    configurationLock.lock()
+    defer {
+      configurationLock.unlock()
+    }
+
+    return isCollectionEnabledStorage
   }
 
   /// Configures the default `FirebaseApp` once when a non-placeholder `GoogleService-Info.plist`
@@ -73,6 +87,7 @@ nonisolated struct FirebaseAnalyticsLogger: AnalyticsLogging {
       return false
     }
 
+    AnalyticsRelayCredentialPublisher.installAppCheckProvider()
     FirebaseApp.configure()
 
     let isDebugBuild: Bool
@@ -86,6 +101,7 @@ nonisolated struct FirebaseAnalyticsLogger: AnalyticsLogging {
       isDebugBuild: isDebugBuild,
       arguments: ProcessInfo.processInfo.arguments
     )
+    isCollectionEnabledStorage = enableCollection
     Analytics.setAnalyticsCollectionEnabled(enableCollection)
 
     return true
@@ -120,6 +136,10 @@ nonisolated struct FirebaseAnalyticsLogger: AnalyticsLogging {
     if configure() {
       _ = flushForegroundEvents(queue)
       scheduleRemainingFlush(queue)
+      AnalyticsRelayCredentialPublisher.publish(
+        recordsSession: true,
+        isCollectionEnabled: Self.isCollectionEnabled
+      )
     }
   }
 
@@ -194,6 +214,10 @@ nonisolated struct FirebaseAnalyticsLogger: AnalyticsLogging {
 
     if isConfigured {
       scheduleRemainingFlush(queue)
+      AnalyticsRelayCredentialPublisher.publish(
+        recordsSession: false,
+        isCollectionEnabled: Self.isCollectionEnabled
+      )
     }
 
     if drainedCount > 0 && isConfigured && taskState.shouldContinueDraining {

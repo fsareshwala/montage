@@ -1546,4 +1546,551 @@ struct AnalyticsTests {
       await dismissForTesting(policyHosting)
     }
   }
+
+  @Test("Node.js relay allowlists match Swift AnalyticsEvent and AnalyticsUserProperty definitions")
+  func relaySchemaMatchesSwiftAnalyticsDefinitions() throws {
+    let relayFileURL = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent("relay/functions/relay.js")
+    let source = try String(contentsOf: relayFileURL, encoding: .utf8)
+
+    let relayEventNames = try Self.extractJavaScriptSetLiterals(
+      named: "EVENT_NAMES",
+      in: source
+    )
+    let relayUserPropertyNames = try Self.extractJavaScriptSetLiterals(
+      named: "USER_PROPERTY_NAMES",
+      in: source
+    )
+
+    let swiftEventNames = Set(Self.sampleEventsCoveringAllCases.map(\.name))
+    #expect(swiftEventNames == relayEventNames)
+    #expect(!relayEventNames.contains("relay_probe"))
+
+    let allProperties: [AnalyticsUserProperty] = [
+      .preferredClipOrder(.chronological),
+      .preferredTransitionStyle(.dipToBlack),
+      .preferredBlurredBackgroundFillEnabled(true),
+      .preferredDateAndLocationStampsEnabled(false),
+      .preferredAutoTrimEnabled(true),
+      .preferredAutoTrimInterval(.thirtySeconds),
+      .preferredHighlightMode(.fiveSeconds),
+      .preferredSourceCleanupEnabled(false),
+      .photoAuthorizationStatus(.authorized),
+    ]
+    let swiftUserPropertyNames = Set(allProperties.map(\.name))
+    #expect(swiftUserPropertyNames == relayUserPropertyNames)
+
+    for event in Self.sampleEventsCoveringAllCases {
+      #expect(event.typedParameters.count <= AnalyticsEvent.maxParameterCount)
+    }
+  }
+
+  @Test("AnalyticsRelayCredentials enforces app ID isolation, token expiry margin, and session timeouts")
+  func analyticsRelayCredentialsRoundTripExpiryAndSessionResolution() {
+    let suiteName = "com.sareshwala.faraaz.montage.tests.relay-creds.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defaults.removePersistentDomain(forName: suiteName)
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let appID = AnalyticsRelayCredentials.productionGoogleAppID
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let expiry = now.addingTimeInterval(3600)
+
+    #expect(AnalyticsRelayCredentials.load(from: defaults, expectedGoogleAppID: appID) == nil)
+
+    AnalyticsRelayCredentials.saveAppInstanceID("INSTANCE_1234567890", googleAppID: appID, to: defaults)
+    AnalyticsRelayCredentials.saveToken("token-abc", expiry: expiry, googleAppID: appID, to: defaults)
+    AnalyticsRelayCredentials.saveSession(1_799_999_500, at: now, googleAppID: appID, to: defaults)
+
+    let loaded = AnalyticsRelayCredentials.load(from: defaults, expectedGoogleAppID: appID)
+    #expect(loaded != nil)
+    #expect(loaded?.googleAppID == appID)
+    #expect(loaded?.appInstanceID == "INSTANCE_1234567890")
+    #expect(loaded?.appCheckToken == "token-abc")
+    #expect(loaded?.sessionID == 1_799_999_500)
+
+    // Mismatched Firebase app ID rejects stale credentials (e.g. from test project).
+    #expect(
+      AnalyticsRelayCredentials.load(
+        from: defaults,
+        expectedGoogleAppID: "1:999:ios:different"
+      ) == nil
+    )
+
+    // Token expiry enforces the 60-second safety margin.
+    #expect(loaded?.isTokenUsable(now: expiry.addingTimeInterval(-61)) == true)
+    #expect(loaded?.isTokenUsable(now: expiry.addingTimeInterval(-60)) == false)
+    #expect(loaded?.isTokenUsable(now: expiry.addingTimeInterval(-10)) == false)
+
+    // Host session stays active within 30 minutes and rolls to fallback afterward.
+    let extensionStart = Date(timeIntervalSince1970: 1_800_002_000)
+    #expect(
+      loaded?.resolvedSessionID(
+        now: now.addingTimeInterval(29 * 60 + 59),
+        fallbackSessionStart: extensionStart
+      ) == 1_799_999_500
+    )
+    #expect(
+      loaded?.resolvedSessionID(
+        now: now.addingTimeInterval(30 * 60),
+        fallbackSessionStart: extensionStart
+      ) == 1_800_002_000
+    )
+    #expect(
+      loaded?.resolvedSessionID(
+        now: now.addingTimeInterval(-60),
+        fallbackSessionStart: extensionStart
+      ) == 1_799_999_500
+    )
+    #expect(
+      loaded?.resolvedSessionID(
+        now: now.addingTimeInterval(-301),
+        fallbackSessionStart: extensionStart
+      ) == 1_800_002_000
+    )
+
+    // Switching Firebase project clears prior credentials cleanly.
+    AnalyticsRelayCredentials.saveAppInstanceID(
+      "OTHER_INSTANCE_1234",
+      googleAppID: "1:222:ios:other",
+      to: defaults
+    )
+    #expect(AnalyticsRelayCredentials.load(from: defaults, expectedGoogleAppID: appID) == nil)
+    #expect(
+      AnalyticsRelayCredentials.load(from: defaults, expectedGoogleAppID: "1:222:ios:other") == nil
+    )
+
+    AnalyticsRelayCredentials.saveAppInstanceID("INSTANCE_1234567890", googleAppID: appID, to: defaults)
+    AnalyticsRelayCredentials.saveToken("token-xyz", expiry: expiry, googleAppID: appID, to: defaults)
+    AnalyticsRelayCredentials.clearToken(in: defaults)
+    #expect(AnalyticsRelayCredentials.load(from: defaults, expectedGoogleAppID: appID) == nil)
+  }
+
+  @Test("ExtensionAnalyticsLogger delivers events and user properties via relay on 204 without debug params")
+  func relayDispatcherDeliversEventsAndUserProperties() throws {
+    let suiteName = "com.sareshwala.faraaz.montage.tests.relay-send.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defaults.removePersistentDomain(forName: suiteName)
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("MontageRelaySend-\(UUID().uuidString)", isDirectory: true)
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+      try? FileManager.default.removeItem(at: tempDir)
+    }
+
+    let appID = AnalyticsRelayCredentials.productionGoogleAppID
+    let now = Date()
+    let expectedSessionID: Int64 = 1_800_000_000
+    AnalyticsRelayCredentials.saveAppInstanceID(
+      "APP_INSTANCE_0123456789ABCDEF",
+      googleAppID: appID,
+      to: defaults
+    )
+    AnalyticsRelayCredentials.saveToken(
+      "app-check-token-123",
+      expiry: now.addingTimeInterval(3600),
+      googleAppID: appID,
+      to: defaults
+    )
+    AnalyticsRelayCredentials.saveSession(expectedSessionID, at: now, googleAppID: appID, to: defaults)
+
+    let transport = MockRelayTransport { request, completion in
+      completion(204, nil)
+      return RelayCancelSpy()
+    }
+    let dispatcher = AnalyticsRelayDispatcher(
+      endpoint: URL(string: "https://example.invalid/collect"),
+      defaultsProvider: { return defaults },
+      expectedGoogleAppID: appID,
+      isCollectionEnabled: { return true },
+      extensionSessionStart: now.addingTimeInterval(-2),
+      requestTimeout: 2.0,
+      transport: transport,
+      performExpiringActivity: { _, handler in
+        handler(false)
+      }
+    )
+
+    let queue = AppGroupAnalyticsQueue(directoryURL: tempDir, maxQueuedRecords: 50)
+    let submitRecorder = LockedRecorder<Int>()
+    let logger = ExtensionAnalyticsLogger(
+      queue: queue,
+      scheduleBackgroundFlush: true,
+      relayDispatcher: dispatcher,
+      submitBackgroundFlush: {
+        submitRecorder.record(1)
+      }
+    )
+
+    logger.setUserProperty(.preferredHighlightMode(.fiveSeconds))
+    logger.log(.shareHighlightModeChanged(mode: .fiveSeconds, clipCount: 3))
+
+    #expect(queue.pendingCount() == 0)
+    #expect(submitRecorder.snapshot().isEmpty)
+
+    let requests = transport.requestsSnapshot()
+    #expect(requests.count == 1)
+    let request = try #require(requests.first)
+    #expect(request.httpMethod == "POST")
+    #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/json")
+    #expect(request.value(forHTTPHeaderField: "X-Firebase-AppCheck") == "app-check-token-123")
+
+    let bodyData = try #require(request.httpBody)
+    let json = try #require(
+      JSONSerialization.jsonObject(with: bodyData) as? [String: Any]
+    )
+    #expect(json["app_instance_id"] as? String == "APP_INSTANCE_0123456789ABCDEF")
+    #expect((json["session_id"] as? NSNumber)?.int64Value == expectedSessionID)
+
+    let userProperties = try #require(json["user_properties"] as? [String: String])
+    #expect(userProperties == ["pref_highlight_mode": "5s"])
+
+    let events = try #require(json["events"] as? [[String: Any]])
+    #expect(events.count == 1)
+    #expect(events[0]["name"] as? String == "share_highlight_mode_changed")
+    #expect((events[0]["timestamp_micros"] as? NSNumber)?.int64Value ?? 0 > 0)
+    #expect((events[0]["engagement_time_msec"] as? NSNumber)?.int64Value ?? 0 >= 1)
+
+    let params = try #require(events[0]["params"] as? [String: Any])
+    #expect(params["highlight_mode"] as? String == "5s")
+    #expect((params["clip_count"] as? NSNumber)?.intValue == 3)
+    #expect(params["relay_delivery"] == nil)
+    #expect(params["relay_session"] == nil)
+  }
+
+  @Test("AnalyticsRelayDispatcher batches queued events while an earlier request is in flight")
+  func relayDispatcherBatchesEventsWhileInFlight() async throws {
+    let suiteName = "com.sareshwala.faraaz.montage.tests.relay-batch.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defaults.removePersistentDomain(forName: suiteName)
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let appID = AnalyticsRelayCredentials.productionGoogleAppID
+    let now = Date(timeIntervalSince1970: 1_800_000_100)
+    AnalyticsRelayCredentials.saveAppInstanceID(
+      "APP_INSTANCE_BATCH_0123456789",
+      googleAppID: appID,
+      to: defaults
+    )
+    AnalyticsRelayCredentials.saveToken(
+      "batch-token",
+      expiry: now.addingTimeInterval(3600),
+      googleAppID: appID,
+      to: defaults
+    )
+
+    let batchGate = DispatchSemaphore(value: 0)
+    let firstStarted = DispatchSemaphore(value: 0)
+    let callCount = RelayCancelSpy()
+    let transport = MockRelayTransport { _, completion in
+      callCount.cancel()
+      let count = callCount.cancelCount
+      if count == 1 {
+        DispatchQueue.global(qos: .userInitiated).async {
+          firstStarted.signal()
+          _ = batchGate.wait(timeout: .now() + 5)
+          completion(204, nil)
+        }
+      } else {
+        completion(204, nil)
+      }
+
+      return RelayCancelSpy()
+    }
+
+    let allDrained = DispatchSemaphore(value: 0)
+    let dispatcher = AnalyticsRelayDispatcher(
+      endpoint: URL(string: "https://example.invalid/collect"),
+      defaultsProvider: { return defaults },
+      expectedGoogleAppID: appID,
+      isCollectionEnabled: { return true },
+      extensionSessionStart: now.addingTimeInterval(-1),
+      requestTimeout: 2.0,
+      transport: transport,
+      performExpiringActivity: { _, handler in
+        DispatchQueue.global(qos: .userInitiated).async {
+          handler(false)
+          allDrained.signal()
+        }
+      }
+    )
+
+    let fallbackRecords = LockedRecorder<QueuedAnalyticsRecord>()
+    dispatcher.dispatchEvent(
+      QueuedAnalyticsRecord.event(.hostSelectVideosTapped, queuedAt: now)
+    ) { records in
+      for record in records {
+        fallbackRecords.record(record)
+      }
+    }
+
+    #expect(firstStarted.wait(timeout: .now() + 5) == .success)
+
+    dispatcher.stageUserProperty(
+      QueuedAnalyticsRecord.userProperty(.preferredAutoTrimEnabled(true), queuedAt: now.addingTimeInterval(0.1))
+    ) { records in
+      for record in records {
+        fallbackRecords.record(record)
+      }
+    }
+    dispatcher.dispatchEvent(
+      QueuedAnalyticsRecord.event(.aboutActionTapped(.sourceCode), queuedAt: now.addingTimeInterval(0.2))
+    ) { records in
+      for record in records {
+        fallbackRecords.record(record)
+      }
+    }
+    dispatcher.dispatchEvent(
+      QueuedAnalyticsRecord.event(.otherAppTapped(appName: "Forecash"), queuedAt: now.addingTimeInterval(0.3))
+    ) { records in
+      for record in records {
+        fallbackRecords.record(record)
+      }
+    }
+
+    batchGate.signal()
+    #expect(allDrained.wait(timeout: .now() + 5) == .success)
+    #expect(fallbackRecords.snapshot().isEmpty)
+
+    let requests = transport.requestsSnapshot()
+    #expect(requests.count == 2)
+
+    let secondBodyData = try #require(requests[1].httpBody)
+    let secondPayload = try #require(
+      JSONSerialization.jsonObject(with: secondBodyData) as? [String: Any]
+    )
+    let secondEvents = try #require(secondPayload["events"] as? [[String: Any]])
+    #expect(secondEvents.map { $0["name"] as? String } == ["about_action_tapped", "tap_other_app"])
+    let secondProps = try #require(secondPayload["user_properties"] as? [String: String])
+    #expect(secondProps == ["pref_auto_trim": "true"])
+  }
+
+  @Test("ExtensionAnalyticsLogger and AnalyticsRelayDispatcher fall back without duplicates on errors, timeouts, and expiration")
+  func relayFallbacksOnUnavailableFailureTimeoutAndExpiration() {
+    let suiteName = "com.sareshwala.faraaz.montage.tests.relay-fallback.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defaults.removePersistentDomain(forName: suiteName)
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("MontageRelayFallback-\(UUID().uuidString)", isDirectory: true)
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+      try? FileManager.default.removeItem(at: tempDir)
+    }
+
+    let appID = AnalyticsRelayCredentials.productionGoogleAppID
+    let now = Date(timeIntervalSince1970: 1_800_000_200)
+    let queue = AppGroupAnalyticsQueue(directoryURL: tempDir, maxQueuedRecords: 50)
+    let submitRecorder = LockedRecorder<Int>()
+
+    func makeLogger(
+      enabled: @escaping @Sendable () -> Bool = { return true },
+      timeout: TimeInterval = 2.0,
+      transport: any AnalyticsRelayTransport,
+      runner: @escaping AnalyticsRelayDispatcher.ExpiringActivityRunner = { _, handler in
+        handler(false)
+      }
+    ) -> ExtensionAnalyticsLogger {
+      let dispatcher = AnalyticsRelayDispatcher(
+        endpoint: URL(string: "https://example.invalid/collect"),
+        defaultsProvider: { return defaults },
+        expectedGoogleAppID: appID,
+        isCollectionEnabled: enabled,
+        extensionSessionStart: now.addingTimeInterval(-1),
+        requestTimeout: timeout,
+        transport: transport,
+        performExpiringActivity: runner
+      )
+      return ExtensionAnalyticsLogger(
+        queue: queue,
+        scheduleBackgroundFlush: true,
+        relayDispatcher: dispatcher,
+        submitBackgroundFlush: {
+          submitRecorder.record(1)
+        }
+      )
+    }
+
+    // 1. Missing credentials fall back to queue; screen_view alone does not schedule BG refresh.
+    let noopTransport = MockRelayTransport { _, completion in
+      completion(204, nil)
+      return RelayCancelSpy()
+    }
+    let missingCredsLogger = makeLogger(transport: noopTransport)
+    missingCredsLogger.log(.screenView(screenName: "share_sheet", screenClass: "ShareExtensionView"))
+    #expect(queue.pendingCount(includeScreenViews: true) == 1)
+    #expect(submitRecorder.snapshot().isEmpty)
+    _ = queue.drain { _ in }
+
+    // 2. Expired token and disabled collection fall back including user properties.
+    AnalyticsRelayCredentials.saveAppInstanceID("APP_INSTANCE_FALLBACK_0123", googleAppID: appID, to: defaults)
+    AnalyticsRelayCredentials.saveToken(
+      "expired-token",
+      expiry: Date().addingTimeInterval(30),
+      googleAppID: appID,
+      to: defaults
+    )
+    let expiredLogger = makeLogger(transport: noopTransport)
+    expiredLogger.log(.aboutActionTapped(.privacyPolicy))
+    #expect(queue.pendingCount() == 1)
+    #expect(submitRecorder.snapshot().count == 1)
+    _ = queue.drain { _ in }
+
+    AnalyticsRelayCredentials.saveToken(
+      "valid-token",
+      expiry: Date().addingTimeInterval(3600),
+      googleAppID: appID,
+      to: defaults
+    )
+    let disabledLogger = makeLogger(enabled: { return false }, transport: noopTransport)
+    disabledLogger.setUserProperty(.preferredAutoTrimEnabled(false))
+    disabledLogger.log(.otherAppTapped(appName: "Clean Dial"))
+    #expect(queue.pendingCount() == 2)
+    _ = queue.drain { _ in }
+
+    // 3. HTTP 401 and transport error fall back cleanly.
+    let unauthorizedLogger = makeLogger(
+      transport: MockRelayTransport { _, completion in
+        completion(401, nil)
+        return RelayCancelSpy()
+      }
+    )
+    unauthorizedLogger.log(.hostSelectVideosTapped)
+    #expect(queue.pendingCount() == 1)
+    _ = queue.drain { _ in }
+
+    let networkErrorLogger = makeLogger(
+      transport: MockRelayTransport { _, completion in
+        completion(nil, URLError(.notConnectedToInternet))
+        return RelayCancelSpy()
+      }
+    )
+    networkErrorLogger.log(.hostSelectVideosTapped)
+    #expect(queue.pendingCount() == 1)
+    _ = queue.drain { _ in }
+
+    // 4. Timeout cancels in-flight task and falls back once without duplicates.
+    let timeoutCancelSpy = RelayCancelSpy()
+    let timeoutLogger = makeLogger(
+      timeout: -2.1,
+      transport: MockRelayTransport { _, _ in
+        return timeoutCancelSpy
+      }
+    )
+    timeoutLogger.log(.aboutActionTapped(.shareMontage))
+    #expect(timeoutCancelSpy.cancelCount == 1)
+    #expect(queue.pendingCount() == 1)
+    _ = queue.drain { _ in }
+
+    // 5. System expiration cancels in-flight task and falls back once even if transport completes late.
+    let expireCancelSpy = RelayCancelSpy()
+    let completionBox = LockedRecorder<@Sendable (Int?, Error?) -> Void>()
+    let transportStarted = DispatchSemaphore(value: 0)
+    let expireTransport = MockRelayTransport { _, completion in
+      completionBox.record(completion)
+      transportStarted.signal()
+      return expireCancelSpy
+    }
+    let drainFinished = DispatchSemaphore(value: 0)
+    let expirationFinished = DispatchSemaphore(value: 0)
+    let expireLogger = makeLogger(
+      timeout: 5.0,
+      transport: expireTransport,
+      runner: { _, handler in
+        DispatchQueue.global(qos: .userInitiated).async {
+          handler(false)
+          drainFinished.signal()
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+          _ = transportStarted.wait(timeout: .now() + 5)
+          handler(true)
+          expirationFinished.signal()
+        }
+      }
+    )
+    expireLogger.log(.otherAppTapped(appName: "Forecash"))
+    #expect(drainFinished.wait(timeout: .now() + 5) == .success)
+    #expect(expirationFinished.wait(timeout: .now() + 5) == .success)
+    completionBox.snapshot().first?(502, nil)
+    #expect(expireCancelSpy.cancelCount == 1)
+    #expect(queue.pendingCount() == 1)
+    _ = queue.drain { _ in }
+  }
+
+  private static func extractJavaScriptSetLiterals(
+    named constantName: String,
+    in source: String
+  ) throws -> Set<String> {
+    let pattern = "const \(constantName) = new Set\\(\\[([\\s\\S]*?)\\]\\);"
+    let regex = try NSRegularExpression(pattern: pattern)
+    let fullRange = NSRange(source.startIndex..., in: source)
+    let match = try #require(regex.firstMatch(in: source, range: fullRange))
+    let bodyRange = try #require(Range(match.range(at: 1), in: source))
+    let body = String(source[bodyRange])
+
+    let itemRegex = try NSRegularExpression(pattern: "\"([^\"]+)\"")
+    let matches = itemRegex.matches(in: body, range: NSRange(body.startIndex..., in: body))
+    var values: Set<String> = []
+    for item in matches {
+      if let itemRange = Range(item.range(at: 1), in: body) {
+        values.insert(String(body[itemRange]))
+      }
+    }
+
+    return values
+  }
+}
+
+private nonisolated final class RelayCancelSpy: AnalyticsRelayCancellable, @unchecked Sendable {
+  private let lock = NSLock()
+  private var count = 0
+
+  var cancelCount: Int {
+    lock.lock()
+    let current = count
+    lock.unlock()
+    return current
+  }
+
+  func cancel() {
+    lock.lock()
+    count += 1
+    lock.unlock()
+  }
+}
+
+private nonisolated final class MockRelayTransport: AnalyticsRelayTransport, @unchecked Sendable {
+  private let lock = NSLock()
+  private var recordedRequests: [URLRequest] = []
+  private let handler: @Sendable (URLRequest, @escaping @Sendable (Int?, Error?) -> Void) ->
+    any AnalyticsRelayCancellable
+
+  init(
+    handler: @escaping @Sendable (URLRequest, @escaping @Sendable (Int?, Error?) -> Void) ->
+      any AnalyticsRelayCancellable
+  ) {
+    self.handler = handler
+  }
+
+  func send(
+    _ request: URLRequest,
+    completion: @escaping @Sendable (Int?, Error?) -> Void
+  ) -> any AnalyticsRelayCancellable {
+    lock.lock()
+    recordedRequests.append(request)
+    lock.unlock()
+    return handler(request, completion)
+  }
+
+  func requestsSnapshot() -> [URLRequest] {
+    lock.lock()
+    let snapshot = recordedRequests
+    lock.unlock()
+    return snapshot
+  }
 }

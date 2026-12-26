@@ -1,11 +1,11 @@
 # Privacy Policy
 
-**Effective Date:** December 25, 2026
+**Effective Date:** December 26, 2026
 
 Your privacy is our priority. Montage is designed to combine and trim your video clips and Live
-Photos locally on your device. Montage requires no user account, operates no developer servers, and
-never collects, stores remotely, or shares your personal videos, Live Photos, audio, thumbnails,
-filenames, capture dates, or GPS coordinates.
+Photos locally on your device. Montage requires no user account, operates no account or media
+servers, and never collects, stores remotely, or shares your personal videos, Live Photos, audio,
+thumbnails, filenames, capture dates, or GPS coordinates.
 
 ## 1. Local Processing and On-Device Storage
 
@@ -61,21 +61,29 @@ removed), and boolean flags recording only whether a creation date or GPS locati
 standard technical metadata including app and iOS version, device model, language, a random
 installation-specific app-instance identifier, and approximate region (coarse country or city
 derived by Google from the network IP address, never from device Location Services or your media's
-GPS metadata). Events logged in the Share Extension are queued temporarily in Montage's local App
-Group container (capped at 500 records) and deleted as soon as the Montage app uploads them.
-Montage contains no ads, collects no advertising identifiers, does not use App Tracking
-Transparency, and never tracks you across apps or websites owned by other companies.
+GPS metadata). Events logged in the Share Extension or via Apple Shortcuts when the main app is
+inactive are sent over HTTPS through Montage's open-source stateless Cloud Function relay on Google
+Cloud, authenticated via Firebase App Check (Apple App Attest), storing no request payloads,
+tokens, identifiers, or IP logs, and truncating IPv4 addresses to /24 and IPv6 addresses to /48
+before forwarding to Google Analytics for coarse country-level geolocation. When the device is
+offline, before the main app has been opened for the first time, or if a relay request cannot
+finish before iOS suspends the extension, those events fall back to a temporary local queue in
+Montage's App Group container (capped at 500 records) and are deleted as soon as the Montage app
+uploads them. Montage contains no ads, collects no advertising identifiers, does not use App
+Tracking Transparency, and never tracks you across apps or websites owned by other companies.
 
 ## 5. Third-Party Services and External Links
 
-Google Analytics for Firebase is the only third-party service integrated into Montage and is used
-solely for the unlinked product analytics and diagnostics described above. No personal information,
-video or audio content, thumbnails, filenames, capture timestamps, or GPS coordinates are ever sent
-to Google Analytics. Details on how Google processes data are available in Google's Privacy Policy
-at [https://policies.google.com/privacy](https://policies.google.com/privacy). Tapping optional
-links in the app—such as GitHub for source code or issue reports, or the Apple App Store to rate
-Montage or view apps under Other Apps from the Developer—opens those external destinations under
-their respective privacy policies.
+Google Analytics for Firebase (including Firebase App Check for request attestation and the
+stateless Google Cloud relay described in Section 4) is the only third-party service integrated into
+Montage and is used solely for the unlinked product analytics and diagnostics described above. No
+personal information, video or audio content, thumbnails, filenames, capture timestamps, or GPS
+coordinates are ever sent to the relay or Google Analytics. Details on how Google processes data
+are available in Google's Privacy Policy at
+[https://policies.google.com/privacy](https://policies.google.com/privacy). Tapping optional links
+in the app—such as GitHub for source code or issue reports, or the Apple App Store to rate Montage
+or view apps under Other Apps from the Developer—opens those external destinations under their
+respective privacy policies.
 
 ## 6. Changes to This Policy
 

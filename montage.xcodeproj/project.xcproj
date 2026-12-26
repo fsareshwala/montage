@@ -107,6 +107,11 @@
           "build-phase": { "build-phase": "frameworks" },
         },
         {
+          "package": "firebase-ios-sdk",
+          "product-name": "FirebaseAppCheck",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+        {
           "package": "ios-shared",
           "product-name": "AppRating",
           "build-phase": { "build-phase": "frameworks" },

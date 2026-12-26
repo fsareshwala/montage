@@ -283,21 +283,36 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   (`.github/actions/ios-release/action.yml`, `.github/actions/ios-release/asc_release.py`),
   `montage.xcodeproj/project.xcproj`, `montage.xcodeproj/xcshareddata/xcodecloud/manifest.json`.
 
-### 9. Anonymous Usage Analytics & Share Extension App Group Event Relay
+### 9. Anonymous Usage Analytics & Share Extension App Check Relay
 
-- Links `FirebaseAnalyticsCore` only in `Montage` (no IDFA/AdSupport, ad SDKs, or ATT;
-  `NSPrivacyTracking` = `false`): `FirebaseAnalyticsLogger` validates `GoogleService-Info.plist` via
-  `FirebaseConfigurationValidator` before `FirebaseApp.configure()`, disables `DEBUG` collection
-  unless `-FIRDebugEnabled` / `-FIRAnalyticsDebugEnabled` is passed, and enables `Release`
-  collection.
-- `ExtensionAnalyticsLogger` (`ShareExtension`) writes atomic `<epochMillis>-<UUID>.json` records to
-  `AppSettings.sharedContainerURL/MontageAnalyticsQueue` (`AppGroupAnalyticsQueue`, 500-record cap)
-  and submits `BGAppRefreshTaskRequest` (`com.sareshwala.faraaz.montage.analytics-flush`) only when
-  non-`screen_view` records are queued. Host drains on foreground launch, `scenePhase` `.active`
-  (restoring active host `screen_view` after extension `screen_view` replay and re-logging
-  `host_settings` on sub-screen pop), and background refresh (leaving foreground-only `screen_view`
-  files on disk, awaiting Firebase's worker queue, and rescheduling only if background-flushable
-  records remain).
+- Links `FirebaseAnalyticsCore` and `FirebaseAppCheck` (`AppAttestProvider` on device with
+  `com.apple.developer.devicecheck.appattest-environment = production`; `AppCheckDebugProvider` on
+  Simulator) only in `Montage` (no IDFA/AdSupport, ad SDKs, or ATT; `NSPrivacyTracking` = `false`):
+  `FirebaseAnalyticsLogger` installs `MontageAppCheckProviderFactory` before
+  `FirebaseApp.configure()`, validates `GoogleService-Info.plist` via
+  `FirebaseConfigurationValidator`, disables `DEBUG` collection unless `-FIRDebugEnabled` /
+  `-FIRAnalyticsDebugEnabled` is passed, and enables `Release` collection.
+- `AnalyticsRelayCredentialPublisher` publishes the App Check token (7-day TTL),
+  `Analytics.appInstanceID()`, current host `Analytics.sessionID` (retrying briefly right after
+  launch, stamped only on foreground transitions), and `GOOGLE_APP_ID` to App Group `UserDefaults`
+  (`analyticsRelay.*`), clearing stale keys across Firebase projects and removing the token when
+  `DEBUG` collection is disabled.
+- `ExtensionAnalyticsLogger` (used by `ShareExtension` and headless `ShortcutMergeRunner` when the
+  host is inactive) forwards events and staged `user_properties` in batches of up to 25 over
+  ephemeral `URLSession` (`AnalyticsRelayDispatcher`) inside `performExpiringActivity` (`4s` timeout)
+  to `https://us-central1-montage-91827.cloudfunctions.net/collect` (`relay/` Cloud Function holding
+  `MP_API_SECRET` in Secret Manager). The relay verifies the `X-Firebase-AppCheck` token against the
+  production app ID, enforces allowlists (29 events, 9 user properties, bounded batch/timestamps
+  within `[-71h, +5m]`), rate-limits per `app_instance_id` (`120` events/min), logs no bodies,
+  IDs, tokens, or IPs (with `run.googleapis.com%2Frequests` excluded from Cloud Logging), and
+  truncates client IPs to `/24` (IPv4) or `/48` (IPv6) in memory for coarse GA4 country geolocation.
+- Whenever collection is disabled, credentials are missing/expired (e.g., before first host open),
+  the device is offline, a request fails/times out, or the extension nears suspension,
+  `ExtensionAnalyticsLogger` falls back without duplication to `AppGroupAnalyticsQueue`
+  (`MontageAnalyticsQueue`, 500-record cap) and submits `BGAppRefreshTaskRequest`
+  (`com.sareshwala.faraaz.montage.analytics-flush`) for non-`screen_view` records; the host drains
+  on foreground launch, `scenePhase` `.active` (restoring active host `screen_view`), and
+  background refresh (preserving `screen_view` on disk and awaiting Firebase's worker barrier).
 - Emits 9 user properties (`pref_clip_order`, `pref_transition_style`, `pref_blurred_fill`,
   `pref_stamps_enabled`, `pref_auto_trim`, `pref_trim_interval`, `pref_highlight_mode`,
   `pref_source_cleanup`, `photo_auth_status`) and 29 events covering host
@@ -312,15 +327,17 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   `CoarseLocation`, `DeviceID`, `PerformanceData`, `OtherDiagnosticData`) and Required Reason APIs
   (`UserDefaults`, `FileTimestamp`, `SystemBootTime`), mirrored in `PRIVACY.md`,
   `PrivacyPolicyView`, and `README.md`.
-- **Rationale:** Captures Share Extension funnels and passthrough rates missed by App Store Connect
-  while keeping Firebase out of `ShareExtension.appex` for one `app_instance_id`, zero extension RAM
-  overhead (`AGENTS.md §3`), and no lost events before `completeRequest` / `cancelRequest`.
-- **Files:** `Shared/` (`AnalyticsService.swift`, `AppSettings.swift`,
+- **Rationale:** Gives accurate same-day active-user, session, and Share Extension funnel attribution
+  for share-sheet-only days on the same `app_instance_id` without embedding the Measurement Protocol
+  `api_secret` in the app, adding Firebase SDK RAM to `ShareExtension.appex`, or dropping events
+  when offline or suspended (`AGENTS.md §3`).
+- **Files:** `Shared/` (`AnalyticsRelay.swift`, `AnalyticsService.swift`, `AppSettings.swift`,
   `ShareExtensionViewModel.swift`, `VideoMergeEngine.swift`, `PrivacyInfo.xcprivacy`), `Montage/`
-  (`FirebaseAnalyticsService.swift`, `MontageApp.swift`, `Info.plist`, `ContentView.swift`,
-  `PrivacyPolicyView.swift`), `GoogleService-Info.plist`, `PRIVACY.md`, `README.md`,
-  `montage.xcodeproj/project.xcproj`, `MontageTests/` (`AnalyticsTests.swift`,
-  `HostAppPresentationTests.swift`, `ShareExtensionConfigurationTests.swift`).
+  (`AnalyticsRelayCredentialPublisher.swift`, `FirebaseAnalyticsService.swift`, `MontageApp.swift`,
+  `Montage.entitlements`, `Info.plist`, `ContentView.swift`, `PrivacyPolicyView.swift`), `relay/`
+  (`firebase.json`, `.firebaserc`, `README.md`, `functions/`), `GoogleService-Info.plist`,
+  `PRIVACY.md`, `README.md`, `montage.xcodeproj/project.xcproj`, `MontageTests/`
+  (`AnalyticsTests.swift`, `HostAppPresentationTests.swift`, `ShareExtensionConfigurationTests.swift`).
 
 ### 10. Default Clip Order (Host App Setting — Default: `Selection Order`)
 
