@@ -217,6 +217,31 @@ struct HostAppPresentationTests {
     for copy in allCopy {
       expectValidUserFacingCopy(copy)
     }
+
+    #expect(HostAppContent.newPresetButtonTitle == "New Preset")
+    #expect(
+      HostAppContent.settingsRowTitles(autoTrimEnabled: false) == [
+        "Default Clip Order",
+        "Transition Style",
+        "Highlight Mode",
+        "Date and Location Stamps",
+        "Blurred Background Fill",
+        "Auto-Trim to Fixed Intervals",
+        "Post-Merge Source Cleanup",
+      ]
+    )
+    #expect(
+      HostAppContent.settingsRowTitles(autoTrimEnabled: true) == [
+        "Default Clip Order",
+        "Transition Style",
+        "Highlight Mode",
+        "Date and Location Stamps",
+        "Blurred Background Fill",
+        "Auto-Trim to Fixed Intervals",
+        "Trim Interval",
+        "Post-Merge Source Cleanup",
+      ]
+    )
   }
 
   @Test("Rating prompt card and About Rate on the App Store actions dismiss prompt, log analytics, and return write-review URL")
@@ -310,6 +335,9 @@ struct HostAppPresentationTests {
     for _ in 0..<AppSettings.requiredMergesForRatingPrompt {
       _ = eligibleSettings.recordCompletedMerge()
     }
+
+    eligibleSettings.highlightMode = .fiveSeconds
+    eligibleSettings.autoTrimEnabled = true
 
     expectRendersSafely(ContentView(), in: CGSize(width: 390, height: 844))
     expectRendersSafely(

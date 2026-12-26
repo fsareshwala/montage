@@ -138,9 +138,9 @@ detected on-device, and fades out at the end.
 
 ### Saved Merge Presets
 
-Create named presets in the Montage app covering clip order, transitions, blurred background fill,
-date and location stamps, Highlight Mode, background music (including custom audio files),
-Auto-Trim, and source cleanup. When you have saved presets, a **Preset** picker appears above the
+Create named presets in the Montage app covering clip order, transitions, Highlight Mode, background
+music (including custom audio files), date and location stamps, blurred background fill, Auto-Trim,
+and source cleanup. When you have saved presets, a **Preset** picker appears above the
 save row in the Share Sheet (and stays hidden when you don't). Switching back to **None** resets
 everything to your app defaults.
 
@@ -196,7 +196,7 @@ be deprecated in the future once Apple Photos supports merging clips natively.
    skipped automatically.
 
 Open the Montage app anytime to create **Merge Presets** or change your defaults for clip order,
-transitions, blurred background fill, date and location stamps, Highlight Mode, auto-trim interval,
+transitions, Highlight Mode, date and location stamps, blurred background fill, auto-trim interval,
 and source cleanup. Both the app and the Share Sheet use the same saved settings.
 
 ## Privacy

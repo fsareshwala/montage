@@ -64,20 +64,6 @@ final class HostAppUITests: XCTestCase {
       "Transition Duration picker should not exist; transitions are always 0.5 seconds."
     )
 
-    // Blurred Background Fill defaults ON; toggle it OFF and confirm persistence
-    let blurredFillToggle = toggleSwitch(titled: "Blurred Background Fill", in: app)
-    scrollIntoView(blurredFillToggle, in: app)
-    XCTAssertTrue(
-      blurredFillToggle.waitForExistence(timeout: 3),
-      "Blurred Background Fill toggle should appear in Settings."
-    )
-    XCTAssertEqual(
-      blurredFillToggle.value as? String,
-      "1",
-      "Blurred Background Fill should default to ON."
-    )
-    setToggleSwitch(titled: "Blurred Background Fill", to: false, in: app)
-
     // Date and Location Stamps defaults OFF; toggle it ON and confirm persistence
     let stampsToggle = toggleSwitch(titled: "Date and Location Stamps", in: app)
     scrollIntoView(stampsToggle, in: app)
@@ -91,6 +77,20 @@ final class HostAppUITests: XCTestCase {
       "Date and Location Stamps should default to OFF."
     )
     setToggleSwitch(titled: "Date and Location Stamps", to: true, in: app)
+
+    // Blurred Background Fill defaults ON; toggle it OFF and confirm persistence
+    let blurredFillToggle = toggleSwitch(titled: "Blurred Background Fill", in: app)
+    scrollIntoView(blurredFillToggle, in: app)
+    XCTAssertTrue(
+      blurredFillToggle.waitForExistence(timeout: 3),
+      "Blurred Background Fill toggle should appear in Settings."
+    )
+    XCTAssertEqual(
+      blurredFillToggle.value as? String,
+      "1",
+      "Blurred Background Fill should default to ON."
+    )
+    setToggleSwitch(titled: "Blurred Background Fill", to: false, in: app)
 
     // Scroll to Auto-Trim toggle and turn it ON
     setToggleSwitch(titled: "Auto-Trim to Fixed Intervals", to: true, in: app)
@@ -123,15 +123,6 @@ final class HostAppUITests: XCTestCase {
       "Transition Style should persist as Cross Dissolve after relaunch, got: \(persistedTransitionPicker.label)"
     )
 
-    let persistedBlurredFillToggle = toggleSwitch(titled: "Blurred Background Fill", in: app)
-    scrollIntoView(persistedBlurredFillToggle, in: app)
-    XCTAssertTrue(persistedBlurredFillToggle.waitForExistence(timeout: 3))
-    XCTAssertEqual(
-      persistedBlurredFillToggle.value as? String,
-      "0",
-      "Blurred Background Fill should persist as OFF after relaunch."
-    )
-
     let persistedStampsToggle = toggleSwitch(titled: "Date and Location Stamps", in: app)
     scrollIntoView(persistedStampsToggle, in: app)
     XCTAssertTrue(persistedStampsToggle.waitForExistence(timeout: 3))
@@ -141,11 +132,20 @@ final class HostAppUITests: XCTestCase {
       "Date and Location Stamps should persist as ON after relaunch."
     )
 
-    // Restore clean defaults (Selection Order + None + Blurred Fill ON + Stamps OFF + Auto-Trim OFF)
+    let persistedBlurredFillToggle = toggleSwitch(titled: "Blurred Background Fill", in: app)
+    scrollIntoView(persistedBlurredFillToggle, in: app)
+    XCTAssertTrue(persistedBlurredFillToggle.waitForExistence(timeout: 3))
+    XCTAssertEqual(
+      persistedBlurredFillToggle.value as? String,
+      "0",
+      "Blurred Background Fill should persist as OFF after relaunch."
+    )
+
+    // Restore clean defaults (Selection Order + None + Stamps OFF + Blurred Fill ON + Auto-Trim OFF)
     selectPickerOption("Selection Order", from: "Default Clip Order", in: app)
     selectPickerOption("None", from: "Transition Style", in: app)
-    setToggleSwitch(titled: "Blurred Background Fill", to: true, in: app)
     setToggleSwitch(titled: "Date and Location Stamps", to: false, in: app)
+    setToggleSwitch(titled: "Blurred Background Fill", to: true, in: app)
     setToggleSwitch(titled: "Auto-Trim to Fixed Intervals", to: false, in: app)
   }
 }

@@ -126,7 +126,7 @@ enum HostAppContent {
   static let mergePresetsSectionTitle = "Merge Presets"
   static let mergePresetsSectionFooter =
     "Select a saved preset in the Share Sheet, or leave None selected to use your default settings below."
-  static let newPresetButtonTitle = "New Preset…"
+  static let newPresetButtonTitle = "New Preset"
 
   static var quickGuideSteps: [QuickGuideStep] {
     [
@@ -169,6 +169,25 @@ enum HostAppContent {
   static let autoTrimDescription =
     "Trim exported videos down to the nearest fixed interval. Also lets you share a single clip to trim off extra footage. Videos shorter than one interval are untouched."
   static let trimIntervalTitle = "Trim Interval"
+
+  /// Ordered setting titles displayed in the Host App's Settings section.
+  static func settingsRowTitles(autoTrimEnabled: Bool) -> [String] {
+    var titles = [
+      defaultClipOrderTitle,
+      transitionStyleTitle,
+      highlightModeTitle,
+      dateAndLocationStampsTitle,
+      blurredBackgroundFillTitle,
+      autoTrimTitle,
+    ]
+
+    if autoTrimEnabled {
+      titles.append(trimIntervalTitle)
+    }
+
+    titles.append(sourceCleanupTitle)
+    return titles
+  }
 
   static let aboutSectionTitle = "About"
   static let privacyPolicyTitle = "Privacy Policy"
@@ -643,12 +662,12 @@ struct ContentView: View {
         selection: transitionStyleBinding
       )
 
-      SettingToggleRow(
-        title: HostAppContent.blurredBackgroundFillTitle,
-        description: HostAppContent.blurredBackgroundFillDescription,
-        systemImage: "rectangle.inset.filled",
-        color: .accentColor,
-        isOn: blurredBackgroundFillBinding
+      SettingPickerRow(
+        title: HostAppContent.highlightModeTitle,
+        description: HostAppContent.highlightModeDescription,
+        systemImage: "bolt.fill",
+        monospacedDigit: true,
+        selection: highlightModeBinding
       )
 
       SettingToggleRow(
@@ -659,12 +678,12 @@ struct ContentView: View {
         isOn: dateAndLocationStampsBinding
       )
 
-      SettingPickerRow(
-        title: HostAppContent.highlightModeTitle,
-        description: HostAppContent.highlightModeDescription,
-        systemImage: "bolt.fill",
-        monospacedDigit: true,
-        selection: highlightModeBinding
+      SettingToggleRow(
+        title: HostAppContent.blurredBackgroundFillTitle,
+        description: HostAppContent.blurredBackgroundFillDescription,
+        systemImage: "rectangle.inset.filled",
+        color: .accentColor,
+        isOn: blurredBackgroundFillBinding
       )
 
       SettingToggleRow(
@@ -1244,27 +1263,62 @@ private struct SettingPickerRow<Option: SettingOption>: View {
   @Binding var selection: Option
 
   var body: some View {
-    Picker(selection: $selection) {
-      ForEach(Array(Option.allCases)) { option in
-        optionText(for: option)
-          .tag(option)
-      }
-    } label: {
-      Label {
-        VStack(alignment: .leading, spacing: 2) {
-          Text(title)
-          if let description {
-            Text(description)
-              .font(.footnote)
-              .foregroundStyle(.secondary)
-              .fixedSize(horizontal: false, vertical: true)
+    if let description {
+      Menu {
+        Picker(title, selection: $selection) {
+          ForEach(Array(Option.allCases)) { option in
+            optionText(for: option)
+              .tag(option)
           }
         }
-      } icon: {
-        SettingIcon(
-          systemImage: systemImage,
-          color: color
-        )
+      } label: {
+        HStack(alignment: .center, spacing: 12) {
+          SettingIcon(
+            systemImage: systemImage,
+            color: color
+          )
+
+          VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+              .font(.body)
+              .foregroundStyle(Color.primary)
+              .multilineTextAlignment(.leading)
+
+            Text(description)
+              .font(.footnote)
+              .foregroundStyle(Color.secondary)
+              .multilineTextAlignment(.leading)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+
+          HStack(spacing: 5) {
+            optionText(for: selection)
+              .font(.body)
+
+            Image(systemName: "chevron.up.chevron.down")
+              .font(.caption.weight(.semibold))
+          }
+          .foregroundStyle(Color.secondary)
+          .fixedSize()
+        }
+      }
+      .accessibilityLabel("\(title), \(selection.displayName)")
+    } else {
+      Picker(selection: $selection) {
+        ForEach(Array(Option.allCases)) { option in
+          optionText(for: option)
+            .tag(option)
+        }
+      } label: {
+        Label {
+          Text(title)
+        } icon: {
+          SettingIcon(
+            systemImage: systemImage,
+            color: color
+          )
+        }
       }
     }
   }

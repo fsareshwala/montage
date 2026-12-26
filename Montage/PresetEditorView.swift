@@ -178,14 +178,6 @@ struct PresetEditorView: View {
             Label(HostAppContent.transitionStyleTitle, systemImage: "sparkles.rectangle.stack")
           }
 
-          Toggle(isOn: $blurredBackgroundFillEnabled) {
-            Label(HostAppContent.blurredBackgroundFillTitle, systemImage: "rectangle.inset.filled")
-          }
-
-          Toggle(isOn: $dateAndLocationStampsEnabled) {
-            Label(HostAppContent.dateAndLocationStampsTitle, systemImage: "mappin.and.ellipse")
-          }
-
           Picker(selection: $highlightMode) {
             ForEach(HighlightMode.allCases) { option in
               Text(option.displayName)
@@ -197,6 +189,14 @@ struct PresetEditorView: View {
           }
 
           backgroundMusicRow
+
+          Toggle(isOn: $dateAndLocationStampsEnabled) {
+            Label(HostAppContent.dateAndLocationStampsTitle, systemImage: "mappin.and.ellipse")
+          }
+
+          Toggle(isOn: $blurredBackgroundFillEnabled) {
+            Label(HostAppContent.blurredBackgroundFillTitle, systemImage: "rectangle.inset.filled")
+          }
 
           Toggle(isOn: $autoTrimEnabled) {
             Label(HostAppContent.autoTrimTitle, systemImage: "scissors")

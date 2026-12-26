@@ -374,8 +374,11 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   previews. Photo rows show a `Photo` badge and omit manual Trim/Mute actions while keeping
   preview, reorder, and Remove.
 - **Smart Highlight Mode (`HighlightMode`: `Off` [Default], `3 seconds`, `5 seconds`, `10 seconds`):**
-  - Persistent default in Host App **Settings** and per-merge submenu inside the docked
-    **Merge Options** menu (`§1`).
+  - Persistent default in Host App **Settings** (rendered via an inline full-row `Menu` inside
+    `SettingPickerRow` so the trailing value stays aligned on the same horizontal row while the
+    subtitle wraps, ordered as Default Clip Order -> Transition Style -> Highlight Mode -> Date and
+    Location Stamps -> Blurred Background Fill -> Auto-Trim to Fixed Intervals -> Trim Interval ->
+    Post-Merge Source Cleanup) and per-merge submenu inside the docked **Merge Options** menu (`§1`).
   - `SmartHighlightAnalyzer` runs sequentially per clip inside the ~120 MB extension memory
     budget: samples up to `24` `160x160` frames inside `autoreleasepool` for Vision face capture
     quality / rectangles / attention saliency + luminance and `VNTranslationalImageRegistrationRequest`
@@ -412,13 +415,13 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
     photo-only montages). Enabling Background Music bypasses passthrough and updates live
     `MontagePreviewView` playback.
 - **Saved Merge Presets (`MergePreset` & `PresetAudioStore`):**
-  - Captures every preference offered in Montage: name, Clip Order, Transition Style, Blurred
-    Background Fill, Date and Location Stamps, Highlight Mode, Background Music (built-in mood or
-    custom audio file), Auto-Trim + Trim Interval, and Post-Merge Source Cleanup.
-  - Managed exclusively inside the Host App's **Merge Presets** section (`PresetEditorView`,
-    creating/editing/deleting presets). Custom audio files are copied into backup-excluded
-    `MontagePresetAudio/` inside the App Group container using relative filenames (never absolute
-    container paths) and pruned automatically when replaced or deleted.
+  - Captures every preference offered in Montage: name, Clip Order, Transition Style, Highlight
+    Mode, Background Music (built-in mood or custom audio file), Date and Location Stamps, Blurred
+    Background Fill, Auto-Trim + Trim Interval, and Post-Merge Source Cleanup.
+  - Managed exclusively inside the Host App's **Merge Presets** section (**New Preset** ->
+    `PresetEditorView`, creating/editing/deleting presets). Custom audio files are copied into
+    backup-excluded `MontagePresetAudio/` inside the App Group container using relative filenames
+    (never absolute container paths) and pruned automatically when replaced or deleted.
   - In the Share Sheet, the **Preset** row sits directly above the `[Merge Options] + [Save]` row
     and is **hidden whenever no saved presets exist** to keep the UI minimal. Switching back to
     **None** resets every per-merge control—including canonical selection order, date and location
