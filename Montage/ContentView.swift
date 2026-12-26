@@ -123,6 +123,11 @@ enum HostAppContent {
   static let howItWorksSectionTitle = "How It Works"
   static let selectVideosButtonTitle = "Select Videos to Merge"
 
+  static let mergePresetsSectionTitle = "Merge Presets"
+  static let mergePresetsSectionFooter =
+    "Select a saved preset in the Share Sheet, or leave None selected to use your default settings below."
+  static let newPresetButtonTitle = "New Preset…"
+
   static var quickGuideSteps: [QuickGuideStep] {
     [
       QuickGuideStep(
@@ -206,6 +211,9 @@ enum HostAppContent {
       ratingPromptDismissButtonTitle,
       howItWorksSectionTitle,
       selectVideosButtonTitle,
+      mergePresetsSectionTitle,
+      mergePresetsSectionFooter,
+      newPresetButtonTitle,
       settingsSectionTitle,
       settingsSectionFooter,
       defaultClipOrderTitle,
@@ -236,6 +244,8 @@ enum HostAppContent {
       strings.append(step.text)
     }
 
+    strings.append(contentsOf: PresetEditorContent.allUserFacingStrings)
+
     return strings
   }
 }
@@ -247,6 +257,7 @@ struct ContentView: View {
   @StateObject private var settings: AppSettings
   @State private var photoAuthStatus: PHAuthorizationStatus = Self.initialPhotoAuthStatus()
   @State private var lastLoggedBannerStatus: PHAuthorizationStatus?
+  @State private var activePresetEditorSession: PresetEditorSession?
   @State private var isShowingHostVideoPicker = false
   @State private var pendingPickedResults: [PHPickerResult] = []
   @State private var activeHostMergeSession: HostMergeSession?
@@ -261,14 +272,18 @@ struct ContentView: View {
     settings: AppSettings? = nil,
     analytics: (any AnalyticsLogging)? = nil
   ) {
-    _settings = StateObject(wrappedValue: settings ?? AppSettings())
+    let resolvedSettings = settings ?? AppSettings()
+    let resolvedAnalytics: any AnalyticsLogging
     if let analytics {
-      self.analytics = analytics
+      resolvedAnalytics = analytics
     } else if AppSettings.isRunningInTests || AppSettings.isRunningInPreviews {
-      self.analytics = NoOpAnalyticsLogger()
+      resolvedAnalytics = NoOpAnalyticsLogger()
     } else {
-      self.analytics = FirebaseAnalyticsLogger.shared
+      resolvedAnalytics = FirebaseAnalyticsLogger.shared
     }
+
+    _settings = StateObject(wrappedValue: resolvedSettings)
+    self.analytics = resolvedAnalytics
   }
 
   private static func initialPhotoAuthStatus() -> PHAuthorizationStatus {
@@ -296,6 +311,7 @@ struct ContentView: View {
         }
 
         howItWorksSection
+        mergePresetsSection
         settingsSection
         aboutSection
         otherAppsSection
@@ -322,12 +338,57 @@ struct ContentView: View {
           refreshState(logScreenView: false)
         }
       }
+      .sheet(item: $activePresetEditorSession) { session in
+        PresetEditorView(
+          existingPreset: session.existingPreset,
+          defaultSettings: settings,
+          onSave: { preset in
+            let isUpdate = session.existingPreset != nil
+            if settings.savePreset(preset) {
+              let action: PresetAnalyticsAction
+              if isUpdate {
+                action = .updated
+              } else {
+                action = .created
+              }
+
+              analytics.log(
+                .presetAction(
+                  action: action,
+                  presetCount: settings.savedPresets.count,
+                  hasCustomMusic: preset.backgroundMusic.customRelativeFilename != nil
+                )
+              )
+            }
+
+            activePresetEditorSession = nil
+          },
+          onDelete: { presetID in
+            let hadCustomMusic =
+              settings.savedPresets.first(where: { $0.id == presetID })?.backgroundMusic
+                .customRelativeFilename != nil
+            settings.deletePreset(withID: presetID)
+            analytics.log(
+              .presetAction(
+                action: .deleted,
+                presetCount: settings.savedPresets.count,
+                hasCustomMusic: hadCustomMusic
+              )
+            )
+            activePresetEditorSession = nil
+          },
+          onCancel: {
+            activePresetEditorSession = nil
+          }
+        )
+      }
       .sheet(
         isPresented: $isShowingHostVideoPicker,
         onDismiss: presentPendingHostMergeSessionIfNeeded
       ) {
-        VideoLibraryPickerView(selectionLimit: ShareExtensionLimits.defaultMaxClipCount) {
-          results in
+        VideoLibraryPickerView(
+          selectionLimit: ShareExtensionLimits.defaultMaxClipCount
+        ) { results in
           pendingPickedResults = results
           isShowingHostVideoPicker = false
         }
@@ -474,7 +535,98 @@ struct ContentView: View {
     .accessibilityIdentifier("host.selectVideosButton")
   }
 
-  // MARK: - Section 3: Settings
+  // MARK: - Section 3: Merge Presets
+
+  private var mergePresetsSection: some View {
+    Section {
+      ForEach(settings.savedPresets) { preset in
+        Button {
+          activePresetEditorSession = .edit(preset)
+        } label: {
+          HStack(alignment: .center, spacing: 12) {
+            SettingIcon(
+              systemImage: "slider.horizontal.3",
+              color: .accentColor
+            )
+
+            VStack(alignment: .leading, spacing: 2) {
+              Text(preset.name)
+                .font(.body)
+                .foregroundStyle(Color.primary)
+
+              Text(preset.summaryLine)
+                .font(.footnote)
+                .foregroundStyle(Color.secondary)
+                .lineLimit(2)
+            }
+
+            Spacer(minLength: 8)
+
+            Image(systemName: "chevron.right")
+              .font(.footnote.weight(.semibold))
+              .foregroundStyle(Color(.tertiaryLabel))
+              .accessibilityHidden(true)
+          }
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+          Button {
+            activePresetEditorSession = .edit(preset)
+          } label: {
+            Label("Edit Preset", systemImage: "pencil")
+          }
+
+          Button(role: .destructive) {
+            let hadCustomMusic = preset.backgroundMusic.customRelativeFilename != nil
+            settings.deletePreset(withID: preset.id)
+            analytics.log(
+              .presetAction(
+                action: .deleted,
+                presetCount: settings.savedPresets.count,
+                hasCustomMusic: hadCustomMusic
+              )
+            )
+          } label: {
+            Label("Delete Preset", systemImage: "trash")
+          }
+        }
+      }
+      .onDelete { offsets in
+        let hadCustomMusic = offsets.contains { index in
+          if settings.savedPresets.indices.contains(index) {
+            return settings.savedPresets[index].backgroundMusic.customRelativeFilename != nil
+          } else {
+            return false
+          }
+        }
+        settings.deletePresets(at: offsets)
+        analytics.log(
+          .presetAction(
+            action: .deleted,
+            presetCount: settings.savedPresets.count,
+            hasCustomMusic: hadCustomMusic
+          )
+        )
+      }
+
+      Button {
+        activePresetEditorSession = .createNew()
+      } label: {
+        SettingActionLabel(
+          title: HostAppContent.newPresetButtonTitle,
+          systemImage: "plus.circle.fill"
+        )
+      }
+      .accessibilityIdentifier("host.newPresetButton")
+    } header: {
+      Text(HostAppContent.mergePresetsSectionTitle)
+    } footer: {
+      Text(HostAppContent.mergePresetsSectionFooter)
+    }
+  }
+
+  // MARK: - Section 5: Settings
 
   private var settingsSection: some View {
     Section {
@@ -816,6 +968,27 @@ struct ContentView: View {
     )
   }
 
+  static func applyHighlightMode(
+    _ newValue: HighlightMode,
+    to settings: AppSettings,
+    analytics: any AnalyticsLogging
+  ) {
+    let previous = settings.highlightMode
+    guard newValue != previous else {
+      return
+    }
+
+    settings.highlightMode = newValue
+    analytics.setUserProperty(.preferredHighlightMode(newValue))
+    analytics.log(
+      .settingChanged(
+        setting: .highlightMode,
+        value: newValue.analyticsValue,
+        previousValue: previous.analyticsValue
+      )
+    )
+  }
+
   static func applyAutoTrimEnabled(
     _ newValue: Bool,
     to settings: AppSettings,
@@ -866,27 +1039,6 @@ struct ContentView: View {
     analytics.log(
       .settingChanged(
         setting: .autoTrimInterval,
-        value: newValue.analyticsValue,
-        previousValue: previous.analyticsValue
-      )
-    )
-  }
-
-  static func applyHighlightMode(
-    _ newValue: HighlightMode,
-    to settings: AppSettings,
-    analytics: any AnalyticsLogging
-  ) {
-    let previous = settings.highlightMode
-    guard newValue != previous else {
-      return
-    }
-
-    settings.highlightMode = newValue
-    analytics.setUserProperty(.preferredHighlightMode(newValue))
-    analytics.log(
-      .settingChanged(
-        setting: .highlightMode,
         value: newValue.analyticsValue,
         previousValue: previous.analyticsValue
       )

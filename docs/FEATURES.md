@@ -282,14 +282,14 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   records remain).
 - Emits 9 user properties (`pref_clip_order`, `pref_transition_style`, `pref_blurred_fill`,
   `pref_stamps_enabled`, `pref_auto_trim`, `pref_trim_interval`, `pref_highlight_mode`,
-  `pref_source_cleanup`, `photo_auth_status`) and 26 events covering host
-  screens/settings/direct-merge/access/rating/links, sheet opens/origins/timings/dismissals
+  `pref_source_cleanup`, `photo_auth_status`) and 28 events covering host
+  screens/settings/direct-merge/access/rating/links/preset CRUD, sheet opens/origins/timings/dismissals
   (including `static_photo_count` and `highlight_mode`), warnings
   (`orientation`, `heavy_trim`, `single_clip_trim`), clip
-  curation/trimming/previews/Highlight Mode/Background Music/Auto-Trim, merge starts/outcomes
+  curation/trimming/previews/Presets/Highlight Mode/Background Music/Auto-Trim, merge starts/outcomes
   (preset tiers `passthrough` / `highest_quality` / `1080p`, passthrough eligibility/fallback,
   latency, trimmed duration, blurred-fill state, stamps state, manually trimmed clip count,
-  date/location booleans without timestamps/GPS), source cleanup, and sanitized error categories.
+  `used_preset`, date/location booleans without timestamps/GPS), source cleanup, and sanitized error categories.
 - `Shared/PrivacyInfo.xcprivacy` declares unlinked analytics (`ProductInteraction`,
   `CoarseLocation`, `DeviceID`, `PerformanceData`, `OtherDiagnosticData`) and Required Reason APIs
   (`UserDefaults`, `FileTimestamp`, `SystemBootTime`), mirrored in `PRIVACY.md`,
@@ -316,7 +316,7 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   (`AppSettingsTests.swift`, `AnalyticsTests.swift`, `ShareExtensionViewModelTests.swift`),
   `MontageUITests/HostAppUITests.swift`.
 
-### 11. Static Photos with Ken Burns Motion, Smart Highlight Mode, & Background Music with Auto-Ducking
+### 11. Static Photos with Ken Burns Motion, Smart Highlight Mode, Background Music with Auto-Ducking, & Saved Merge Presets
 
 - Every user can mix static photos into montages (`VideoLibraryPickerView` always configures
   `.any(of: [.videos, .livePhotos, .images])`; fixed `4.0`-second slide duration, no extra
@@ -365,15 +365,28 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
     gap bridging, `0.60s` release, and a clean `1.5s` end fade-out (rising to `0.35` on silent or
     photo-only montages). Enabling Background Music bypasses passthrough and updates live
     `MontagePreviewView` playback.
-- **Rationale:** Lets parents mix still photos or automatically surface the best moments from longer
-  clips without manual timelines or leaving the Share Sheet.
-- **Files:** `Montage/` (`ContentView.swift`, `PrivacyPolicyView.swift`), `Shared/` (`AppSettings.swift`,
-  `VideoLibraryPickerView.swift`, `AudioFilePickerView.swift`, `BackgroundMusicBed.swift`,
-  `ClipItem.swift`, `SmartHighlightAnalyzer.swift`, `MediaCompatibility.swift`,
-  `BlurredFillVideoCompositor.swift`, `ClipPreviewViewController.swift`, `MontagePreviewView.swift`,
-  `ClipListRowViews.swift`, `ClipTrimView.swift`, `VideoMergeEngine.swift`,
-  `ShareExtensionViewModel.swift`, `ShareExtensionView.swift`, `AnalyticsService.swift`),
+- **Saved Merge Presets (`MergePreset` & `PresetAudioStore`):**
+  - Captures every preference offered in Montage: name, Clip Order, Transition Style, Blurred
+    Background Fill, Date and Location Stamps, Highlight Mode, Background Music (built-in mood or
+    custom audio file), Auto-Trim + Trim Interval, and Post-Merge Source Cleanup.
+  - Managed exclusively inside the Host App's **Merge Presets** section (`PresetEditorView`,
+    creating/editing/deleting presets). Custom audio files are copied into backup-excluded
+    `MontagePresetAudio/` inside the App Group container using relative filenames (never absolute
+    container paths) and pruned automatically when replaced or deleted.
+  - In the Share Sheet, the **Preset** row sits at the top of the docked bottom bar and is
+    **hidden whenever no saved presets exist** to keep the UI minimal. Switching back to **None**
+    resets every per-merge control—including canonical selection order, highlight trims,
+    background music, and Auto-Trim—back to the current Host App defaults.
+- **Rationale:** Lets parents mix still photos, surface the best moments, add auto-ducked background
+  music, and reuse saved presets without manual timelines or leaving a lightweight Share Extension.
+- **Files:** `Montage/` (`PresetEditorView.swift`, `ContentView.swift`, `PrivacyPolicyView.swift`),
+  `Shared/` (`AppSettings.swift`, `MergePreset.swift`, `VideoLibraryPickerView.swift`,
+  `AudioFilePickerView.swift`, `BackgroundMusicBed.swift`, `ClipItem.swift`,
+  `SmartHighlightAnalyzer.swift`, `MediaCompatibility.swift`, `BlurredFillVideoCompositor.swift`,
+  `ClipPreviewViewController.swift`, `MontagePreviewView.swift`, `ClipListRowViews.swift`,
+  `ClipTrimView.swift`, `VideoMergeEngine.swift`, `ShareExtensionViewModel.swift`,
+  `ShareExtensionView.swift`, `ClipListCollectionView.swift`, `AnalyticsService.swift`),
   `PRIVACY.md`, `README.md`, `MontageTests/` (`SmartHighlightAnalyzerTests.swift`,
-  `BackgroundMusicTests.swift`, `CompatibilityLayerTests.swift`, `VideoMergeEngineTests.swift`,
-  `ShareExtensionViewModelTests.swift`, `AppSettingsTests.swift`, `HostAppPresentationTests.swift`,
-  `AnalyticsTests.swift`).
+  `BackgroundMusicTests.swift`, `MergePresetTests.swift`, `CompatibilityLayerTests.swift`,
+  `VideoMergeEngineTests.swift`, `ShareExtensionViewModelTests.swift`, `AppSettingsTests.swift`,
+  `HostAppPresentationTests.swift`, `AnalyticsTests.swift`).

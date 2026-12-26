@@ -148,6 +148,11 @@ final class ShareExtensionViewModel: ObservableObject {
   }
   @Published var isShowingAudioFilePicker = false
   @Published private(set) var isImportingAudioFile = false
+  @Published private(set) var selectedPresetID: UUID? {
+    didSet {
+      publishPreviewInputsIfNeeded()
+    }
+  }
   @Published var loadedCount = 0
   @Published var totalToLoad = 0
   @Published var mergePhase: MergePhase?
@@ -224,6 +229,8 @@ final class ShareExtensionViewModel: ObservableObject {
   private var activeHighlightToken = 0
   private var activeAudioImportToken = 0
   private var highlightProfilesByClipID: [UUID: ClipHighlightProfile] = [:]
+  private var selectionOrderRankByClipID: [UUID: Int] = [:]
+  private var nextSelectionOrderRank = 0
   private var fullAccessCheckedClipIDs: Set<UUID> = []
   private var limitedAccessCheckedClipIDs: Set<UUID> = []
   private var limitedAccessGeneration: UInt64 = 0
@@ -262,6 +269,7 @@ final class ShareExtensionViewModel: ObservableObject {
     self.settings = resolvedSettings
     self.isAutoTrimEnabledForMerge = resolvedSettings.autoTrimEnabled
     self.highlightModeForMerge = resolvedSettings.highlightMode
+
     self.engine = engine
     self.highlightAnalyzer = highlightAnalyzer
     self.audioImporter = audioImporter
@@ -307,6 +315,7 @@ final class ShareExtensionViewModel: ObservableObject {
     self.settings = resolvedSettings
     self.isAutoTrimEnabledForMerge = resolvedSettings.autoTrimEnabled
     self.highlightModeForMerge = resolvedSettings.highlightMode
+
     self.engine = engine
     self.highlightAnalyzer = highlightAnalyzer
     self.audioImporter = audioImporter
@@ -392,7 +401,27 @@ final class ShareExtensionViewModel: ObservableObject {
   }
 
   var autoTrimInterval: TrimInterval {
-    settings.autoTrimInterval
+    return configuration.autoTrimInterval
+  }
+
+  var availablePresets: [MergePreset] {
+    return settings.savedPresets
+  }
+
+  var showsPresetRow: Bool {
+    if settings.savedPresets.isEmpty {
+      return false
+    } else {
+      return true
+    }
+  }
+
+  var selectedPreset: MergePreset? {
+    guard let selectedPresetID else {
+      return nil
+    }
+
+    return settings.savedPresets.first(where: { $0.id == selectedPresetID })
   }
 
   var remainingClipCapacity: Int {
@@ -466,7 +495,11 @@ final class ShareExtensionViewModel: ObservableObject {
       isAutoTrimEnabledForMerge = settings.autoTrimEnabled
     }
 
-    if !hasUserOverriddenHighlightMode, highlightModeForMerge != settings.highlightMode {
+    if let activeID = selectedPresetID,
+      !settings.savedPresets.contains(where: { $0.id == activeID })
+    {
+      _ = selectPreset(withID: nil)
+    } else if !hasUserOverriddenHighlightMode, highlightModeForMerge != settings.highlightMode {
       highlightModeForMerge = settings.highlightMode
       if hasStartedInitialLoad, !isLoadingClips {
         _ = scheduleHighlightAnalysisIfNeeded(for: settings.highlightMode)
@@ -569,17 +602,17 @@ final class ShareExtensionViewModel: ObservableObject {
       }
 
       let limitedGenerationBeforeLoad = limitedAccessGeneration
-      let rawLoaded: [ClipItem]
+      let loadedClips: [ClipItem]
       switch initialInputSource {
       case .extensionItems(let extensionItems):
-        rawLoaded = try await engine.loadClips(
+        loadedClips = try await engine.loadClips(
           from: extensionItems,
           maxCount: maxClipCount,
           onProgress: progressHandler
         )
 
       case .itemProviders(let providers, let assetIdentifiers):
-        rawLoaded = try await engine.loadClips(
+        loadedClips = try await engine.loadClips(
           from: providers,
           assetIdentifiers: assetIdentifiers,
           maxCount: maxClipCount,
@@ -588,11 +621,12 @@ final class ShareExtensionViewModel: ObservableObject {
       }
 
       guard !Task.isCancelled, !hasFinalizedSession, activeLoadToken == token else {
-        engine.cleanupTemporaryFiles(for: rawLoaded)
+        engine.cleanupTemporaryFiles(for: loadedClips)
         return
       }
 
-      let loaded = clampLoadedClips(rawLoaded, limit: maxClipCount)
+      let loaded = clampLoadedClips(loadedClips, limit: maxClipCount)
+      recordSelectionOrderRanks(for: loaded)
 
       let orderedClips = settings.defaultClipOrder.sorted(loaded)
       recordCheckedClips(
@@ -669,7 +703,7 @@ final class ShareExtensionViewModel: ObservableObject {
       .shareAddVideoTapped(
         currentClipCount: clipState.clips.count,
         remainingCapacity: remainingClipCapacity,
-        autoTrimInterval: settings.autoTrimInterval
+        autoTrimInterval: autoTrimInterval
       )
     )
     refreshSessionHeartbeat()
@@ -726,7 +760,7 @@ final class ShareExtensionViewModel: ObservableObject {
       .shareAutoTrimToggled(
         isEnabledForMerge: isEnabled,
         clipCount: clipState.clips.count,
-        autoTrimInterval: settings.autoTrimInterval
+        autoTrimInterval: autoTrimInterval
       )
     )
     recordActiveWarningsIfNeeded()
@@ -895,6 +929,92 @@ final class ShareExtensionViewModel: ObservableObject {
     return task
   }
 
+  /// Selects a saved `MergePreset` (applying all of its preferences) or resets every per-merge
+  /// control back to the original Host App defaults when `presetID` is `nil`.
+  @discardableResult
+  func selectPreset(withID presetID: UUID?) -> Task<Void, Never>? {
+    guard !isInteractionDisabled, !hasFinalizedSession else {
+      return nil
+    }
+
+    guard let presetID else {
+      let alreadyAtDefault =
+        selectedPresetID == nil
+        && !hasUserOverriddenAutoTrim
+        && !hasUserOverriddenHighlightMode
+        && backgroundMusicForMerge == .none
+      if alreadyAtDefault {
+        return nil
+      }
+
+      cancelAudioImport()
+      cleanupStagedCustomMusicFile()
+
+      selectedPresetID = nil
+      hasUserOverriddenAutoTrim = false
+      hasUserOverriddenHighlightMode = false
+      isAutoTrimEnabledForMerge = settings.autoTrimEnabled
+      backgroundMusicForMerge = .none
+      applyClipOrder(settings.defaultClipOrder)
+      highlightModeForMerge = settings.highlightMode
+      errorMessage = nil
+      refreshSessionHeartbeat()
+      selectionFeedbackTrigger += 1
+
+      analytics.log(
+        .sharePresetSelected(
+          isNone: true,
+          clipCount: clipState.clips.count
+        )
+      )
+
+      if settings.highlightMode.isEnabled {
+        return scheduleHighlightAnalysisIfNeeded(for: settings.highlightMode)
+      } else {
+        cancelHighlightAnalysis()
+        clipState.clearAllHighlightTrims()
+        recordActiveWarningsIfNeeded()
+        return nil
+      }
+    }
+
+    guard let preset = settings.savedPresets.first(where: { $0.id == presetID }) else {
+      return nil
+    }
+
+    cancelAudioImport()
+    cleanupStagedCustomMusicFile()
+
+    selectedPresetID = preset.id
+    hasUserOverriddenAutoTrim = true
+    hasUserOverriddenHighlightMode = true
+    isAutoTrimEnabledForMerge = preset.autoTrimEnabled
+    backgroundMusicForMerge = preset.backgroundMusic.resolvedSelection(
+      in: settings.presetAudioDirectoryURL
+    )
+    applyClipOrder(preset.defaultClipOrder)
+    highlightModeForMerge = preset.highlightMode
+    errorMessage = nil
+    refreshSessionHeartbeat()
+    selectionFeedbackTrigger += 1
+
+    analytics.log(
+      .sharePresetSelected(
+        isNone: false,
+        clipCount: clipState.clips.count
+      )
+    )
+
+    if preset.highlightMode.isEnabled {
+      return scheduleHighlightAnalysisIfNeeded(for: preset.highlightMode)
+    } else {
+      cancelHighlightAnalysis()
+      clipState.clearAllHighlightTrims()
+      recordActiveWarningsIfNeeded()
+      return nil
+    }
+  }
+
   func handlePickedVideos(_ results: [PHPickerResult]) {
     isShowingVideoPicker = false
     guard !isMerging, !isCompleted, !hasFinalizedSession, !results.isEmpty else {
@@ -940,7 +1060,7 @@ final class ShareExtensionViewModel: ObservableObject {
     let limitedGenerationBeforeAdd = limitedAccessGeneration
     let task = Task { @MainActor [weak self] in
       do {
-        let rawLoaded = try await engine.loadClips(
+        let loadedClips = try await engine.loadClips(
           from: providers,
           assetIdentifiers: assetIdentifiers,
           maxCount: capacity,
@@ -954,14 +1074,15 @@ final class ShareExtensionViewModel: ObservableObject {
           !self.isCompleted,
           self.activeAddClipsToken == token
         else {
-          engine.cleanupTemporaryFiles(for: rawLoaded)
+          engine.cleanupTemporaryFiles(for: loadedClips)
           return
         }
 
-        let loaded = self.clampLoadedClips(rawLoaded, limit: self.remainingClipCapacity)
+        let loaded = self.clampLoadedClips(loadedClips, limit: self.remainingClipCapacity)
 
         if !loaded.isEmpty {
           let hadHeavyTrimBefore = self.clipState.trimAudit(for: self.configuration) != nil
+          self.recordSelectionOrderRanks(for: loaded)
           self.recordCheckedClips(
             loaded,
             preOperationAuthStatus: authBeforeAdd,
@@ -1065,6 +1186,7 @@ final class ShareExtensionViewModel: ObservableObject {
     }
 
     highlightProfilesByClipID.removeValue(forKey: id)
+    selectionOrderRankByClipID.removeValue(forKey: id)
     removeActionCount += 1
     errorMessage = nil
     engine.cleanupTemporaryFile(for: removedClip)
@@ -1191,7 +1313,8 @@ final class ShareExtensionViewModel: ObservableObject {
     let preRemovedClipIDs = Set(
       preTrimAudit?.heavilyTrimmedClips.filter(\.isCompletelyRemoved).map(\.clipID) ?? []
     )
-    let isAutoTrimSkippedOverride = settings.autoTrimEnabled && !isAutoTrimEnabledForMerge
+    let baseAutoTrimEnabled = selectedPreset?.autoTrimEnabled ?? settings.autoTrimEnabled
+    let isAutoTrimSkippedOverride = baseAutoTrimEnabled && !isAutoTrimEnabledForMerge
 
     errorMessage = nil
     mergePhase = .preparing
@@ -1723,7 +1846,9 @@ final class ShareExtensionViewModel: ObservableObject {
           _ = self.scheduleForegroundPhotoResolutionIfNeeded()
         }
 
-        if didInvalidateHighlightProfile, self.highlightModeForMerge.isEnabled {
+        if didInvalidateHighlightProfile,
+          self.highlightModeForMerge.isEnabled
+        {
           _ = self.scheduleHighlightAnalysisIfNeeded(for: self.highlightModeForMerge)
         }
 
@@ -1821,7 +1946,8 @@ final class ShareExtensionViewModel: ObservableObject {
           isAutoTrimSkippedOverride: isAutoTrimSkippedOverride,
           hasOrientationMismatch: hasOrientationMismatch,
           hasHeavyTrimWarning: hasHeavyTrimWarning,
-          manuallyTrimmedClipCount: clips.filter(\.isManuallyTrimmed).count
+          manuallyTrimmedClipCount: clips.filter(\.isManuallyTrimmed).count,
+          usedPreset: selectedPreset != nil
         )
       )
     )
@@ -1975,8 +2101,43 @@ final class ShareExtensionViewModel: ObservableObject {
     return task
   }
 
+  private func recordSelectionOrderRanks(for clips: [ClipItem]) {
+    for clip in clips {
+      if selectionOrderRankByClipID[clip.id] == nil {
+        selectionOrderRankByClipID[clip.id] = nextSelectionOrderRank
+        nextSelectionOrderRank += 1
+      }
+    }
+  }
+
+  private func applyClipOrder(_ order: ClipOrder) {
+    guard clipState.clips.count >= 2 else {
+      return
+    }
+
+    let currentIDs = clipState.clips.map(\.id)
+    let bySelection = clipState.clips.sorted { lhs, rhs in
+      let leftRank = selectionOrderRankByClipID[lhs.id] ?? Int.max
+      let rightRank = selectionOrderRankByClipID[rhs.id] ?? Int.max
+      return leftRank < rightRank
+    }
+    let ordered = order.sorted(bySelection)
+    let orderedIDs = ordered.map(\.id)
+    if orderedIDs != currentIDs {
+      clipState.reorder(to: orderedIDs)
+    }
+  }
+
   private func makeEffectiveConfiguration() -> MergeConfiguration {
-    let base = settings.makeConfiguration()
+    let base: MergeConfiguration
+    if let preset = selectedPreset {
+      base = preset.makeBaseConfiguration(
+        presetAudioDirectoryURL: settings.presetAudioDirectoryURL
+      )
+    } else {
+      base = settings.makeConfiguration()
+    }
+
     return base
       .withAutoTrimEnabled(isAutoTrimEnabledForMerge)
       .withHighlightMode(highlightModeForMerge)

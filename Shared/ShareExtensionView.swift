@@ -74,7 +74,9 @@ struct ShareExtensionView: View {
       onModalInPresentationChange?(isProtected)
     }
     .sheet(isPresented: $viewModel.isShowingVideoPicker) {
-      VideoLibraryPickerView(selectionLimit: max(1, viewModel.remainingClipCapacity)) { results in
+      VideoLibraryPickerView(
+        selectionLimit: max(1, viewModel.remainingClipCapacity)
+      ) { results in
         viewModel.handlePickedVideos(results)
       }
     }
@@ -191,7 +193,7 @@ struct ShareExtensionView: View {
   private var emptyStateView: some View {
     CompatibleContentUnavailableView(
       title: viewModel.clipState.emptyStateTitle,
-      systemImage: SystemSymbolCompatibility.shared.videoStack,
+      systemImage: viewModel.clipState.emptyStateSymbolName,
       description: viewModel.errorMessage ?? viewModel.clipState.emptyStateDescription,
       actionTitle: "Close",
       action: viewModel.cancelAndDismiss
@@ -252,6 +254,11 @@ struct ShareExtensionView: View {
           mergingProgressContent(phase: mergePhase)
         } else {
           VStack(spacing: 8) {
+            if viewModel.showsPresetRow {
+              presetRow
+              Divider()
+            }
+
             highlightModeRow
             Divider()
             backgroundMusicRow
@@ -271,6 +278,79 @@ struct ShareExtensionView: View {
       Color(.secondarySystemGroupedBackground)
         .ignoresSafeArea(edges: [.bottom, .horizontal])
     )
+  }
+
+  private var presetRowSubtitle: String {
+    if let preset = viewModel.selectedPreset {
+      return preset.summaryLine
+    } else {
+      return "Default settings"
+    }
+  }
+
+  private var presetRow: some View {
+    HStack(alignment: .center, spacing: 10) {
+      Image(systemName: "slider.horizontal.3")
+        .font(.body.weight(.semibold))
+        .foregroundStyle(Color.accentColor)
+        .frame(width: 24, height: 24)
+        .accessibilityHidden(true)
+
+      VStack(alignment: .leading, spacing: 1) {
+        Text("Preset")
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(.primary)
+
+        Text(presetRowSubtitle)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+      }
+
+      Spacer(minLength: 8)
+
+      Menu {
+        Button {
+          viewModel.selectPreset(withID: nil)
+        } label: {
+          if viewModel.selectedPreset == nil {
+            Label("None", systemImage: "checkmark")
+          } else {
+            Text("None")
+          }
+        }
+
+        Section("Saved Presets") {
+          ForEach(viewModel.availablePresets) { preset in
+            Button {
+              viewModel.selectPreset(withID: preset.id)
+            } label: {
+              if viewModel.selectedPreset?.id == preset.id {
+                Label(preset.name, systemImage: "checkmark")
+              } else {
+                Text(preset.name)
+              }
+            }
+          }
+        }
+      } label: {
+        HStack(spacing: 4) {
+          Text(viewModel.selectedPreset?.name ?? "None")
+            .font(.subheadline)
+            .lineLimit(1)
+            .truncationMode(.middle)
+
+          Image(systemName: "chevron.up.chevron.down")
+            .font(.caption2.weight(.semibold))
+        }
+        .foregroundStyle(Color.accentColor)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+      }
+      .disabled(viewModel.isInteractionDisabled)
+      .accessibilityLabel("Preset, \(viewModel.selectedPreset?.name ?? "None")")
+    }
+    .frame(minHeight: 44)
   }
 
   private var highlightModeSubtitle: String {

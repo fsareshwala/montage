@@ -190,6 +190,7 @@ struct AnalyticsTests {
       .ratingPromptAction(action: .rateTapped, completedMergeCount: 3),
       .otherAppTapped(appName: "Forecash"),
       .hostSelectVideosTapped,
+      .presetAction(action: .created, presetCount: 1, hasCustomMusic: true),
       .shareSheetOpened(
         ShareSheetOpenedPayload(
           initialClipCount: 3,
@@ -242,6 +243,10 @@ struct AnalyticsTests {
       ),
       .shareBackgroundMusicChanged(
         selection: BackgroundMusicSelection.builtIn(.warmAcoustic).analyticsValue,
+        clipCount: 3
+      ),
+      .sharePresetSelected(
+        isNone: false,
         clipCount: 3
       ),
       .shareClipMuteToggled(
@@ -316,10 +321,10 @@ struct AnalyticsTests {
   @Test("Every AnalyticsEvent and AnalyticsUserProperty conforms to GA4 naming and size limits")
   func eventAndUserPropertySchemaConformsToGA4Limits() {
     let events = Self.sampleEventsCoveringAllCases
-    #expect(events.count == 26)
+    #expect(events.count == 28)
 
     let uniqueEventNames = Set(events.map(\.name))
-    #expect(uniqueEventNames.count == 26)
+    #expect(uniqueEventNames.count == 28)
 
     for event in events {
       #expect(event.name.count <= AnalyticsEvent.maxNameLength)
@@ -374,6 +379,11 @@ struct AnalyticsTests {
     for source in ShareClipLoadSource.allCases {
       #expect(Self.isValidGA4Identifier(source.rawValue))
       #expect(source.rawValue.count <= AnalyticsParameterValue.maxStringLength)
+    }
+
+    for action in PresetAnalyticsAction.allCases {
+      #expect(Self.isValidGA4Identifier(action.rawValue))
+      #expect(action.rawValue.count <= AnalyticsParameterValue.maxStringLength)
     }
 
     #expect(BackgroundMusicSelection.none.analyticsValue == "none")

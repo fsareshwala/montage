@@ -2873,6 +2873,141 @@ struct ClipListSnapshotStateTests {
     vm.cancelAndDismiss()
     #expect(importer.cleanedURLs() == [firstStaged, secondStaged])
   }
+
+  @Test("Saved presets hide row when empty, apply every preference including custom audio and clip order, and reset cleanly to Host App defaults on None")
+  func savedPresetsVisibilityApplyAllSettingsAndResetToNone() async throws {
+    let suiteName = "com.sareshwala.faraaz.montage.tests.presets-vm.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defaults.removePersistentDomain(forName: suiteName)
+    let presetAudioDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("montage-vm-preset-audio-\(UUID().uuidString)", isDirectory: true)
+    let presetStore = PresetAudioStore(directoryURL: presetAudioDir)
+    let sourceAudioURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent("preset-src-\(UUID().uuidString).wav")
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+      try? FileManager.default.removeItem(at: presetAudioDir)
+      try? FileManager.default.removeItem(at: sourceAudioURL)
+    }
+
+    let samples = (0..<8000).map { index -> Float in
+      return Float(0.35 * sin(2.0 * .pi * 440.0 * (Double(index) / 16_000.0)))
+    }
+    try BackgroundMusicLibrary.encodeWavePCM16(samples: samples, sampleRate: 16_000)
+      .write(to: sourceAudioURL, options: [.atomic])
+    let imported = try await presetStore.importPresetAudio(from: sourceAudioURL)
+
+    let settings = AppSettings(defaults: defaults, presetAudioStore: presetStore)
+    settings.defaultClipOrder = .selectionOrder
+    settings.transitionStyle = .none
+    settings.blurredBackgroundFillEnabled = true
+    settings.dateAndLocationStampsEnabled = false
+    settings.highlightMode = .off
+    settings.autoTrimEnabled = false
+    settings.autoTrimInterval = .thirtySeconds
+    settings.deleteSourceClipsAfterMerge = false
+
+    let newer = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/newer.mov"),
+      duration: 10.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      creationDate: Date(timeIntervalSince1970: 1_750_000_200)
+    )
+    let older = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/older.mov"),
+      duration: 10.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      creationDate: Date(timeIntervalSince1970: 1_750_000_100)
+    )
+    let stubAnalyzer = StubHighlightAnalyzer(profilesByClipID: [:])
+    let stubImporter = StubAudioFileImporter(outcomes: [])
+
+    // Empty presets list hides Preset row.
+    let emptyVM = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: MockVideoMergeEngine(initialClips: [newer, older]),
+      highlightAnalyzer: stubAnalyzer,
+      audioImporter: stubImporter,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+    await emptyVM.loadSharedClips()
+    #expect(emptyVM.showsPresetRow == false)
+
+    // Save a preset where every single setting differs from Host App defaults.
+    let preset = MergePreset(
+      name: "Vacation",
+      defaultClipOrder: .chronological,
+      transitionStyle: .crossDissolve,
+      blurredBackgroundFillEnabled: false,
+      dateAndLocationStampsEnabled: true,
+      highlightMode: .threeSeconds,
+      backgroundMusic: .customFile(
+        relativeFilename: imported.relativeFilename,
+        displayName: "Trip Song"
+      ),
+      autoTrimEnabled: true,
+      autoTrimInterval: .fiveSeconds,
+      deleteSourceClipsAfterMerge: true
+    )
+    #expect(settings.savePreset(preset) == true)
+
+    let vm = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: MockVideoMergeEngine(initialClips: [newer, older]),
+      highlightAnalyzer: stubAnalyzer,
+      audioImporter: stubImporter,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+    await vm.loadSharedClips()
+    #expect(vm.showsPresetRow == true)
+    #expect(vm.selectedPresetID == nil)
+    #expect(vm.clipState.clips.map(\.id) == [newer.id, older.id])
+
+    // Selecting the preset applies every setting including clip order, highlights, and music.
+    await vm.selectPreset(withID: preset.id)?.value
+    #expect(vm.selectedPresetID == preset.id)
+    #expect(vm.clipState.clips.map(\.id) == [older.id, newer.id])
+    #expect(vm.configuration.defaultClipOrder == .chronological)
+    #expect(vm.configuration.transitionStyle == .crossDissolve)
+    #expect(vm.configuration.blurredBackgroundFillEnabled == false)
+    #expect(vm.configuration.dateAndLocationStampsEnabled == true)
+    #expect(vm.configuration.highlightMode == .threeSeconds)
+    #expect(vm.configuration.autoTrimEnabled == true)
+    #expect(vm.configuration.autoTrimInterval == .fiveSeconds)
+    #expect(vm.autoTrimInterval == .fiveSeconds)
+    #expect(vm.configuration.deleteSourceClipsAfterMerge == true)
+    #expect(vm.backgroundMusicForMerge.displayName == "Trip Song")
+    #expect(vm.clipState.clips.allSatisfy { $0.isHighlightTrimmed } == true)
+    #expect(stubImporter.cleanedURLs().isEmpty)
+
+    // Tweak a per-merge override on top of the preset, then switch back to None.
+    vm.setBackgroundMusicForMerge(.builtIn(.calmAmbient))
+    await vm.selectPreset(withID: nil)?.value
+
+    // Switching back to None resets everything cleanly to Host App defaults.
+    #expect(vm.selectedPresetID == nil)
+    #expect(vm.clipState.clips.map(\.id) == [newer.id, older.id])
+    #expect(vm.configuration.defaultClipOrder == .selectionOrder)
+    #expect(vm.configuration.transitionStyle == .none)
+    #expect(vm.configuration.blurredBackgroundFillEnabled == true)
+    #expect(vm.configuration.dateAndLocationStampsEnabled == false)
+    #expect(vm.configuration.highlightMode == .off)
+    #expect(vm.configuration.autoTrimEnabled == false)
+    #expect(vm.configuration.autoTrimInterval == .thirtySeconds)
+    #expect(vm.configuration.deleteSourceClipsAfterMerge == false)
+    #expect(vm.backgroundMusicForMerge == .none)
+    #expect(vm.clipState.clips.allSatisfy { !$0.isHighlightTrimmed } == true)
+
+    // Preset's persistent custom audio file was never deleted by Share Sheet cleanup.
+    let presetAudioFile = presetAudioDir.appendingPathComponent(imported.relativeFilename)
+    #expect(FileManager.default.fileExists(atPath: presetAudioFile.path))
+  }
 }
 
 private nonisolated final class StubAudioFileImporter: AudioFileImporting, @unchecked Sendable {
@@ -2910,7 +3045,8 @@ private nonisolated final class StubAudioFileImporter: AudioFileImporting, @unch
   }
 }
 
-private nonisolated final class StubHighlightAnalyzer: HighlightWindowAnalyzing, @unchecked Sendable {
+private nonisolated final class StubHighlightAnalyzer: HighlightWindowAnalyzing, @unchecked Sendable
+{
   private let profilesByClipID: [UUID: ClipHighlightProfile]
   private let lock = NSLock()
   private var counts: [UUID: Int] = [:]

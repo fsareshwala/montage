@@ -452,6 +452,13 @@ public nonisolated enum AnalyticsAboutAction: String, Sendable, Equatable, CaseI
   case sourceCode = "source_code"
 }
 
+/// Host-app CRUD interactions on Saved Merge Presets.
+public nonisolated enum PresetAnalyticsAction: String, Sendable, Equatable, CaseIterable {
+  case created = "created"
+  case updated = "updated"
+  case deleted = "deleted"
+}
+
 /// User interactions with the Host App's inline App Store rating prompt card.
 public nonisolated enum RatingPromptAction: String, Sendable, Equatable, CaseIterable {
   case rateTapped = "rate_tapped"
@@ -614,6 +621,7 @@ public nonisolated struct MergeStartedPayload: Sendable, Equatable {
   public let hasOrientationMismatch: Bool
   public let hasHeavyTrimWarning: Bool
   public let manuallyTrimmedClipCount: Int
+  public let usedPreset: Bool
 
   public init(
     mode: MergeAnalyticsMode,
@@ -623,7 +631,8 @@ public nonisolated struct MergeStartedPayload: Sendable, Equatable {
     isAutoTrimSkippedOverride: Bool,
     hasOrientationMismatch: Bool,
     hasHeavyTrimWarning: Bool,
-    manuallyTrimmedClipCount: Int = 0
+    manuallyTrimmedClipCount: Int = 0,
+    usedPreset: Bool = false
   ) {
     self.mode = mode
     self.clipCount = clipCount
@@ -633,6 +642,7 @@ public nonisolated struct MergeStartedPayload: Sendable, Equatable {
     self.hasOrientationMismatch = hasOrientationMismatch
     self.hasHeavyTrimWarning = hasHeavyTrimWarning
     self.manuallyTrimmedClipCount = manuallyTrimmedClipCount
+    self.usedPreset = usedPreset
   }
 }
 
@@ -716,6 +726,7 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
   case ratingPromptAction(action: RatingPromptAction, completedMergeCount: Int)
   case otherAppTapped(appName: String)
   case hostSelectVideosTapped
+  case presetAction(action: PresetAnalyticsAction, presetCount: Int, hasCustomMusic: Bool)
 
   case shareSheetOpened(ShareSheetOpenedPayload)
   case shareLoadFailed(source: ShareClipLoadSource, errorCategory: String)
@@ -757,6 +768,10 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
   )
   case shareBackgroundMusicChanged(
     selection: String,
+    clipCount: Int
+  )
+  case sharePresetSelected(
+    isNone: Bool,
     clipCount: Int
   )
   case shareClipMuteToggled(
@@ -803,6 +818,8 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
       return "tap_other_app"
     case .hostSelectVideosTapped:
       return "host_select_videos_tapped"
+    case .presetAction:
+      return "preset_action"
     case .shareSheetOpened:
       return "share_sheet_opened"
     case .shareLoadFailed:
@@ -823,6 +840,8 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
       return "share_highlight_mode_changed"
     case .shareBackgroundMusicChanged:
       return "share_background_music_changed"
+    case .sharePresetSelected:
+      return "share_preset_selected"
     case .shareClipMuteToggled:
       return "share_clip_mute_toggled"
     case .shareClipTrimmed:
@@ -885,6 +904,13 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
 
     case .hostSelectVideosTapped:
       return [:]
+
+    case .presetAction(let action, let presetCount, let hasCustomMusic):
+      return [
+        "action": .string(action.rawValue),
+        "preset_count": .int(max(0, presetCount)),
+        "has_custom_music": .bool(hasCustomMusic),
+      ]
 
     case .shareSheetOpened(let payload):
       let roundedDuration = max(0, Int(payload.totalInputDuration.rounded()))
@@ -997,6 +1023,12 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
         "clip_count": .int(clipCount),
       ]
 
+    case .sharePresetSelected(let isNone, let clipCount):
+      return [
+        "is_none": .bool(isNone),
+        "clip_count": .int(clipCount),
+      ]
+
     case .shareClipMuteToggled(let isMuted, let mutedClipCount, let clipCount):
       return [
         "is_muted": .bool(isMuted),
@@ -1053,6 +1085,7 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
         "has_orientation_mismatch": .bool(payload.hasOrientationMismatch),
         "has_heavy_trim_warning": .bool(payload.hasHeavyTrimWarning),
         "manually_trimmed_count": .int(payload.manuallyTrimmedClipCount),
+        "used_preset": .bool(payload.usedPreset),
       ]
 
     case .mergeCompleted(let payload):
@@ -1071,7 +1104,6 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
         "auto_trim_active": .bool(payload.configuration.autoTrimEnabled),
         "auto_trim_skipped_override": .bool(payload.isAutoTrimSkippedOverride),
         "auto_trim_interval": .string(payload.configuration.autoTrimInterval.analyticsValue),
-        "background_music": .string(payload.configuration.backgroundMusic.analyticsValue),
         "export_preset": .string(payload.exportPreset.rawValue),
         "passthrough_eligible": .bool(payload.wasPassthroughEligible),
         "used_fallback_preset": .bool(payload.usedFallbackPreset),

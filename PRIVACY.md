@@ -9,20 +9,22 @@ filenames, capture dates, or GPS coordinates.
 
 ## 1. Local Processing and On-Device Storage
 
-All media processing—including video, Live Photo, and photo merging, orientation normalization,
-Slo-Mo speed-ramp and HDR/SDR color handling, audio loudness analysis and muting, transitions,
-previews, auto-trimming, and embedded or PhotoKit metadata preservation—happens entirely on your
-device using Apple's AVFoundation, PhotoKit, Vision, and SoundAnalysis frameworks (using on-device
-Vision face and saliency analysis for Ken Burns framing on photos, Vision and SoundAnalysis for
-Smart Highlight Mode clip scoring and automatic speech or laughter ducking behind optional background
+All media processing—including video, Live Photo, and photo merging, orientation normalization, Slo-Mo
+speed-ramp and HDR/SDR color handling, audio loudness analysis and muting, transitions, previews,
+auto-trimming, and embedded or PhotoKit metadata preservation—happens entirely on your device using
+Apple's AVFoundation, PhotoKit, Vision, and SoundAnalysis frameworks (using on-device Vision face
+and saliency analysis for Ken Burns framing on photos, Vision and SoundAnalysis for Smart
+Highlight Mode clip scoring and automatic speech or laughter ducking behind optional background
 music beds synthesized on-device or picked from Files, and Apple's MapKit or CoreLocation reverse
-geocoding when optional Date and Location Stamps are enabled). Your saved preferences—along with a
-non-personal completed-merge count and dismissal flag for the optional in-app rating card—are
-stored locally in Montage's shared App Group UserDefaults container so both the app and the Share
-Sheet can read them. Selected clips, custom audio files chosen through iOS's document picker, and
-temporary exports are staged locally inside that App Group container (excluded from iCloud backups)
-and deleted automatically when changed, when a clip is removed, when your save completes, or when
-the sheet closes, with an automatic sweep removing any orphaned temporary files older than one hour.
+geocoding when optional Date and Location Stamps are enabled). Your saved preferences—along with a non-personal completed-merge count and dismissal flag for
+the optional in-app rating card—are stored locally in Montage's shared App Group UserDefaults
+container so both the app and the Share Sheet can read them. Selected clips, custom audio files chosen through iOS's document picker, and temporary
+exports are staged locally inside that App Group container (excluded from iCloud backups) and
+deleted automatically when changed, when a clip is removed, when your save completes, or when the
+sheet closes, with an automatic sweep removing any orphaned temporary files older than one hour.
+Saved merge presets are stored in that same App Group UserDefaults container, and any custom audio
+file attached to a saved preset is stored locally inside that backup-excluded App Group container
+and deleted automatically when replaced or when the preset is deleted.
 
 ## 2. Photo Library Access
 

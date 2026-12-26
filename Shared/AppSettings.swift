@@ -9,7 +9,7 @@ public nonisolated protocol SettingOption: CaseIterable, Identifiable, Hashable,
 }
 
 /// Transition styles available between merged video clips.
-public nonisolated enum TransitionStyle: String, SettingOption {
+public nonisolated enum TransitionStyle: String, SettingOption, Codable {
   case none
   case crossDissolve
   case dipToBlack
@@ -32,7 +32,7 @@ public nonisolated enum TransitionStyle: String, SettingOption {
 }
 
 /// Initial ordering applied to loaded clips before any manual drag reordering.
-public nonisolated enum ClipOrder: String, SettingOption {
+public nonisolated enum ClipOrder: String, SettingOption, Codable {
   case selectionOrder
   case chronological
 
@@ -82,7 +82,7 @@ public nonisolated enum ClipOrder: String, SettingOption {
 }
 
 /// Target per-clip highlight duration for on-device Smart Highlight Mode.
-public nonisolated enum HighlightMode: Int, SettingOption {
+public nonisolated enum HighlightMode: Int, SettingOption, Codable {
   case off = 0
   case threeSeconds = 3
   case fiveSeconds = 5
@@ -134,7 +134,7 @@ public nonisolated enum HighlightMode: Int, SettingOption {
 }
 
 /// Fixed duration intervals for optional uniform video length trimming.
-public nonisolated enum TrimInterval: Int, SettingOption {
+public nonisolated enum TrimInterval: Int, SettingOption, Codable {
   case fiveSeconds = 5
   case fifteenSeconds = 15
   case thirtySeconds = 30
@@ -375,7 +375,7 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
   }
 
   /// Returns `true` when the provided clips can be processed: 2 or more clips to merge, or
-  /// 1 clip eligible for Auto-Trim or carrying a manual trim range.
+  /// 1 clip eligible for Auto-Trim or carrying a manual or highlight trim range.
   public func canProcess(clips: [ClipItem]) -> Bool {
     if clips.count >= 2 {
       return true
@@ -601,10 +601,17 @@ public final class AppSettings: ObservableObject {
     static let blurredBackgroundFillEnabled = "blurredBackgroundFillEnabled"
     static let dateAndLocationStampsEnabled = "dateAndLocationStampsEnabled"
     static let highlightMode = "highlightMode"
+    static let savedPresets = "savedPresets"
   }
 
   private let defaults: UserDefaults
   private let ratingPromptStore: RatingPromptStore
+  private let presetAudioStore: any PresetAudioStoring
+
+  /// Persistent App Group directory where custom preset audio tracks live.
+  public var presetAudioDirectoryURL: URL {
+    return presetAudioStore.directoryURL
+  }
 
   @Published public var defaultClipOrder: ClipOrder {
     didSet {
@@ -654,6 +661,7 @@ public final class AppSettings: ObservableObject {
     }
   }
 
+  @Published public private(set) var savedPresets: [MergePreset]
   @Published public private(set) var completedMergeCount: Int
   @Published public private(set) var isRatingPromptDismissed: Bool
 
@@ -676,6 +684,7 @@ public final class AppSettings: ObservableObject {
     let blurredBackgroundFillEnabled: Bool
     let dateAndLocationStampsEnabled: Bool
     let highlightMode: HighlightMode
+    let savedPresets: [MergePreset]
   }
 
   private static func loadStoredValues(from defaults: UserDefaults) -> StoredValues {
@@ -702,6 +711,14 @@ public final class AppSettings: ObservableObject {
     let dateAndLocationStampsEnabled = defaults.bool(forKey: Keys.dateAndLocationStampsEnabled)
     let highlightMode =
       HighlightMode(rawValue: defaults.integer(forKey: Keys.highlightMode)) ?? .off
+    let savedPresets: [MergePreset]
+    if let presetData = defaults.data(forKey: Keys.savedPresets),
+      let decoded = try? JSONDecoder().decode([MergePreset].self, from: presetData)
+    {
+      savedPresets = decoded
+    } else {
+      savedPresets = []
+    }
 
     return StoredValues(
       defaultClipOrder: defaultClipOrder,
@@ -711,11 +728,15 @@ public final class AppSettings: ObservableObject {
       autoTrimInterval: autoTrimInterval,
       blurredBackgroundFillEnabled: blurredBackgroundFillEnabled,
       dateAndLocationStampsEnabled: dateAndLocationStampsEnabled,
-      highlightMode: highlightMode
+      highlightMode: highlightMode,
+      savedPresets: savedPresets
     )
   }
 
-  public init(defaults: UserDefaults? = nil) {
+  public init(
+    defaults: UserDefaults? = nil,
+    presetAudioStore: (any PresetAudioStoring)? = nil
+  ) {
     let suite: UserDefaults
     if let defaults {
       suite = defaults
@@ -726,6 +747,7 @@ public final class AppSettings: ObservableObject {
     }
 
     self.defaults = suite
+    self.presetAudioStore = presetAudioStore ?? PresetAudioStore.shared
     let ratingStore = RatingPromptStore(
       userDefaults: suite,
       minimumEventCount: Self.requiredMergesForRatingPrompt
@@ -741,6 +763,7 @@ public final class AppSettings: ObservableObject {
     self.blurredBackgroundFillEnabled = stored.blurredBackgroundFillEnabled
     self.dateAndLocationStampsEnabled = stored.dateAndLocationStampsEnabled
     self.highlightMode = stored.highlightMode
+    self.savedPresets = stored.savedPresets
     self.completedMergeCount = ratingStore.eventCount
     self.isRatingPromptDismissed = ratingStore.isDismissed
   }
@@ -780,6 +803,10 @@ public final class AppSettings: ObservableObject {
       highlightMode = stored.highlightMode
     }
 
+    if savedPresets != stored.savedPresets {
+      savedPresets = stored.savedPresets
+    }
+
     let latestMergeCount = ratingPromptStore.eventCount
     if completedMergeCount != latestMergeCount {
       completedMergeCount = latestMergeCount
@@ -789,6 +816,84 @@ public final class AppSettings: ObservableObject {
     if isRatingPromptDismissed != latestDismissed {
       isRatingPromptDismissed = latestDismissed
     }
+  }
+
+  /// Saves a new preset or updates an existing preset with matching `id`, persisting JSON to
+  /// App Group UserDefaults and pruning any unreferenced custom preset audio files.
+  @discardableResult
+  public func savePreset(_ preset: MergePreset) -> Bool {
+    let sanitizedName = MergePreset.sanitizedName(preset.name)
+    guard !sanitizedName.isEmpty else {
+      return false
+    }
+
+    var normalized = preset
+    normalized.name = sanitizedName
+
+    var updated = savedPresets
+    if let existingIndex = updated.firstIndex(where: { $0.id == normalized.id }) {
+      updated[existingIndex] = normalized
+    } else {
+      updated.append(normalized)
+    }
+
+    savedPresets = updated
+    persistSavedPresets()
+    pruneUnreferencedPresetAudio()
+    return true
+  }
+
+  /// Deletes the saved preset with matching `id` and prunes any unreferenced custom preset audio.
+  public func deletePreset(withID id: UUID) {
+    let updated = savedPresets.filter { preset in
+      if preset.id == id {
+        return false
+      } else {
+        return true
+      }
+    }
+    guard updated.count != savedPresets.count else {
+      return
+    }
+
+    savedPresets = updated
+    persistSavedPresets()
+    pruneUnreferencedPresetAudio()
+  }
+
+  /// Deletes saved presets at `offsets` and prunes any unreferenced custom preset audio.
+  public func deletePresets(at offsets: IndexSet) {
+    var updated = savedPresets
+    for index in offsets.sorted(by: >) {
+      if updated.indices.contains(index) {
+        updated.remove(at: index)
+      }
+    }
+
+    guard updated.count != savedPresets.count else {
+      return
+    }
+
+    savedPresets = updated
+    persistSavedPresets()
+    pruneUnreferencedPresetAudio()
+  }
+
+  private func persistSavedPresets() {
+    if let data = try? JSONEncoder().encode(savedPresets) {
+      defaults.set(data, forKey: Keys.savedPresets)
+    }
+  }
+
+  private func pruneUnreferencedPresetAudio() {
+    var referenced: Set<String> = []
+    for preset in savedPresets {
+      if let filename = preset.backgroundMusic.customRelativeFilename {
+        referenced.insert(filename)
+      }
+    }
+
+    presetAudioStore.pruneUnreferencedFiles(referencedFilenames: referenced)
   }
 
   /// Increments the persisted completed-merge count in the shared App Group store.

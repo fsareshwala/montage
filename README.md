@@ -2,8 +2,8 @@
 
 [![iOS](https://img.shields.io/badge/iOS-15.0+-blue.svg)](https://developer.apple.com/ios/)
 
-**Join video clips, Live Photos, and photos into one video from the iOS Photos Share Sheet or inside
-the Montage app.**
+**Join video clips and Live Photos into one video from the iOS Photos Share Sheet or inside the
+Montage app.**
 
 Montage is a small iOS utility and Share Sheet extension for combining short clips without opening a
 timeline editor. Pick up to 30 videos or Live Photos in Apple Photos (or tap **Select Videos to
@@ -113,20 +113,22 @@ The first clip sets the output frame (portrait, landscape, or square). Any clips
 are fitted without cropping or stretching over a soft blurred background (default) or black bars
 (configurable in the app), and their rows are highlighted with a live warning as you reorder.
 
-### Highlight Mode
-
-Automatically pick the best 3-, 5-, or 10-second moment from each clip right from the Share Sheet
-or in the Montage app using on-device Vision and SoundAnalysis scoring.
-
-### Background Music
-
-Add one of 4 built-in royalty-free ambient moods or your own audio file from Files, automatically
-ducked under voices and laughter.
-
 ### Protected Source Cleanup
 
 After a save succeeds, an optional iOS prompt can move the used source clips to Recently Deleted.
 Favorites, clips in user albums, and trailing clips cut out by Auto-Trim are never deleted.
+
+### Highlight Mode, Background Music, and Presets
+
+All features in Montage are free and unlocked with no ads, watermarks, subscriptions, or merge
+limits:
+
+- **Highlight Mode:** Automatically pick the best 3-, 5-, or 10-second moment from each clip using
+  on-device Vision and SoundAnalysis scoring.
+- **Background Music:** Add one of 4 built-in royalty-free ambient moods or your own audio file
+  from Files, automatically ducked under voices and laughter.
+- **Saved Merge Presets:** Create reusable setups with all preferences in the Montage app and
+  switch between them directly in the Share Sheet.
 
 ### Native iOS Design
 
@@ -177,11 +179,11 @@ settings.
 
 ## Privacy
 
-Your videos, Live Photos, and photos stay on your device. Montage processes media locally using
-Apple's AVFoundation, PhotoKit, Vision, and SoundAnalysis frameworks, stages temporary working files
-in an App Group folder excluded from iCloud backups, and deletes those temporary files
-automatically when a save finishes or the sheet closes. Selecting clips uses Apple's system
-`PHPickerViewController`, so Montage only asks for Photo Library permission when saving.
+Your videos and Live Photos stay on your device. Montage processes media locally using Apple's
+AVFoundation and PhotoKit frameworks, stages temporary working files in an App Group folder excluded
+from iCloud backups, and deletes those temporary files automatically when a save finishes or the
+sheet closes. Selecting clips uses Apple's system `PHPickerViewController`, so Montage only asks for
+Photo Library permission when saving.
 
 Montage has no user accounts, developer servers, ads, or advertising identifiers, and it never
 collects your videos, Live Photos, audio, thumbnails, filenames, capture timestamps, or GPS
