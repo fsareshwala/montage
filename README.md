@@ -83,8 +83,9 @@ too.
 
 ### Date and Location Stamps
 
-Turn on **Date and Location Stamps** in the app (off by default) to overlay each clip's capture date
-and place name in a small translucent pill in the bottom-left corner of the video and live preview.
+Turn on **Date and Location Stamps** in the app (off by default) or for a single save in **Merge
+Options** to overlay each clip's capture date and place name in a small translucent pill in the
+bottom-left corner of the video and live preview.
 
 ### Auto-Trim and Single-Clip Trim
 
@@ -188,8 +189,8 @@ be deprecated in the future once Apple Photos supports merging clips natively.
    the top to preview the combined video.
 3. If you have saved presets in the app, choose one from the **Preset** row above the buttons, or tap
    the sliders (**Merge Options**) button next to **Merge and Save** to set **Highlight Mode**,
-   **Background Music**, or **Auto-Trim** for this save. Tap **Merge and Save** (or **Trim and
-   Save** when trimming a single clip).
+   **Background Music**, **Date and Location Stamps**, or **Auto-Trim** for this save. Tap **Merge
+   and Save** (or **Trim and Save** when trimming a single clip).
 4. If **Post-Merge Source Cleanup** is enabled, confirm the iOS prompt to move the used source clips
    to Recently Deleted. Favorited items, clips in user albums, and clips cut out by Auto-Trim are
    skipped automatically.

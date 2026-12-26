@@ -410,6 +410,22 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
     )
   }
 
+  /// Returns a copy of this configuration with `dateAndLocationStampsEnabled` overridden while
+  /// preserving all other preferences.
+  public func withDateAndLocationStampsEnabled(_ enabled: Bool) -> MergeConfiguration {
+    MergeConfiguration(
+      defaultClipOrder: defaultClipOrder,
+      transitionStyle: transitionStyle,
+      deleteSourceClipsAfterMerge: deleteSourceClipsAfterMerge,
+      autoTrimEnabled: autoTrimEnabled,
+      autoTrimInterval: autoTrimInterval,
+      blurredBackgroundFillEnabled: blurredBackgroundFillEnabled,
+      dateAndLocationStampsEnabled: enabled,
+      highlightMode: highlightMode,
+      backgroundMusic: backgroundMusic
+    )
+  }
+
   /// Returns a copy of this configuration with `highlightMode` overridden while preserving
   /// all other preferences.
   public func withHighlightMode(_ mode: HighlightMode) -> MergeConfiguration {

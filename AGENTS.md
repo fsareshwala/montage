@@ -30,8 +30,9 @@ Shortcuts—no timeline editor like iMovie, and no ads, subscriptions, or In-App
     per-merge curation, previews, Quick Per-Clip Trim (`ClipTrimView`), warnings, a conditional
     **Preset** picker (shown above the action row only when `!savedPresets.isEmpty`), and the inline
     **Merge Options** (`slider.horizontal.3`) pull-down `Menu` (housing **Highlight Mode**,
-    **Background Music**, and per-merge **Auto-Trim**, `docs/FEATURES.md §1, §6, §11`) beside
-    **Merge and Save** / **Trim and Save**—never persistent settings, gear icons, or preset editors.
+    **Background Music**, **Date and Location Stamps**, and per-merge **Auto-Trim**,
+    `docs/FEATURES.md §1, §2, §6, §11`) beside **Merge and Save** / **Trim and Save**—never
+    persistent settings, gear icons, or preset editors.
   - **Host App:** Owns persistent preferences (`.insetGrouped` settings), **Merge Presets** CRUD
     (`PresetEditorView`), **Select Videos to Merge**, and headless pure-pipeline **Apple Shortcuts**
     (`AppIntents` in `Montage/MontageShortcuts.swift`, never linked into `ShareExtension`,

@@ -3009,8 +3009,8 @@ struct ClipListSnapshotStateTests {
     #expect(FileManager.default.fileExists(atPath: presetAudioFile.path))
   }
 
-  @Test("Active option badge count reflects per-merge options and selected preset values")
-  func activeOptionsBadgeReflectsActiveOptionsAndPresets() async {
+  @Test("Active option badge count and per-merge Date and Location Stamps override work alongside presets and foreground refreshes")
+  func activeOptionsBadgeAndPerMergeStampsOverride() async {
     let suiteName = "com.sareshwala.faraaz.montage.tests.merge-options.\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: suiteName)!
     defaults.removePersistentDomain(forName: suiteName)
@@ -3021,6 +3021,7 @@ struct ClipListSnapshotStateTests {
     let settings = AppSettings(defaults: defaults)
     let preset = MergePreset(
       name: "Family",
+      dateAndLocationStampsEnabled: true,
       highlightMode: .threeSeconds,
       backgroundMusic: .builtIn(.warmAcoustic),
       autoTrimEnabled: true
@@ -3043,11 +3044,40 @@ struct ClipListSnapshotStateTests {
     await vm.loadSharedClips()
 
     #expect(vm.activeOptionsBadgeCount == 0)
+    #expect(vm.isDateAndLocationStampsEnabledForMerge == false)
+    #expect(vm.configuration.dateAndLocationStampsEnabled == false)
 
+    // Before the user overrides stamps in Merge Options, foreground refresh tracks AppSettings.
+    settings.dateAndLocationStampsEnabled = true
+    await vm.refreshSettingsFromForeground()?.value
+    #expect(vm.isDateAndLocationStampsEnabledForMerge == true)
+    #expect(vm.configuration.dateAndLocationStampsEnabled == true)
+    #expect(vm.activeOptionsBadgeCount == 1)
+
+    settings.dateAndLocationStampsEnabled = false
+    await vm.refreshSettingsFromForeground()?.value
+    #expect(vm.isDateAndLocationStampsEnabledForMerge == false)
+    #expect(vm.activeOptionsBadgeCount == 0)
+
+    // Per-merge override updates effective configuration and badge count without mutating settings,
+    // and survives subsequent foreground refreshes.
     await vm.setHighlightModeForMerge(.threeSeconds)?.value
     vm.setBackgroundMusicForMerge(.builtIn(.gentlePiano))
+    vm.setDateAndLocationStampsForMerge(true)
     vm.setAutoTrimForMerge(true)
 
+    #expect(vm.activeOptionsBadgeCount == 4)
+    #expect(vm.isDateAndLocationStampsEnabledForMerge == true)
+    #expect(vm.configuration.dateAndLocationStampsEnabled == true)
+    #expect(settings.dateAndLocationStampsEnabled == false)
+
+    await vm.refreshSettingsFromForeground()?.value
+    #expect(vm.isDateAndLocationStampsEnabledForMerge == true)
+    #expect(vm.configuration.dateAndLocationStampsEnabled == true)
+
+    vm.toggleDateAndLocationStampsForMerge()
+    #expect(vm.isDateAndLocationStampsEnabledForMerge == false)
+    #expect(vm.configuration.dateAndLocationStampsEnabled == false)
     #expect(vm.activeOptionsBadgeCount == 3)
 
     vm.setBackgroundMusicForMerge(.none)
@@ -3059,11 +3089,20 @@ struct ClipListSnapshotStateTests {
     await vm.setHighlightModeForMerge(.off)?.value
     #expect(vm.activeOptionsBadgeCount == 0)
 
+    // Selecting a saved preset applies all four active options; resetting to None restores defaults.
     await vm.selectPreset(withID: preset.id)?.value
+    #expect(vm.activeOptionsBadgeCount == 4)
+    #expect(vm.isDateAndLocationStampsEnabledForMerge == true)
+    #expect(vm.configuration.dateAndLocationStampsEnabled == true)
+
+    vm.setDateAndLocationStampsForMerge(false)
     #expect(vm.activeOptionsBadgeCount == 3)
+    #expect(vm.configuration.dateAndLocationStampsEnabled == false)
 
     await vm.selectPreset(withID: nil)?.value
     #expect(vm.activeOptionsBadgeCount == 0)
+    #expect(vm.isDateAndLocationStampsEnabledForMerge == false)
+    #expect(vm.configuration.dateAndLocationStampsEnabled == false)
   }
 }
 

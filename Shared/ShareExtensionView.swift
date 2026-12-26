@@ -234,6 +234,15 @@ struct ShareExtensionView: View {
     )
   }
 
+  private var dateAndLocationStampsBinding: Binding<Bool> {
+    Binding(
+      get: { viewModel.isDateAndLocationStampsEnabledForMerge },
+      set: { isEnabled in
+        viewModel.setDateAndLocationStampsForMerge(isEnabled)
+      }
+    )
+  }
+
   private var autoTrimBinding: Binding<Bool> {
     Binding(
       get: { viewModel.isAutoTrimEnabledForMerge },
@@ -428,6 +437,10 @@ struct ShareExtensionView: View {
         }
       } label: {
         Label(backgroundMusicMenuLabel, systemImage: "music.note")
+      }
+
+      Toggle(isOn: dateAndLocationStampsBinding) {
+        Label("Date and Location Stamps", systemImage: "mappin.and.ellipse")
       }
 
       Toggle(isOn: autoTrimBinding) {

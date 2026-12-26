@@ -10,10 +10,10 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   (**How It Works** -> `VideoLibraryPickerView` -> `ShareExtensionView`, `origin = host_app`).
   `ShareExtensionViewModel` token-guards progress callbacks, reloads `AppSettings` and resolves
   newly authorized PhotoKit / Slo-Mo metadata on foreground return (preserving active preset
-  selection and per-merge **Merge Options** overrides across Highlight Mode, Background Music, and
-  Auto-Trim while clearing stale photo-access-denied banners) so preview matches Save, disables
-  mutations/Save during picker, preview, clip-add, or merge/completion phases, and blocks
-  pull-to-dismiss while merging/saving.
+  selection and per-merge **Merge Options** overrides across Highlight Mode, Background Music, Date
+  and Location Stamps, and Auto-Trim while clearing stale photo-access-denied banners) so preview
+  matches Save, disables mutations/Save during picker, preview, clip-add, or merge/completion
+  phases, and blocks pull-to-dismiss while merging/saving.
 - Accepts 1–30 videos, **Live Photos**, and **static photos** (`§11`;
   `NSExtensionActivationSupportsMovieWithMaxCount` /
   `NSExtensionActivationSupportsImageWithMaxCount` = `30`;
@@ -26,9 +26,10 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   **Add Video** pill on single-clip minimum-count notices), thumbnails, durations, tappable summary
   pill (`▶ N clips · 0:XX`), and a minimal docked non-floating footer pairing a compact
   **Merge Options** (`slider.horizontal.3`) pull-down menu button (housing **Highlight Mode**,
-  **Background Music**, and per-merge **Auto-Trim**, with a numeric badge for active options) inline
-  beside **Merge and Save** (2+ clips) or **Trim and Save** (eligible 1 clip, `§6`), with a single
-  **Preset** picker row rendered above the button row only when saved presets exist.
+  **Background Music**, **Date and Location Stamps**, and per-merge **Auto-Trim**, with a numeric
+  badge for active options) inline beside **Merge and Save** (2+ clips) or **Trim and Save**
+  (eligible 1 clip, `§6`), with a single **Preset** picker row rendered above the button row only
+  when saved presets exist.
 - **Removal:** Partial-swipe **Remove**, full-swipe, or VoiceOver **Remove** deletes the staged file
   immediately, updates `§2`/`§6` warnings live, and shows **No Clips Remaining** + **Close** when
   empty.
@@ -116,13 +117,16 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   `<= 6.0` dB stay at `1.0` unity gain (preserving passthrough); spreads `> 6.0` dB attenuate clips
   `> 3.0` dB above the lower-median baseline by up to `-6.0` dB via `AVAudioMix` (15 ms boundary
   micro-ramps).
-- **Date and location stamps (Host App Setting — Default: OFF):** When `dateAndLocationStampsEnabled`
-  is ON, `ClipStampRenderer` renders each clip's formatted capture date and optional reverse-geocoded
-  place name (`ReverseGeocoderCompatibility` using `MKReverseGeocodingRequest` on iOS 26+ and
-  `CLGeocoder` on iOS 15–25 with a bounded `0.01°` coordinate-grid cache and `2.5s` timeout) inside a
-  subtle rounded translucent white-text pill in the bottom-left corner at `1.0` pixel scale (falling
-  back to date-only or location-only when one is absent, and skipping clips with neither). Renders
-  through the shared `BlurredFillVideoCompositor` path while keeping black bars intact when
+- **Date and location stamps (Host App Setting — Default: OFF, plus per-merge override):** When
+  `dateAndLocationStampsEnabled` is ON (configured persistently in Host App Settings, via a saved
+  preset, or toggled per merge inside the Share Sheet's docked **Merge Options** menu `§1` without
+  mutating Host App Settings), `ClipStampRenderer` renders each clip's formatted capture date and
+  optional reverse-geocoded place name (`ReverseGeocoderCompatibility` using
+  `MKReverseGeocodingRequest` on iOS 26+ and `CLGeocoder` on iOS 15–25 with a bounded `0.01°`
+  coordinate-grid cache and `2.5s` timeout) inside a subtle rounded translucent white-text pill in
+  the bottom-left corner at `1.0` pixel scale (falling back to date-only or location-only when one
+  is absent, and skipping clips with neither). Renders through the shared
+  `BlurredFillVideoCompositor` path while keeping black bars intact when
   `blurredBackgroundFillEnabled` is OFF.
 - **Passthrough fast path:** Requires matching dimensions, `preferredTransform`, video codec, color
   profile (`SDR` or uniform `HDR`), and audio presence/codec across 2+ video clips alongside
@@ -144,9 +148,10 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   speech.
 - **Files:** `Shared/` (`BlurredFillVideoCompositor.swift`, `VideoMergeEngine.swift`,
   `MediaCompatibility.swift`, `ClipItem.swift`, `ClipPreviewViewController.swift`,
-  `ClipListRowViews.swift`, `ShareExtensionView.swift`, `ClipListCollectionView.swift`,
-  `AppSettings.swift`), `Montage/ContentView.swift`, `ios-shared` (`UICompatibility`),
-  `MontageTests/` (`CompatibilityLayerTests.swift`, `MergeConfigurationAndClipTests.swift`,
+  `ClipListRowViews.swift`, `ShareExtensionView.swift`, `ShareExtensionViewModel.swift`,
+  `ClipListCollectionView.swift`, `AppSettings.swift`), `Montage/ContentView.swift`, `ios-shared`
+  (`UICompatibility`), `MontageTests/` (`CompatibilityLayerTests.swift`,
+  `MergeConfigurationAndClipTests.swift`, `ShareExtensionViewModelTests.swift`,
   `VideoMergeEngineTests.swift`, `AppSettingsTests.swift`, `HostAppPresentationTests.swift`,
   `AnalyticsTests.swift`), `MontageUITests/HostAppUITests.swift`.
 
@@ -411,8 +416,8 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
     container paths) and pruned automatically when replaced or deleted.
   - In the Share Sheet, the **Preset** row sits directly above the `[Merge Options] + [Save]` row
     and is **hidden whenever no saved presets exist** to keep the UI minimal. Switching back to
-    **None** resets every per-merge control—including canonical selection order, highlight trims,
-    background music, and Auto-Trim—back to the current Host App defaults.
+    **None** resets every per-merge control—including canonical selection order, date and location
+    stamps, highlight trims, background music, and Auto-Trim—back to the current Host App defaults.
 - **Native Apple Shortcuts (`AppIntents` — `Merge Media`):**
   - Pure input-to-output `MergeMediaIntent` (`iOS 16+`, `MontageShortcutsProvider` on `iOS 17+`
     under `Montage/MontageShortcuts.swift`, never linked into `ShareExtension`) accepting

@@ -135,6 +135,11 @@ final class ShareExtensionViewModel: ObservableObject {
       publishPreviewInputsIfNeeded()
     }
   }
+  @Published var isDateAndLocationStampsEnabledForMerge: Bool {
+    didSet {
+      publishPreviewInputsIfNeeded()
+    }
+  }
   @Published private(set) var highlightModeForMerge: HighlightMode {
     didSet {
       publishPreviewInputsIfNeeded()
@@ -236,6 +241,7 @@ final class ShareExtensionViewModel: ObservableObject {
   private var limitedAccessGeneration: UInt64 = 0
   private var lastObservedPhotoAuthorizationStatus: PHAuthorizationStatus
   private var hasUserOverriddenAutoTrim = false
+  private var hasUserOverriddenDateAndLocationStamps = false
   private var hasUserOverriddenHighlightMode = false
 
   private var initialLoadedClipCount = 0
@@ -268,6 +274,7 @@ final class ShareExtensionViewModel: ObservableObject {
     let resolvedSettings = settings ?? AppSettings()
     self.settings = resolvedSettings
     self.isAutoTrimEnabledForMerge = resolvedSettings.autoTrimEnabled
+    self.isDateAndLocationStampsEnabledForMerge = resolvedSettings.dateAndLocationStampsEnabled
     self.highlightModeForMerge = resolvedSettings.highlightMode
 
     self.engine = engine
@@ -314,6 +321,7 @@ final class ShareExtensionViewModel: ObservableObject {
     let resolvedSettings = settings ?? AppSettings()
     self.settings = resolvedSettings
     self.isAutoTrimEnabledForMerge = resolvedSettings.autoTrimEnabled
+    self.isDateAndLocationStampsEnabledForMerge = resolvedSettings.dateAndLocationStampsEnabled
     self.highlightModeForMerge = resolvedSettings.highlightMode
 
     self.engine = engine
@@ -493,6 +501,10 @@ final class ShareExtensionViewModel: ObservableObject {
       count += 1
     }
 
+    if isDateAndLocationStampsEnabledForMerge {
+      count += 1
+    }
+
     if isAutoTrimEnabledForMerge {
       count += 1
     }
@@ -511,6 +523,10 @@ final class ShareExtensionViewModel: ObservableObject {
     settings.reload()
     if !hasUserOverriddenAutoTrim {
       isAutoTrimEnabledForMerge = settings.autoTrimEnabled
+    }
+
+    if !hasUserOverriddenDateAndLocationStamps {
+      isDateAndLocationStampsEnabledForMerge = settings.dateAndLocationStampsEnabled
     }
 
     if let activeID = selectedPresetID,
@@ -577,6 +593,10 @@ final class ShareExtensionViewModel: ObservableObject {
     settings.reload()
     if !hasUserOverriddenAutoTrim {
       isAutoTrimEnabledForMerge = settings.autoTrimEnabled
+    }
+
+    if !hasUserOverriddenDateAndLocationStamps {
+      isDateAndLocationStampsEnabledForMerge = settings.dateAndLocationStampsEnabled
     }
 
     if !hasUserOverriddenHighlightMode {
@@ -788,6 +808,26 @@ final class ShareExtensionViewModel: ObservableObject {
     setAutoTrimForMerge(!isAutoTrimEnabledForMerge)
   }
 
+  func setDateAndLocationStampsForMerge(_ isEnabled: Bool) {
+    guard !isInteractionDisabled, !hasFinalizedSession else {
+      return
+    }
+
+    guard isDateAndLocationStampsEnabledForMerge != isEnabled else {
+      return
+    }
+
+    hasUserOverriddenDateAndLocationStamps = true
+    isDateAndLocationStampsEnabledForMerge = isEnabled
+    errorMessage = nil
+    refreshSessionHeartbeat()
+    selectionFeedbackTrigger += 1
+  }
+
+  func toggleDateAndLocationStampsForMerge() {
+    setDateAndLocationStampsForMerge(!isDateAndLocationStampsEnabledForMerge)
+  }
+
   /// Selects a per-merge Smart Highlight Mode window (or `.off`) and schedules sequential
   /// on-device analysis for any video clips not yet scored in this session.
   @discardableResult
@@ -959,6 +999,7 @@ final class ShareExtensionViewModel: ObservableObject {
       let alreadyAtDefault =
         selectedPresetID == nil
         && !hasUserOverriddenAutoTrim
+        && !hasUserOverriddenDateAndLocationStamps
         && !hasUserOverriddenHighlightMode
         && backgroundMusicForMerge == .none
       if alreadyAtDefault {
@@ -970,8 +1011,10 @@ final class ShareExtensionViewModel: ObservableObject {
 
       selectedPresetID = nil
       hasUserOverriddenAutoTrim = false
+      hasUserOverriddenDateAndLocationStamps = false
       hasUserOverriddenHighlightMode = false
       isAutoTrimEnabledForMerge = settings.autoTrimEnabled
+      isDateAndLocationStampsEnabledForMerge = settings.dateAndLocationStampsEnabled
       backgroundMusicForMerge = .none
       applyClipOrder(settings.defaultClipOrder)
       highlightModeForMerge = settings.highlightMode
@@ -1005,8 +1048,10 @@ final class ShareExtensionViewModel: ObservableObject {
 
     selectedPresetID = preset.id
     hasUserOverriddenAutoTrim = true
+    hasUserOverriddenDateAndLocationStamps = true
     hasUserOverriddenHighlightMode = true
     isAutoTrimEnabledForMerge = preset.autoTrimEnabled
+    isDateAndLocationStampsEnabledForMerge = preset.dateAndLocationStampsEnabled
     backgroundMusicForMerge = preset.backgroundMusic.resolvedSelection(
       in: settings.presetAudioDirectoryURL
     )
@@ -2158,6 +2203,7 @@ final class ShareExtensionViewModel: ObservableObject {
 
     return base
       .withAutoTrimEnabled(isAutoTrimEnabledForMerge)
+      .withDateAndLocationStampsEnabled(isDateAndLocationStampsEnabledForMerge)
       .withHighlightMode(highlightModeForMerge)
       .withBackgroundMusic(backgroundMusicForMerge)
   }

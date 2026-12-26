@@ -1043,6 +1043,14 @@ struct MergeConfigurationAndClipTests {
     #expect(overridden.autoTrimEnabled == false)
     #expect(overridden.autoTrimInterval == .fifteenSeconds)
 
+    let stampsOverridden = config.withDateAndLocationStampsEnabled(true)
+    #expect(stampsOverridden.dateAndLocationStampsEnabled == true)
+    #expect(stampsOverridden.transitionStyle == .crossDissolve)
+    #expect(stampsOverridden.deleteSourceClipsAfterMerge == true)
+    #expect(stampsOverridden.autoTrimEnabled == true)
+    #expect(stampsOverridden.autoTrimInterval == .fifteenSeconds)
+    #expect(stampsOverridden.withDateAndLocationStampsEnabled(false).dateAndLocationStampsEnabled == false)
+
     let (spans, fullDuration) = config.timelineSpans(for: [4.0, 1.0, 5.0])
     #expect(spans.count == 3)
     #expect(abs(spans[0].start - 0.0) < 0.0001)
