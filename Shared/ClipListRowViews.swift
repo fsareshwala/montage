@@ -209,6 +209,7 @@ struct ClipListSnapshotState: Equatable {
         leftClip.id == rightClip.id
         && leftClip.duration == rightClip.duration
         && leftClip.manualTrimRange == rightClip.manualTrimRange
+        && leftClip.highlightTrimRange == rightClip.highlightTrimRange
         && leftClip.isMuted == rightClip.isMuted
         && leftClip.creationDate == rightClip.creationDate
         && leftClip.hasTimeScaling == rightClip.hasTimeScaling
@@ -304,6 +305,7 @@ struct ClipRowContentConfiguration: UIContentConfiguration, Equatable {
       && lhs.clip.isMuted == rhs.clip.isMuted
       && lhs.clip.duration == rhs.clip.duration
       && lhs.clip.manualTrimRange == rhs.clip.manualTrimRange
+      && lhs.clip.highlightTrimRange == rhs.clip.highlightTrimRange
       && lhs.clip.creationDate == rhs.clip.creationDate
       && lhs.clip.hasTimeScaling == rhs.clip.hasTimeScaling
       && lhs.clip.isStaticPhoto == rhs.clip.isStaticPhoto
@@ -347,6 +349,9 @@ final class ClipRowContentView: UIView, UIContentView {
   let manualTrimStack = UIStackView()
   private let manualTrimIconView = UIImageView()
   let manualTrimLabel = UILabel()
+  let highlightTrimStack = UIStackView()
+  private let highlightTrimIconView = UIImageView()
+  let highlightTrimLabel = UILabel()
   let mutedStack = UIStackView()
   private let mutedIconView = UIImageView()
   let mutedLabel = UILabel()
@@ -444,6 +449,26 @@ final class ClipRowContentView: UIView, UIContentView {
     manualTrimStack.addArrangedSubview(manualTrimIconView)
     manualTrimStack.addArrangedSubview(manualTrimLabel)
 
+    highlightTrimIconView.contentMode = .scaleAspectFit
+    highlightTrimIconView.setContentHuggingPriority(.required, for: .horizontal)
+    highlightTrimIconView.requireVerticalSizing()
+    highlightTrimIconView.image = UIImage(
+      systemName: "sparkles",
+      withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption2)
+    )
+    highlightTrimIconView.tintColor = tintColor
+
+    highlightTrimLabel.font = .monospacedDigitFont(forTextStyle: .caption1)
+    highlightTrimLabel.adjustsFontForContentSizeCategory = true
+    highlightTrimLabel.textColor = .secondaryLabel
+    highlightTrimLabel.requireVerticalSizing()
+
+    highlightTrimStack.axis = .horizontal
+    highlightTrimStack.alignment = .center
+    highlightTrimStack.spacing = 4
+    highlightTrimStack.addArrangedSubview(highlightTrimIconView)
+    highlightTrimStack.addArrangedSubview(highlightTrimLabel)
+
     mutedIconView.contentMode = .scaleAspectFit
     mutedIconView.setContentHuggingPriority(.required, for: .horizontal)
     mutedIconView.requireVerticalSizing()
@@ -506,6 +531,7 @@ final class ClipRowContentView: UIView, UIContentView {
       photoStack,
       orientationStack,
       manualTrimStack,
+      highlightTrimStack,
       mutedStack,
       trimStack,
     ])
@@ -630,6 +656,15 @@ final class ClipRowContentView: UIView, UIContentView {
       manualTrimStack.setHiddenIfNeeded(true)
     }
 
+    if let highlightBadge = config.clip.formattedHighlightTrimBadge {
+      highlightTrimIconView.tintColor = tintColor
+      highlightTrimLabel.text = highlightBadge
+      highlightTrimStack.setHiddenIfNeeded(false)
+    } else {
+      highlightTrimLabel.text = nil
+      highlightTrimStack.setHiddenIfNeeded(true)
+    }
+
     if config.clip.isMuted {
       mutedStack.setHiddenIfNeeded(false)
     } else {
@@ -695,6 +730,8 @@ final class ClipRowContentView: UIView, UIContentView {
 
     if let manualTrimBadge = config.clip.formattedManualTrimBadge {
       parts.append("trimmed to \(manualTrimBadge)")
+    } else if let highlightBadge = config.clip.formattedHighlightTrimBadge {
+      parts.append("highlight \(highlightBadge)")
     }
 
     if config.clip.isMuted {

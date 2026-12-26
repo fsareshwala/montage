@@ -573,6 +573,14 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
     }
   }
 
+  private var hasSingleClipActiveTrim: Bool {
+    if clips.count == 1, (clips[0].isManuallyTrimmed || clips[0].isHighlightTrimmed) {
+      return true
+    } else {
+      return false
+    }
+  }
+
   public func canSave(with configuration: MergeConfiguration) -> Bool {
     if configuration.canProcess(clips: clips) {
       return true
@@ -628,7 +636,7 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
       return nil
     }
 
-    if hasSingleClipManualTrim
+    if hasSingleClipActiveTrim
       || singleClipTrimPlan(for: configuration) != nil
       || hasUnresolvedHighFrameRateSingleClipTrimCandidate(for: configuration)
     {
@@ -660,7 +668,7 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
   }
 
   public func actionButtonTitle(for configuration: MergeConfiguration) -> String {
-    if hasSingleClipManualTrim
+    if hasSingleClipActiveTrim
       || singleClipTrimPlan(for: configuration) != nil
       || hasUnresolvedHighFrameRateSingleClipTrimCandidate(for: configuration)
     {
@@ -671,7 +679,7 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
   }
 
   public func actionButtonSymbol(for configuration: MergeConfiguration) -> String {
-    if hasSingleClipManualTrim
+    if hasSingleClipActiveTrim
       || singleClipTrimPlan(for: configuration) != nil
       || hasUnresolvedHighFrameRateSingleClipTrimCandidate(for: configuration)
     {
@@ -741,6 +749,30 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
         merged = merged.withManualTrim(mappedTrim)
       } else {
         merged = merged.withManualTrim(existingTrim)
+      }
+    }
+
+    if let existingHighlight = existing.highlightTrimRange, merged.highlightTrimRange == nil {
+      if !existing.hasTimeScaling,
+        merged.hasTimeScaling,
+        let segments = merged.scaledSegments
+      {
+        let mappedStart = TimeScaledSegment.targetOffset(
+          forSourceOffset: existingHighlight.start,
+          in: segments
+        )
+        let mappedEnd = TimeScaledSegment.targetOffset(
+          forSourceOffset: existingHighlight.end,
+          in: segments
+        )
+        let mappedHighlight = ClipTrimRange.normalized(
+          start: mappedStart,
+          end: mappedEnd,
+          untrimmedDuration: merged.untrimmedDuration
+        )
+        merged = merged.withHighlightTrim(mappedHighlight)
+      } else {
+        merged = merged.withHighlightTrim(existingHighlight)
       }
     }
 
@@ -821,6 +853,29 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
     let updated = clips[index].withManualTrim(trimRange)
     clips[index] = updated
     return updated
+  }
+
+  /// Applies automatic highlight trim windows across matching clips without overwriting manual trims.
+  public mutating func applyHighlightTrims(_ trimsByClipID: [UUID: ClipTrimRange?]) {
+    guard !trimsByClipID.isEmpty else {
+      return
+    }
+
+    for index in clips.indices {
+      let clipID = clips[index].id
+      guard let newTrim = trimsByClipID[clipID] else {
+        continue
+      }
+
+      clips[index] = clips[index].withHighlightTrim(newTrim)
+    }
+  }
+
+  /// Clears every automatic highlight trim window while preserving manual trims.
+  public mutating func clearAllHighlightTrims() {
+    for index in clips.indices where clips[index].highlightTrimRange != nil {
+      clips[index] = clips[index].withHighlightTrim(nil)
+    }
   }
 }
 
@@ -922,6 +977,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
   public let untrimmedDuration: TimeInterval
   public let untrimmedMediaDuration: CMTime
   public let manualTrimRange: ClipTrimRange?
+  public let highlightTrimRange: ClipTrimRange?
   public let sourceVideoTimeRange: CMTimeRange
   public let thumbnail: UIImage?
   public let naturalSize: CGSize
@@ -954,6 +1010,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     isMuted: Bool = false,
     scaledSegments: [TimeScaledSegment]? = nil,
     manualTrimRange: ClipTrimRange? = nil,
+    highlightTrimRange: ClipTrimRange? = nil,
     isStaticPhoto: Bool = false,
     kenBurnsAnchor: KenBurnsAnchor? = nil
   ) {
@@ -975,6 +1032,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       isMuted: isMuted,
       scaledSegments: scaledSegments,
       manualTrimRange: manualTrimRange,
+      highlightTrimRange: highlightTrimRange,
       isStaticPhoto: isStaticPhoto,
       kenBurnsAnchor: kenBurnsAnchor,
       hasAttemptedSloMoEnrichment: scaledSegments != nil
@@ -999,6 +1057,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     isMuted: Bool = false,
     scaledSegments: [TimeScaledSegment]? = nil,
     manualTrimRange: ClipTrimRange? = nil,
+    highlightTrimRange: ClipTrimRange? = nil,
     isStaticPhoto: Bool = false,
     kenBurnsAnchor: KenBurnsAnchor? = nil,
     hasAttemptedSloMoEnrichment: Bool
@@ -1070,14 +1129,23 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
         untrimmedDuration: baseUntrimmedDuration
       )
     }
+    let normalizedHighlight = highlightTrimRange.flatMap { range in
+      return ClipTrimRange.normalized(
+        start: range.start,
+        end: range.end,
+        untrimmedDuration: baseUntrimmedDuration
+      )
+    }
     self.untrimmedDuration = baseUntrimmedDuration
     self.untrimmedMediaDuration = baseUntrimmedMediaDuration
     self.manualTrimRange = normalizedTrim
+    self.highlightTrimRange = normalizedHighlight
 
-    if let normalizedTrim {
-      self.duration = normalizedTrim.duration
+    let effectiveTrim = normalizedTrim ?? normalizedHighlight
+    if let effectiveTrim {
+      self.duration = effectiveTrim.duration
       self.mediaDuration = CMTime(
-        seconds: normalizedTrim.duration,
+        seconds: effectiveTrim.duration,
         preferredTimescale: MergeConfiguration.compositionTimescale
       )
     } else {
@@ -1164,9 +1232,41 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     return nominalFrameRate >= 90
   }
 
+  /// Effective sub-clip trim window, preferring an explicit manual trim over an automatic
+  /// highlight trim.
+  public var activeTrimRange: ClipTrimRange? {
+    if let manualTrimRange {
+      return manualTrimRange
+    } else {
+      return highlightTrimRange
+    }
+  }
+
+  /// Indicates whether either a manual trim or an automatic highlight trim is active.
+  public var hasActiveTrimRange: Bool {
+    if activeTrimRange != nil {
+      return true
+    } else {
+      return false
+    }
+  }
+
   /// Indicates whether the user has applied a manual start/end trim range to this clip.
   public var isManuallyTrimmed: Bool {
     if manualTrimRange != nil {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  /// Indicates whether an automatic highlight trim is currently governing this video clip.
+  public var isHighlightTrimmed: Bool {
+    if isStaticPhoto {
+      return false
+    } else if manualTrimRange != nil {
+      return false
+    } else if highlightTrimRange != nil {
       return true
     } else {
       return false
@@ -1182,14 +1282,32 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     return untrimmedDuration > ClipTrimRange.minimumDuration + ClipTrimRange.boundaryTolerance
   }
 
+  /// Total seconds removed from the clip by either a manual trim or an automatic highlight trim.
+  public var subClipTrimmedDuration: TimeInterval {
+    return max(0, untrimmedDuration - duration)
+  }
+
   /// Total seconds shaved off the clip by manual trimming.
   public var manuallyTrimmedDuration: TimeInterval {
-    return max(0, untrimmedDuration - duration)
+    if manualTrimRange == nil {
+      return 0
+    } else {
+      return max(0, untrimmedDuration - duration)
+    }
   }
 
   /// Compact badge describing the active manual trim window (e.g. `0:02–0:14`), if trimmed.
   public var formattedManualTrimBadge: String? {
     return manualTrimRange?.formattedBadge(untrimmedDuration: untrimmedDuration)
+  }
+
+  /// Compact badge describing the active automatic highlight window (e.g. `0:04–0:09`), if active.
+  public var formattedHighlightTrimBadge: String? {
+    guard isHighlightTrimmed else {
+      return nil
+    }
+
+    return highlightTrimRange?.formattedBadge(untrimmedDuration: untrimmedDuration)
   }
 
   /// Returns a copy of this clip enriched with resolved PhotoKit asset metadata while preserving
@@ -1217,6 +1335,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       isMuted: isMuted,
       scaledSegments: scaledSegments,
       manualTrimRange: manualTrimRange,
+      highlightTrimRange: highlightTrimRange,
       isStaticPhoto: isStaticPhoto,
       kenBurnsAnchor: kenBurnsAnchor,
       hasAttemptedSloMoEnrichment: hasAttemptedSloMoEnrichment
@@ -1243,6 +1362,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       isMuted: muted,
       scaledSegments: scaledSegments,
       manualTrimRange: manualTrimRange,
+      highlightTrimRange: highlightTrimRange,
       isStaticPhoto: isStaticPhoto,
       kenBurnsAnchor: kenBurnsAnchor,
       hasAttemptedSloMoEnrichment: hasAttemptedSloMoEnrichment
@@ -1270,6 +1390,35 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       isMuted: isMuted,
       scaledSegments: scaledSegments,
       manualTrimRange: trimRange,
+      highlightTrimRange: highlightTrimRange,
+      isStaticPhoto: isStaticPhoto,
+      kenBurnsAnchor: kenBurnsAnchor,
+      hasAttemptedSloMoEnrichment: hasAttemptedSloMoEnrichment
+    )
+  }
+
+  /// Returns a copy of this clip with `highlightTrimRange` applied non-destructively against the
+  /// clip's untrimmed duration while preserving identity, metadata, and any manual trim.
+  public func withHighlightTrim(_ trimRange: ClipTrimRange?) -> ClipItem {
+    ClipItem(
+      id: id,
+      fileURL: fileURL,
+      assetLocalIdentifier: assetLocalIdentifier,
+      hasResolvedPhotoAsset: hasResolvedPhotoAsset,
+      duration: untrimmedDuration,
+      mediaDuration: untrimmedMediaDuration,
+      sourceVideoTimeRange: sourceVideoTimeRange,
+      thumbnail: thumbnail,
+      naturalSize: naturalSize,
+      preferredTransform: preferredTransform,
+      creationDate: creationDate,
+      location: location,
+      filename: filename,
+      nominalFrameRate: nominalFrameRate,
+      isMuted: isMuted,
+      scaledSegments: scaledSegments,
+      manualTrimRange: manualTrimRange,
+      highlightTrimRange: trimRange,
       isStaticPhoto: isStaticPhoto,
       kenBurnsAnchor: kenBurnsAnchor,
       hasAttemptedSloMoEnrichment: hasAttemptedSloMoEnrichment
@@ -1319,6 +1468,29 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       resolvedManualTrim = nil
     }
 
+    let resolvedHighlightTrim: ClipTrimRange?
+    if let existingHighlight = highlightTrimRange {
+      if !hasTimeScaling {
+        let mappedStart = TimeScaledSegment.targetOffset(
+          forSourceOffset: existingHighlight.start,
+          in: clamped
+        )
+        let mappedEnd = TimeScaledSegment.targetOffset(
+          forSourceOffset: existingHighlight.end,
+          in: clamped
+        )
+        resolvedHighlightTrim = ClipTrimRange.normalized(
+          start: mappedStart,
+          end: mappedEnd,
+          untrimmedDuration: totalTarget.seconds
+        )
+      } else {
+        resolvedHighlightTrim = existingHighlight
+      }
+    } else {
+      resolvedHighlightTrim = nil
+    }
+
     return ClipItem(
       id: id,
       fileURL: fileURL,
@@ -1337,6 +1509,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       isMuted: isMuted,
       scaledSegments: clamped,
       manualTrimRange: resolvedManualTrim,
+      highlightTrimRange: resolvedHighlightTrim,
       isStaticPhoto: isStaticPhoto,
       kenBurnsAnchor: kenBurnsAnchor,
       hasAttemptedSloMoEnrichment: true
@@ -1366,6 +1539,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       isMuted: isMuted,
       scaledSegments: scaledSegments,
       manualTrimRange: manualTrimRange,
+      highlightTrimRange: highlightTrimRange,
       isStaticPhoto: isStaticPhoto,
       kenBurnsAnchor: kenBurnsAnchor,
       hasAttemptedSloMoEnrichment: true

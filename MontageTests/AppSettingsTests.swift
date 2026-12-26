@@ -24,6 +24,7 @@ struct AppSettingsTests {
     #expect(settings.transitionStyle == .none)
     #expect(settings.blurredBackgroundFillEnabled == true)
     #expect(settings.dateAndLocationStampsEnabled == false)
+    #expect(settings.highlightMode == .off)
     #expect(settings.deleteSourceClipsAfterMerge == false)
     #expect(settings.autoTrimEnabled == false)
     #expect(settings.autoTrimInterval == .thirtySeconds)
@@ -42,6 +43,7 @@ struct AppSettingsTests {
     hostSettings.transitionStyle = .crossDissolve
     hostSettings.blurredBackgroundFillEnabled = false
     hostSettings.dateAndLocationStampsEnabled = true
+    hostSettings.highlightMode = .fiveSeconds
     hostSettings.deleteSourceClipsAfterMerge = true
     hostSettings.autoTrimEnabled = true
     hostSettings.autoTrimInterval = .fiveSeconds
@@ -53,6 +55,7 @@ struct AppSettingsTests {
     #expect(extensionSettings.transitionStyle == .crossDissolve)
     #expect(extensionSettings.blurredBackgroundFillEnabled == false)
     #expect(extensionSettings.dateAndLocationStampsEnabled == true)
+    #expect(extensionSettings.highlightMode == .fiveSeconds)
     #expect(extensionSettings.deleteSourceClipsAfterMerge == true)
     #expect(extensionSettings.autoTrimEnabled == true)
     #expect(extensionSettings.autoTrimInterval == .fiveSeconds)
@@ -70,6 +73,7 @@ struct AppSettingsTests {
     defaults.set(TransitionStyle.slide.rawValue, forKey: "transitionStyle")
     defaults.set(false, forKey: "blurredBackgroundFillEnabled")
     defaults.set(true, forKey: "dateAndLocationStampsEnabled")
+    defaults.set(HighlightMode.tenSeconds.rawValue, forKey: "highlightMode")
     defaults.set(true, forKey: "deleteSourceClipsAfterMerge")
     defaults.set(true, forKey: "autoTrimEnabled")
     defaults.set(TrimInterval.fiveSeconds.rawValue, forKey: "autoTrimInterval")
@@ -80,6 +84,7 @@ struct AppSettingsTests {
     #expect(settings.transitionStyle == .slide)
     #expect(settings.blurredBackgroundFillEnabled == false)
     #expect(settings.dateAndLocationStampsEnabled == true)
+    #expect(settings.highlightMode == .tenSeconds)
     #expect(settings.deleteSourceClipsAfterMerge == true)
     #expect(settings.autoTrimEnabled == true)
     #expect(settings.autoTrimInterval == .fiveSeconds)
@@ -101,6 +106,7 @@ struct AppSettingsTests {
     defaults.set("unknown_style", forKey: "transitionStyle")
     defaults.removeObject(forKey: "blurredBackgroundFillEnabled")
     defaults.removeObject(forKey: "dateAndLocationStampsEnabled")
+    defaults.set(99, forKey: "highlightMode")
     defaults.removeObject(forKey: "deleteSourceClipsAfterMerge")
     defaults.set(60, forKey: "autoTrimInterval")
 
@@ -110,6 +116,7 @@ struct AppSettingsTests {
     #expect(settings.transitionStyle == .none)
     #expect(settings.blurredBackgroundFillEnabled == true)
     #expect(settings.dateAndLocationStampsEnabled == false)
+    #expect(settings.highlightMode == .off)
     #expect(settings.deleteSourceClipsAfterMerge == false)
     #expect(settings.autoTrimInterval == .thirtySeconds)
 
@@ -128,6 +135,7 @@ struct AppSettingsTests {
     settings.transitionStyle = .dipToBlack
     settings.blurredBackgroundFillEnabled = false
     settings.dateAndLocationStampsEnabled = true
+    settings.highlightMode = .threeSeconds
     settings.deleteSourceClipsAfterMerge = true
     settings.autoTrimEnabled = true
     settings.autoTrimInterval = .fiveSeconds
@@ -139,6 +147,7 @@ struct AppSettingsTests {
     settings.transitionStyle = .none
     settings.blurredBackgroundFillEnabled = true
     settings.dateAndLocationStampsEnabled = false
+    settings.highlightMode = .off
     settings.autoTrimEnabled = false
 
     #expect(MergeConfiguration.transitionDuration == 0.5)
@@ -146,6 +155,9 @@ struct AppSettingsTests {
     #expect(snapshot.withAutoTrimEnabled(false).defaultClipOrder == .chronological)
     #expect(snapshot.withAutoTrimEnabled(false).blurredBackgroundFillEnabled == false)
     #expect(snapshot.withAutoTrimEnabled(false).dateAndLocationStampsEnabled == true)
+    #expect(snapshot.withAutoTrimEnabled(false).highlightMode == .threeSeconds)
+    #expect(snapshot.withHighlightMode(.fiveSeconds).highlightMode == .fiveSeconds)
+    #expect(MergeConfiguration(highlightMode: .fiveSeconds).highlightMode == .fiveSeconds)
     #expect(snapshot.transitionStyle == .dipToBlack)
     #expect(snapshot.blurredBackgroundFillEnabled == false)
     #expect(snapshot.dateAndLocationStampsEnabled == true)
@@ -191,6 +203,18 @@ struct AppSettingsTests {
       #expect(interval.id == interval.rawValue)
       expectValidUserFacingCopy(interval.displayName)
       expectValidUserFacingCopy(interval.markLabel)
+    }
+
+    #expect(HighlightMode.allCases == [.off, .threeSeconds, .fiveSeconds, .tenSeconds])
+    #expect(HighlightMode.off.isEnabled == false)
+    #expect(HighlightMode.off.targetDurationSeconds == nil)
+    #expect(HighlightMode.threeSeconds.targetDurationSeconds == 3.0)
+    #expect(HighlightMode.fiveSeconds.targetDurationSeconds == 5.0)
+    #expect(HighlightMode.tenSeconds.targetDurationSeconds == 10.0)
+    for mode in HighlightMode.allCases {
+      #expect(mode.id == mode.rawValue)
+      expectValidUserFacingCopy(mode.displayName)
+      expectValidUserFacingCopy(mode.shortLabel)
     }
   }
 

@@ -391,6 +391,33 @@ extension MediaPipelineTests.CompatibilityLayerTests {
       canAddMoreClips: true
     )
     #expect(afterShiftState != beforeShiftState)
+
+    // Verify highlight trim badge renders with sparkles when no manual trim is set,
+    // and ClipTrimViewModel pre-positions handles onto the active highlight window.
+    let highlightClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/highlight.mov"),
+      duration: 14.0,
+      naturalSize: CGSize(width: 1920, height: 1080),
+      highlightTrimRange: ClipTrimRange(start: 3.0, end: 8.0)
+    )
+    let highlightConfig = ClipRowContentConfiguration(
+      orderIndex: 1,
+      clip: highlightClip,
+      isOrientationMismatched: false,
+      showsReferenceOrientation: false,
+      trimImpact: nil
+    )
+    contentView?.configuration = highlightConfig
+    contentView?.layoutIfNeeded()
+    #expect(contentView?.manualTrimStack.isHidden == true)
+    #expect(contentView?.highlightTrimStack.isHidden == false)
+    #expect(contentView?.highlightTrimLabel.text == "0:03–0:08")
+    #expect(contentView?.accessibilityLabel?.contains("highlight 0:03–0:08") == true)
+
+    let trimVM = ClipTrimViewModel(clip: highlightClip)
+    #expect(trimVM.startSeconds == 3.0)
+    #expect(trimVM.endSeconds == 8.0)
+    trimVM.stopAndReleasePlayer()
     #expect(
       afterShiftState.reconfiguredRows(
         comparedTo: beforeShiftState,

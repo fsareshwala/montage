@@ -81,6 +81,58 @@ public nonisolated enum ClipOrder: String, SettingOption {
   }
 }
 
+/// Target per-clip highlight duration for on-device Smart Highlight Mode.
+public nonisolated enum HighlightMode: Int, SettingOption {
+  case off = 0
+  case threeSeconds = 3
+  case fiveSeconds = 5
+  case tenSeconds = 10
+
+  public var id: Int { rawValue }
+
+  public var isEnabled: Bool {
+    if self == .off {
+      return false
+    } else {
+      return true
+    }
+  }
+
+  public var targetDurationSeconds: TimeInterval? {
+    if self == .off {
+      return nil
+    } else {
+      return TimeInterval(rawValue)
+    }
+  }
+
+  public var displayName: String {
+    switch self {
+    case .off:
+      "Off"
+    case .threeSeconds:
+      "3 seconds"
+    case .fiveSeconds:
+      "5 seconds"
+    case .tenSeconds:
+      "10 seconds"
+    }
+  }
+
+  public var shortLabel: String {
+    switch self {
+    case .off:
+      "Off"
+    case .threeSeconds:
+      "3s"
+    case .fiveSeconds:
+      "5s"
+    case .tenSeconds:
+      "10s"
+    }
+  }
+}
+
 /// Fixed duration intervals for optional uniform video length trimming.
 public nonisolated enum TrimInterval: Int, SettingOption {
   case fiveSeconds = 5
@@ -181,6 +233,7 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
   public let autoTrimInterval: TrimInterval
   public let blurredBackgroundFillEnabled: Bool
   public let dateAndLocationStampsEnabled: Bool
+  public let highlightMode: HighlightMode
 
   public init(
     defaultClipOrder: ClipOrder = .selectionOrder,
@@ -189,7 +242,8 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
     autoTrimEnabled: Bool = false,
     autoTrimInterval: TrimInterval = .thirtySeconds,
     blurredBackgroundFillEnabled: Bool = true,
-    dateAndLocationStampsEnabled: Bool = false
+    dateAndLocationStampsEnabled: Bool = false,
+    highlightMode: HighlightMode = .off
   ) {
     self.defaultClipOrder = defaultClipOrder
     self.transitionStyle = transitionStyle
@@ -198,6 +252,7 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
     self.autoTrimInterval = autoTrimInterval
     self.blurredBackgroundFillEnabled = blurredBackgroundFillEnabled
     self.dateAndLocationStampsEnabled = dateAndLocationStampsEnabled
+    self.highlightMode = highlightMode
   }
 
   /// Computes the effective overlap duration for a boundary between two adjacent clips,
@@ -275,7 +330,7 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
     }
 
     if clips.count == 1 {
-      if clips[0].isManuallyTrimmed {
+      if clips[0].isManuallyTrimmed || clips[0].isHighlightTrimmed {
         return true
       }
 
@@ -297,7 +352,23 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
       autoTrimEnabled: enabled,
       autoTrimInterval: autoTrimInterval,
       blurredBackgroundFillEnabled: blurredBackgroundFillEnabled,
-      dateAndLocationStampsEnabled: dateAndLocationStampsEnabled
+      dateAndLocationStampsEnabled: dateAndLocationStampsEnabled,
+      highlightMode: highlightMode
+    )
+  }
+
+  /// Returns a copy of this configuration with `highlightMode` overridden while preserving
+  /// all other preferences.
+  public func withHighlightMode(_ mode: HighlightMode) -> MergeConfiguration {
+    MergeConfiguration(
+      defaultClipOrder: defaultClipOrder,
+      transitionStyle: transitionStyle,
+      deleteSourceClipsAfterMerge: deleteSourceClipsAfterMerge,
+      autoTrimEnabled: autoTrimEnabled,
+      autoTrimInterval: autoTrimInterval,
+      blurredBackgroundFillEnabled: blurredBackgroundFillEnabled,
+      dateAndLocationStampsEnabled: dateAndLocationStampsEnabled,
+      highlightMode: mode
     )
   }
 
@@ -459,6 +530,7 @@ public final class AppSettings: ObservableObject {
     static let autoTrimInterval = "autoTrimInterval"
     static let blurredBackgroundFillEnabled = "blurredBackgroundFillEnabled"
     static let dateAndLocationStampsEnabled = "dateAndLocationStampsEnabled"
+    static let highlightMode = "highlightMode"
   }
 
   private let defaults: UserDefaults
@@ -506,6 +578,12 @@ public final class AppSettings: ObservableObject {
     }
   }
 
+  @Published public var highlightMode: HighlightMode {
+    didSet {
+      defaults.set(highlightMode.rawValue, forKey: Keys.highlightMode)
+    }
+  }
+
   @Published public private(set) var completedMergeCount: Int
   @Published public private(set) var isRatingPromptDismissed: Bool
 
@@ -527,6 +605,7 @@ public final class AppSettings: ObservableObject {
     let autoTrimInterval: TrimInterval
     let blurredBackgroundFillEnabled: Bool
     let dateAndLocationStampsEnabled: Bool
+    let highlightMode: HighlightMode
   }
 
   private static func loadStoredValues(from defaults: UserDefaults) -> StoredValues {
@@ -551,6 +630,8 @@ public final class AppSettings: ObservableObject {
     }
 
     let dateAndLocationStampsEnabled = defaults.bool(forKey: Keys.dateAndLocationStampsEnabled)
+    let highlightMode =
+      HighlightMode(rawValue: defaults.integer(forKey: Keys.highlightMode)) ?? .off
 
     return StoredValues(
       defaultClipOrder: defaultClipOrder,
@@ -559,7 +640,8 @@ public final class AppSettings: ObservableObject {
       autoTrimEnabled: autoTrimEnabled,
       autoTrimInterval: autoTrimInterval,
       blurredBackgroundFillEnabled: blurredBackgroundFillEnabled,
-      dateAndLocationStampsEnabled: dateAndLocationStampsEnabled
+      dateAndLocationStampsEnabled: dateAndLocationStampsEnabled,
+      highlightMode: highlightMode
     )
   }
 
@@ -588,6 +670,7 @@ public final class AppSettings: ObservableObject {
     self.autoTrimInterval = stored.autoTrimInterval
     self.blurredBackgroundFillEnabled = stored.blurredBackgroundFillEnabled
     self.dateAndLocationStampsEnabled = stored.dateAndLocationStampsEnabled
+    self.highlightMode = stored.highlightMode
     self.completedMergeCount = ratingStore.eventCount
     self.isRatingPromptDismissed = ratingStore.isDismissed
   }
@@ -621,6 +704,10 @@ public final class AppSettings: ObservableObject {
 
     if dateAndLocationStampsEnabled != stored.dateAndLocationStampsEnabled {
       dateAndLocationStampsEnabled = stored.dateAndLocationStampsEnabled
+    }
+
+    if highlightMode != stored.highlightMode {
+      highlightMode = stored.highlightMode
     }
 
     let latestMergeCount = ratingPromptStore.eventCount
@@ -662,7 +749,8 @@ public final class AppSettings: ObservableObject {
       autoTrimEnabled: autoTrimEnabled,
       autoTrimInterval: autoTrimInterval,
       blurredBackgroundFillEnabled: blurredBackgroundFillEnabled,
-      dateAndLocationStampsEnabled: dateAndLocationStampsEnabled
+      dateAndLocationStampsEnabled: dateAndLocationStampsEnabled,
+      highlightMode: highlightMode
     )
   }
 }

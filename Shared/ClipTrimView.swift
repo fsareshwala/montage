@@ -122,8 +122,8 @@ final class ClipTrimViewModel: ObservableObject {
 
   init(clip: ClipItem) {
     self.clip = clip
-    let initialStart = clip.manualTrimRange?.start ?? 0
-    let initialEnd = clip.manualTrimRange?.end ?? clip.untrimmedDuration
+    let initialStart = clip.activeTrimRange?.start ?? 0
+    let initialEnd = clip.activeTrimRange?.end ?? clip.untrimmedDuration
     self.startSeconds = initialStart
     self.endSeconds = initialEnd
     self.playheadSeconds = initialStart
@@ -170,7 +170,7 @@ final class ClipTrimViewModel: ObservableObject {
       return
     }
 
-    let untrimmedClip = clip.withManualTrim(nil)
+    let untrimmedClip = clip.withManualTrim(nil).withHighlightTrim(nil)
     let task = Task { @MainActor [weak self] in
       let previewAsset = await ClipPreviewViewController.makePreviewAsset(for: untrimmedClip)
       guard let self, !Task.isCancelled, !self.isStopped else {

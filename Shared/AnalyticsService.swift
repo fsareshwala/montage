@@ -53,6 +53,22 @@ extension TrimInterval {
   }
 }
 
+extension HighlightMode {
+  /// Compact highlight duration label sent in Google Analytics parameters and user properties.
+  public nonisolated var analyticsValue: String {
+    switch self {
+    case .off:
+      return "off"
+    case .threeSeconds:
+      return "3s"
+    case .fiveSeconds:
+      return "5s"
+    case .tenSeconds:
+      return "10s"
+    }
+  }
+}
+
 extension ClipOrientation {
   /// Lowercase orientation identifier sent in Google Analytics parameters.
   public nonisolated var analyticsValue: String {
@@ -319,6 +335,7 @@ public nonisolated enum AnalyticsUserProperty: Sendable, Equatable {
   case preferredDateAndLocationStampsEnabled(Bool)
   case preferredAutoTrimEnabled(Bool)
   case preferredAutoTrimInterval(TrimInterval)
+  case preferredHighlightMode(HighlightMode)
   case preferredSourceCleanupEnabled(Bool)
   case photoAuthorizationStatus(PHAuthorizationStatus)
 
@@ -336,6 +353,8 @@ public nonisolated enum AnalyticsUserProperty: Sendable, Equatable {
       return "pref_auto_trim"
     case .preferredAutoTrimInterval:
       return "pref_trim_interval"
+    case .preferredHighlightMode:
+      return "pref_highlight_mode"
     case .preferredSourceCleanupEnabled:
       return "pref_source_cleanup"
     case .photoAuthorizationStatus:
@@ -369,6 +388,8 @@ public nonisolated enum AnalyticsUserProperty: Sendable, Equatable {
       }
     case .preferredAutoTrimInterval(let interval):
       return interval.analyticsValue
+    case .preferredHighlightMode(let mode):
+      return mode.analyticsValue
     case .preferredSourceCleanupEnabled(let enabled):
       if enabled {
         return "true"
@@ -391,6 +412,7 @@ public nonisolated enum AnalyticsSettingName: String, Sendable, Equatable, CaseI
   case dateAndLocationStampsEnabled = "date_and_location_stamps"
   case autoTrimEnabled = "auto_trim_enabled"
   case autoTrimInterval = "auto_trim_interval"
+  case highlightMode = "highlight_mode"
   case sourceCleanupEnabled = "source_cleanup_enabled"
 }
 
@@ -707,6 +729,10 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
     clipCount: Int,
     autoTrimInterval: TrimInterval
   )
+  case shareHighlightModeChanged(
+    mode: HighlightMode,
+    clipCount: Int
+  )
   case shareClipMuteToggled(
     isMuted: Bool,
     mutedClipCount: Int,
@@ -767,6 +793,8 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
       return "share_videos_added"
     case .shareAutoTrimToggled:
       return "share_auto_trim_toggled"
+    case .shareHighlightModeChanged:
+      return "share_highlight_mode_changed"
     case .shareClipMuteToggled:
       return "share_clip_mute_toggled"
     case .shareClipTrimmed:
@@ -855,6 +883,7 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
         "stamps_enabled": .bool(payload.configuration.dateAndLocationStampsEnabled),
         "auto_trim_enabled": .bool(payload.configuration.autoTrimEnabled),
         "auto_trim_interval": .string(payload.configuration.autoTrimInterval.analyticsValue),
+        "highlight_mode": .string(payload.configuration.highlightMode.analyticsValue),
         "source_cleanup_enabled": .bool(payload.configuration.deleteSourceClipsAfterMerge),
         "load_duration_ms": .int(max(0, payload.loadDurationMilliseconds)),
         "origin": .string(payload.origin.rawValue),
@@ -927,6 +956,12 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
         "auto_trim_interval": .string(autoTrimInterval.analyticsValue),
       ]
 
+    case .shareHighlightModeChanged(let mode, let clipCount):
+      return [
+        "highlight_mode": .string(mode.analyticsValue),
+        "clip_count": .int(clipCount),
+      ]
+
     case .shareClipMuteToggled(let isMuted, let mutedClipCount, let clipCount):
       return [
         "is_muted": .bool(isMuted),
@@ -977,6 +1012,7 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
         "auto_trim_active": .bool(payload.configuration.autoTrimEnabled),
         "auto_trim_skipped_override": .bool(payload.isAutoTrimSkippedOverride),
         "auto_trim_interval": .string(payload.configuration.autoTrimInterval.analyticsValue),
+        "highlight_mode": .string(payload.configuration.highlightMode.analyticsValue),
         "source_cleanup_enabled": .bool(payload.configuration.deleteSourceClipsAfterMerge),
         "has_orientation_mismatch": .bool(payload.hasOrientationMismatch),
         "has_heavy_trim_warning": .bool(payload.hasHeavyTrimWarning),
@@ -1070,6 +1106,7 @@ extension AnalyticsLogging {
     )
     setUserProperty(.preferredAutoTrimEnabled(configuration.autoTrimEnabled))
     setUserProperty(.preferredAutoTrimInterval(configuration.autoTrimInterval))
+    setUserProperty(.preferredHighlightMode(configuration.highlightMode))
     setUserProperty(.preferredSourceCleanupEnabled(configuration.deleteSourceClipsAfterMerge))
   }
 }

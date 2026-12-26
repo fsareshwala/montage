@@ -255,11 +255,11 @@ final class ClipPreviewViewController: UIViewController {
       return sourceAsset
     }
 
-    if let manualTrim = clip.manualTrimRange {
+    if let activeTrim = clip.activeTrimRange {
       let sliced = TimeScaledSegment.slicedSegments(
         clampedSegments,
-        toTargetStart: manualTrim.start,
-        targetEnd: manualTrim.end,
+        toTargetStart: activeTrim.start,
+        targetEnd: activeTrim.end,
         timescale: MergeConfiguration.compositionTimescale
       )
       guard !sliced.isEmpty else {
@@ -445,6 +445,7 @@ final class ClipPreviewViewController: UIViewController {
           return
         }
 
+        let loadedAssetDuration = (try? await asset.load(.duration)) ?? clipToLoad.mediaDuration
         let naturalSize = (try? await videoTrack.load(.naturalSize)) ?? clipToLoad.naturalSize
         let preferredTransform =
           (try? await videoTrack.load(.preferredTransform)) ?? clipToLoad.preferredTransform
@@ -456,6 +457,10 @@ final class ClipPreviewViewController: UIViewController {
         let renderHeight = max(2, Int(oriented.height.rounded()) & ~1)
         let renderSize = CGSize(width: renderWidth, height: renderHeight)
         let previewRange = CMTimeRange(start: .zero, duration: clipToLoad.mediaDuration)
+        let instructionRange = CMTimeRange(
+          start: .zero,
+          duration: CMTimeMaximum(loadedAssetDuration, clipToLoad.mediaDuration)
+        )
         let kenBurns = KenBurnsMotionSpec.make(
           clipTimeRange: previewRange,
           anchor: clipToLoad.kenBurnsAnchor ?? .center,
@@ -469,7 +474,7 @@ final class ClipPreviewViewController: UIViewController {
           kenBurns: kenBurns
         )
         let instruction = BlurredFillVideoCompositionInstruction(
-          timeRange: previewRange,
+          timeRange: instructionRange,
           effect: .single(layer: layerSpec)
         )
         let videoComposition = VideoCompositionBuilder.shared.makeVideoComposition(
@@ -482,7 +487,16 @@ final class ClipPreviewViewController: UIViewController {
         let templateItem = AVPlayerItem(asset: asset)
         templateItem.videoComposition = videoComposition
         templateItem.preferredForwardBufferDuration = 1.0
-        self.playerLooper = AVPlayerLooper(player: player, templateItem: templateItem)
+        if clipToLoad.activeTrimRange != nil {
+          self.playerLooper = AVPlayerLooper(
+            player: player,
+            templateItem: templateItem,
+            timeRange: previewRange
+          )
+        } else {
+          self.playerLooper = AVPlayerLooper(player: player, templateItem: templateItem)
+        }
+
         if self.isPlaybackRequested {
           player.play()
         }
@@ -506,7 +520,7 @@ final class ClipPreviewViewController: UIViewController {
       let asset = AVURLAsset(url: clip.fileURL)
       let templateItem = AVPlayerItem(asset: asset)
       templateItem.preferredForwardBufferDuration = 1.0
-      if let manualTrim = clip.manualTrimRange {
+      if let activeTrim = clip.activeTrimRange {
         let baseStart: CMTime
         if clip.sourceVideoTimeRange.isValid {
           baseStart = clip.sourceVideoTimeRange.start
@@ -515,8 +529,8 @@ final class ClipPreviewViewController: UIViewController {
         }
 
         let loopRange = CMTimeRange(
-          start: CMTimeAdd(baseStart, CMTime(seconds: manualTrim.start, preferredTimescale: 600)),
-          duration: CMTime(seconds: manualTrim.duration, preferredTimescale: 600)
+          start: CMTimeAdd(baseStart, CMTime(seconds: activeTrim.start, preferredTimescale: 600)),
+          duration: CMTime(seconds: activeTrim.duration, preferredTimescale: 600)
         )
         self.playerLooper = AVPlayerLooper(
           player: player,

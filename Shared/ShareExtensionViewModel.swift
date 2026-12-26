@@ -135,6 +135,12 @@ final class ShareExtensionViewModel: ObservableObject {
       publishPreviewInputsIfNeeded()
     }
   }
+  @Published private(set) var highlightModeForMerge: HighlightMode {
+    didSet {
+      publishPreviewInputsIfNeeded()
+    }
+  }
+  @Published private(set) var isAnalyzingHighlights = false
   @Published var loadedCount = 0
   @Published var totalToLoad = 0
   @Published var mergePhase: MergePhase?
@@ -151,6 +157,7 @@ final class ShareExtensionViewModel: ObservableObject {
   private let sessionOrigin: MergeSessionOrigin
   private let settings: AppSettings
   private let engine: any VideoMerging
+  private let highlightAnalyzer: any HighlightWindowAnalyzing
   private let analytics: any AnalyticsLogging
   private let maxClipCount: Int
   private let completionDismissDelayMilliseconds: UInt64
@@ -177,10 +184,16 @@ final class ShareExtensionViewModel: ObservableObject {
       sessionHeartbeatTaskBox.value = sessionHeartbeatTask
     }
   }
+  private var highlightAnalysisTask: Task<Void, Never>? {
+    didSet {
+      highlightAnalysisTaskBox.value = highlightAnalysisTask
+    }
+  }
   nonisolated private let activeTaskBox = LockedValue<Task<Void, Never>?>(nil)
   nonisolated private let addClipsTaskBox = LockedValue<Task<Void, Never>?>(nil)
   nonisolated private let foregroundResolutionTaskBox = LockedValue<Task<Void, Never>?>(nil)
   nonisolated private let sessionHeartbeatTaskBox = LockedValue<Task<Void, Never>?>(nil)
+  nonisolated private let highlightAnalysisTaskBox = LockedValue<Task<Void, Never>?>(nil)
   nonisolated private let pendingCleanupClipsBox = LockedValue<[ClipItem]>([])
   private static let sessionHeartbeatIntervalMilliseconds: UInt64 = 60_000
   private let heartbeatIntervalMilliseconds: UInt64
@@ -188,11 +201,14 @@ final class ShareExtensionViewModel: ObservableObject {
   private var activeMergeToken = 0
   private var activeAddClipsToken = 0
   private var activeForegroundResolutionToken = 0
+  private var activeHighlightToken = 0
+  private var highlightProfilesByClipID: [UUID: ClipHighlightProfile] = [:]
   private var fullAccessCheckedClipIDs: Set<UUID> = []
   private var limitedAccessCheckedClipIDs: Set<UUID> = []
   private var limitedAccessGeneration: UInt64 = 0
   private var lastObservedPhotoAuthorizationStatus: PHAuthorizationStatus
   private var hasUserOverriddenAutoTrim = false
+  private var hasUserOverriddenHighlightMode = false
 
   private var initialLoadedClipCount = 0
   private var reorderActionCount = 0
@@ -210,6 +226,7 @@ final class ShareExtensionViewModel: ObservableObject {
     extensionItems: [NSExtensionItem],
     settings: AppSettings? = nil,
     engine: any VideoMerging = VideoMergeEngine(),
+    highlightAnalyzer: any HighlightWindowAnalyzing = SmartHighlightAnalyzer.shared,
     analytics: (any AnalyticsLogging)? = nil,
     maxClipCount: Int? = nil,
     completionDismissDelayMilliseconds: UInt64 = 1100,
@@ -222,7 +239,9 @@ final class ShareExtensionViewModel: ObservableObject {
     let resolvedSettings = settings ?? AppSettings()
     self.settings = resolvedSettings
     self.isAutoTrimEnabledForMerge = resolvedSettings.autoTrimEnabled
+    self.highlightModeForMerge = resolvedSettings.highlightMode
     self.engine = engine
+    self.highlightAnalyzer = highlightAnalyzer
     self.lastObservedPhotoAuthorizationStatus = engine.photoLibraryAuthorizationStatus()
     if let analytics {
       self.analytics = analytics
@@ -247,6 +266,7 @@ final class ShareExtensionViewModel: ObservableObject {
     sessionOrigin: MergeSessionOrigin = .hostApp,
     settings: AppSettings? = nil,
     engine: any VideoMerging = VideoMergeEngine(),
+    highlightAnalyzer: any HighlightWindowAnalyzing = SmartHighlightAnalyzer.shared,
     analytics: (any AnalyticsLogging)? = nil,
     maxClipCount: Int? = nil,
     completionDismissDelayMilliseconds: UInt64 = 1100,
@@ -262,7 +282,9 @@ final class ShareExtensionViewModel: ObservableObject {
     let resolvedSettings = settings ?? AppSettings()
     self.settings = resolvedSettings
     self.isAutoTrimEnabledForMerge = resolvedSettings.autoTrimEnabled
+    self.highlightModeForMerge = resolvedSettings.highlightMode
     self.engine = engine
+    self.highlightAnalyzer = highlightAnalyzer
     self.lastObservedPhotoAuthorizationStatus = engine.photoLibraryAuthorizationStatus()
     if let analytics {
       self.analytics = analytics
@@ -286,6 +308,7 @@ final class ShareExtensionViewModel: ObservableObject {
     addClipsTaskBox.value?.cancel()
     foregroundResolutionTaskBox.value?.cancel()
     sessionHeartbeatTaskBox.value?.cancel()
+    highlightAnalysisTaskBox.value?.cancel()
     let remainingClips = pendingCleanupClipsBox.value
     if !remainingClips.isEmpty {
       engine.cleanupTemporaryFiles(for: remainingClips)
@@ -363,7 +386,15 @@ final class ShareExtensionViewModel: ObservableObject {
   }
 
   var displayedErrorMessage: String? {
-    errorMessage ?? clipState.noticeMessage(for: configuration)
+    if let errorMessage {
+      return errorMessage
+    }
+
+    if isAnalyzingHighlights {
+      return nil
+    }
+
+    return clipState.noticeMessage(for: configuration)
   }
 
   var loadingProgressTitle: String {
@@ -383,7 +414,7 @@ final class ShareExtensionViewModel: ObservableObject {
   }
 
   var canSave: Bool {
-    if isInteractionDisabled {
+    if isInteractionDisabled || isAnalyzingHighlights {
       return false
     }
 
@@ -401,6 +432,13 @@ final class ShareExtensionViewModel: ObservableObject {
     settings.reload()
     if !hasUserOverriddenAutoTrim {
       isAutoTrimEnabledForMerge = settings.autoTrimEnabled
+    }
+
+    if !hasUserOverriddenHighlightMode, highlightModeForMerge != settings.highlightMode {
+      highlightModeForMerge = settings.highlightMode
+      if hasStartedInitialLoad, !isLoadingClips {
+        _ = scheduleHighlightAnalysisIfNeeded(for: settings.highlightMode)
+      }
     }
 
     let currentAuthStatus = engine.photoLibraryAuthorizationStatus()
@@ -456,6 +494,10 @@ final class ShareExtensionViewModel: ObservableObject {
     settings.reload()
     if !hasUserOverriddenAutoTrim {
       isAutoTrimEnabledForMerge = settings.autoTrimEnabled
+    }
+
+    if !hasUserOverriddenHighlightMode {
+      highlightModeForMerge = settings.highlightMode
     }
 
     activeLoadToken += 1
@@ -531,6 +573,10 @@ final class ShareExtensionViewModel: ObservableObject {
       startSessionHeartbeatLoopIfNeeded()
       _ = scheduleForegroundPhotoResolutionIfNeeded()
       syncUnresolvedHighFrameRateSingleClipFlag()
+      if highlightModeForMerge.isEnabled {
+        _ = scheduleHighlightAnalysisIfNeeded(for: highlightModeForMerge)
+      }
+
       initialLoadedClipCount = orderedClips.count
 
       let elapsedMilliseconds = max(
@@ -658,6 +704,41 @@ final class ShareExtensionViewModel: ObservableObject {
     setAutoTrimForMerge(!isAutoTrimEnabledForMerge)
   }
 
+  /// Selects a per-merge Smart Highlight Mode window (or `.off`) and schedules sequential
+  /// on-device analysis for any video clips not yet scored in this session.
+  @discardableResult
+  func setHighlightModeForMerge(_ mode: HighlightMode) -> Task<Void, Never>? {
+    guard !isInteractionDisabled, !hasFinalizedSession else {
+      return nil
+    }
+
+    guard highlightModeForMerge != mode else {
+      return nil
+    }
+
+    hasUserOverriddenHighlightMode = true
+    highlightModeForMerge = mode
+    errorMessage = nil
+    refreshSessionHeartbeat()
+    selectionFeedbackTrigger += 1
+
+    analytics.log(
+      .shareHighlightModeChanged(
+        mode: mode,
+        clipCount: clipState.clips.count
+      )
+    )
+
+    guard mode.isEnabled else {
+      cancelHighlightAnalysis()
+      clipState.clearAllHighlightTrims()
+      recordActiveWarningsIfNeeded()
+      return nil
+    }
+
+    return scheduleHighlightAnalysisIfNeeded(for: mode)
+  }
+
   func handlePickedVideos(_ results: [PHPickerResult]) {
     isShowingVideoPicker = false
     guard !isMerging, !isCompleted, !hasFinalizedSession, !results.isEmpty else {
@@ -735,6 +816,10 @@ final class ShareExtensionViewModel: ObservableObject {
           self.startSessionHeartbeatLoopIfNeeded()
           _ = self.scheduleForegroundPhotoResolutionIfNeeded()
           self.syncUnresolvedHighFrameRateSingleClipFlag()
+          if self.highlightModeForMerge.isEnabled {
+            _ = self.scheduleHighlightAnalysisIfNeeded(for: self.highlightModeForMerge)
+          }
+
           self.addedClipsTotalCount += loaded.count
           self.selectionFeedbackTrigger += 1
 
@@ -823,6 +908,7 @@ final class ShareExtensionViewModel: ObservableObject {
       return
     }
 
+    highlightProfilesByClipID.removeValue(forKey: id)
     removeActionCount += 1
     errorMessage = nil
     engine.cleanupTemporaryFile(for: removedClip)
@@ -929,7 +1015,7 @@ final class ShareExtensionViewModel: ObservableObject {
 
   @discardableResult
   func startMerge() -> Task<Void, Never>? {
-    guard !isInteractionDisabled, !hasFinalizedSession else {
+    guard !isInteractionDisabled, !isAnalyzingHighlights, !hasFinalizedSession else {
       return nil
     }
 
@@ -1274,6 +1360,7 @@ final class ShareExtensionViewModel: ObservableObject {
     activeMergeToken += 1
     activeAddClipsToken += 1
     cancelForegroundPhotoResolution()
+    cancelHighlightAnalysis()
     stopSessionHeartbeatLoop()
     activeTask?.cancel()
     addClipsTask?.cancel()
@@ -1444,7 +1531,18 @@ final class ShareExtensionViewModel: ObservableObject {
         }
 
         self.foregroundResolutionTask = nil
+        let previousScalingByID = Dictionary(
+          uniqueKeysWithValues: currentClips.map { ($0.id, $0.hasTimeScaling) }
+        )
         self.clipState.updateResolvedClips(preparedClips)
+        var didInvalidateHighlightProfile = false
+        for clip in preparedClips {
+          if let hadScaling = previousScalingByID[clip.id], !hadScaling, clip.hasTimeScaling {
+            self.highlightProfilesByClipID.removeValue(forKey: clip.id)
+            didInvalidateHighlightProfile = true
+          }
+        }
+
         self.recordCheckedClips(
           preparedClips,
           preOperationAuthStatus: authStatus,
@@ -1452,6 +1550,10 @@ final class ShareExtensionViewModel: ObservableObject {
         )
         if self.limitedAccessGeneration != limitedGenerationBeforeResolution {
           _ = self.scheduleForegroundPhotoResolutionIfNeeded()
+        }
+
+        if didInvalidateHighlightProfile, self.highlightModeForMerge.isEnabled {
+          _ = self.scheduleHighlightAnalysisIfNeeded(for: self.highlightModeForMerge)
         }
 
         self.syncUnresolvedHighFrameRateSingleClipFlag()
@@ -1585,9 +1687,111 @@ final class ShareExtensionViewModel: ObservableObject {
     return didFinalize
   }
 
+  private func cancelHighlightAnalysis() {
+    activeHighlightToken += 1
+    highlightAnalysisTask?.cancel()
+    highlightAnalysisTask = nil
+    if isAnalyzingHighlights {
+      isAnalyzingHighlights = false
+    }
+  }
+
+  private func scheduleHighlightAnalysisIfNeeded(
+    for mode: HighlightMode
+  ) -> Task<Void, Never>? {
+    guard
+      let targetDuration = mode.targetDurationSeconds,
+      !isMerging,
+      !isCompleted,
+      !hasFinalizedSession
+    else {
+      cancelHighlightAnalysis()
+      return nil
+    }
+
+    cancelHighlightAnalysis()
+    let currentClips = clipState.clips
+    guard !currentClips.isEmpty else {
+      return nil
+    }
+
+    // Apply cached profiles and static photo durations immediately.
+    var immediateTrims: [UUID: ClipTrimRange?] = [:]
+    var clipsNeedingAnalysis: [ClipItem] = []
+
+    for clip in currentClips {
+      if clip.isStaticPhoto {
+        if mode == .threeSeconds {
+          immediateTrims[clip.id] = ClipTrimRange.normalized(
+            start: 0,
+            end: targetDuration,
+            untrimmedDuration: clip.untrimmedDuration
+          )
+        } else {
+          immediateTrims[clip.id] = .some(nil)
+        }
+      } else if clip.untrimmedDuration <= targetDuration + ClipTrimRange.boundaryTolerance {
+        immediateTrims[clip.id] = .some(nil)
+      } else if let cached = highlightProfilesByClipID[clip.id],
+        abs(cached.untrimmedDuration - clip.untrimmedDuration) <= 0.1
+      {
+        immediateTrims[clip.id] = cached.bestWindow(targetDuration: targetDuration)
+      } else {
+        clipsNeedingAnalysis.append(clip)
+      }
+    }
+
+    if !immediateTrims.isEmpty {
+      clipState.applyHighlightTrims(immediateTrims)
+      recordActiveWarningsIfNeeded()
+    }
+
+    guard !clipsNeedingAnalysis.isEmpty else {
+      return nil
+    }
+
+    activeHighlightToken += 1
+    let token = activeHighlightToken
+    let analyzer = self.highlightAnalyzer
+    isAnalyzingHighlights = true
+
+    let task = Task { @MainActor [weak self] in
+      var computedTrims: [UUID: ClipTrimRange?] = [:]
+      for clip in clipsNeedingAnalysis {
+        guard let self, !Task.isCancelled, !self.hasFinalizedSession, self.activeHighlightToken == token
+        else {
+          return
+        }
+
+        let profile = await analyzer.analyzeClipProfile(for: clip)
+        guard !Task.isCancelled, !self.hasFinalizedSession, self.activeHighlightToken == token
+        else {
+          return
+        }
+
+        self.highlightProfilesByClipID[clip.id] = profile
+        computedTrims[clip.id] = profile.bestWindow(targetDuration: targetDuration)
+      }
+
+      guard let self, !Task.isCancelled, !self.hasFinalizedSession, self.activeHighlightToken == token
+      else {
+        return
+      }
+
+      self.clipState.applyHighlightTrims(computedTrims)
+      self.highlightAnalysisTask = nil
+      self.isAnalyzingHighlights = false
+      self.recordActiveWarningsIfNeeded()
+    }
+    highlightAnalysisTask = task
+    return task
+  }
+
   private func makeEffectiveConfiguration() -> MergeConfiguration {
     let base = settings.makeConfiguration()
-    return base.withAutoTrimEnabled(isAutoTrimEnabledForMerge)
+    return base
+      .withAutoTrimEnabled(isAutoTrimEnabledForMerge)
+      .withHighlightMode(highlightModeForMerge)
   }
 
   private func publishPreviewInputsIfNeeded() {

@@ -218,6 +218,15 @@ struct ShareExtensionView: View {
 
   // MARK: - Docked Bottom Action Bar
 
+  private var highlightModeBinding: Binding<HighlightMode> {
+    Binding(
+      get: { viewModel.highlightModeForMerge },
+      set: { mode in
+        viewModel.setHighlightModeForMerge(mode)
+      }
+    )
+  }
+
   private var autoTrimBinding: Binding<Bool> {
     Binding(
       get: { viewModel.isAutoTrimEnabledForMerge },
@@ -237,7 +246,9 @@ struct ShareExtensionView: View {
         } else if let mergePhase = viewModel.mergePhase {
           mergingProgressContent(phase: mergePhase)
         } else {
-          VStack(spacing: 12) {
+          VStack(spacing: 10) {
+            highlightModeRow
+            Divider()
             autoTrimToggleRow
             mergeActionButton
           }
@@ -253,6 +264,59 @@ struct ShareExtensionView: View {
       Color(.secondarySystemGroupedBackground)
         .ignoresSafeArea(edges: [.bottom, .horizontal])
     )
+  }
+
+  private var highlightModeSubtitle: String {
+    if viewModel.isAnalyzingHighlights {
+      return "Finding best moments…"
+    } else if let seconds = viewModel.highlightModeForMerge.targetDurationSeconds {
+      return "Best \(Int(seconds))s from each clip"
+    } else {
+      return "Full clip lengths"
+    }
+  }
+
+  private var highlightModeRow: some View {
+    HStack(alignment: .center, spacing: 10) {
+      Image(systemName: "bolt.fill")
+        .font(.body.weight(.semibold))
+        .foregroundStyle(Color.accentColor)
+        .frame(width: 24, height: 24)
+        .accessibilityHidden(true)
+
+      VStack(alignment: .leading, spacing: 1) {
+        HStack(spacing: 6) {
+          Text("Highlight Mode")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.primary)
+
+          if viewModel.isAnalyzingHighlights {
+            ProgressView()
+              .controlSize(.mini)
+          }
+        }
+
+        Text(highlightModeSubtitle)
+          .font(.caption)
+          .monospacedDigit()
+          .foregroundStyle(.secondary)
+      }
+
+      Spacer(minLength: 8)
+
+      Picker("Highlight Mode", selection: highlightModeBinding) {
+        ForEach(HighlightMode.allCases) { mode in
+          Text(mode.displayName)
+            .monospacedDigit()
+            .tag(mode)
+        }
+      }
+      .pickerStyle(.menu)
+      .labelsHidden()
+      .tint(.accentColor)
+      .disabled(viewModel.isInteractionDisabled)
+    }
+    .frame(minHeight: 44)
   }
 
   private var autoTrimToggleRow: some View {

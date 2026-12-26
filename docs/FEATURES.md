@@ -280,15 +280,16 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   `host_settings` on sub-screen pop), and background refresh (leaving foreground-only `screen_view`
   files on disk, awaiting Firebase's worker queue, and rescheduling only if background-flushable
   records remain).
-- Emits 8 user properties (`pref_clip_order`, `pref_transition_style`, `pref_blurred_fill`,
-  `pref_stamps_enabled`, `pref_auto_trim`, `pref_trim_interval`, `pref_source_cleanup`,
-  `photo_auth_status`) and 24 events covering host screens/settings/direct-merge/access/rating/links,
-  sheet opens/origins/timings/dismissals, warnings
-  (`orientation`, `heavy_trim`, `single_clip_trim`), clip curation/trimming/previews/Auto-Trim,
-  merge starts/outcomes (preset tiers `passthrough` / `highest_quality` / `1080p`, passthrough
-  eligibility/fallback, latency, trimmed duration, blurred-fill state, stamps state, manually
-  trimmed clip count, date/location booleans without timestamps/GPS), source cleanup, and sanitized
-  error categories (`share_sheet_opened` also logs `static_photo_count`).
+- Emits 9 user properties (`pref_clip_order`, `pref_transition_style`, `pref_blurred_fill`,
+  `pref_stamps_enabled`, `pref_auto_trim`, `pref_trim_interval`, `pref_highlight_mode`,
+  `pref_source_cleanup`, `photo_auth_status`) and 25 events covering host
+  screens/settings/direct-merge/access/rating/links, sheet opens/origins/timings/dismissals
+  (including `static_photo_count` and `highlight_mode`), warnings
+  (`orientation`, `heavy_trim`, `single_clip_trim`), clip
+  curation/trimming/previews/Highlight Mode/Auto-Trim, merge starts/outcomes (preset tiers
+  `passthrough` / `highest_quality` / `1080p`, passthrough eligibility/fallback, latency, trimmed
+  duration, blurred-fill state, stamps state, manually trimmed clip count, date/location booleans
+  without timestamps/GPS), source cleanup, and sanitized error categories.
 - `Shared/PrivacyInfo.xcprivacy` declares unlinked analytics (`ProductInteraction`,
   `CoarseLocation`, `DeviceID`, `PerformanceData`, `OtherDiagnosticData`) and Required Reason APIs
   (`UserDefaults`, `FileTimestamp`, `SystemBootTime`), mirrored in `PRIVACY.md`,
@@ -315,7 +316,7 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   (`AppSettingsTests.swift`, `AnalyticsTests.swift`, `ShareExtensionViewModelTests.swift`),
   `MontageUITests/HostAppUITests.swift`.
 
-### 11. Static Photos with Ken Burns Motion
+### 11. Static Photos with Ken Burns Motion & Smart Highlight Mode
 
 - Every user can mix static photos into montages (`VideoLibraryPickerView` always configures
   `.any(of: [.videos, .livePhotos, .images])`; fixed `4.0`-second slide duration, no extra
@@ -330,11 +331,31 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   Background Fill or black bars, Date and Location Stamps, and press-and-hold/full-montage
   previews. Photo rows show a `Photo` badge and omit manual Trim/Mute actions while keeping
   preview, reorder, and Remove.
-- **Rationale:** Lets parents mix still photos alongside video clips without manual keyframes or
-  leaving the Share Sheet.
-- **Files:** `Shared/` (`VideoLibraryPickerView.swift`, `ClipItem.swift`,
+- **Smart Highlight Mode (`HighlightMode`: `Off` [Default], `3 seconds`, `5 seconds`, `10 seconds`):**
+  - Persistent default in Host App **Settings** and per-merge `.menu` `Picker` in the Share Sheet
+    docked bottom bar above **Auto-Trim**.
+  - `SmartHighlightAnalyzer` runs sequentially per clip inside the ~120 MB extension memory
+    budget: samples up to `24` `160x160` frames inside `autoreleasepool` for Vision face capture
+    quality / rectangles / attention saliency + luminance and `VNTranslationalImageRegistrationRequest`
+    camera stability, plus streams 16 kHz mono Float32 PCM (`4096`-sample chunks, max `120s`) for
+    RMS loudness and Apple's `SoundAnalysis` classifier (`SNClassifySoundRequest`, `.version1`)
+    boosting laughter, cheering, applause, singing, speech, children, shouts, and music.
+  - `ClipHighlightProfile.bestWindow(targetDuration:)` scans `0.25s` increments with a `0.72`
+    boundary penalty on the first/last `0.75s` (when slack `>= 2.0s`) and a subtle center
+    tie-breaker. Static photos shorten from `4.0s` to `3.0s` only when Highlight Mode is `3 seconds`
+    (remaining `4.0s` for `5 seconds`, `10 seconds`, and `Off`).
+  - Manual trims (`manualTrimRange`) always take precedence over `highlightTrimRange`, and
+    **Reset Trim** restores the active highlight window. Highlight-trimmed video rows display a
+    tinted `sparkles` `0:XX–0:YY` badge, bypass passthrough, update live previews/trim sheets, and
+    enable **Trim and Save** on single clips.
+- **Rationale:** Lets parents mix still photos or automatically surface the best moments from longer
+  clips without manual timelines or leaving the Share Sheet.
+- **Files:** `Montage/` (`ContentView.swift`, `PrivacyPolicyView.swift`), `Shared/` (`AppSettings.swift`,
+  `VideoLibraryPickerView.swift`, `ClipItem.swift`, `SmartHighlightAnalyzer.swift`,
   `MediaCompatibility.swift`, `BlurredFillVideoCompositor.swift`, `ClipPreviewViewController.swift`,
-  `MontagePreviewView.swift`, `ClipListRowViews.swift`, `VideoMergeEngine.swift`,
-  `ShareExtensionViewModel.swift`, `AnalyticsService.swift`), `PRIVACY.md`, `README.md`,
-  `Montage/PrivacyPolicyView.swift`, `MontageTests/` (`CompatibilityLayerTests.swift`,
-  `VideoMergeEngineTests.swift`, `ShareExtensionViewModelTests.swift`, `AnalyticsTests.swift`).
+  `MontagePreviewView.swift`, `ClipListRowViews.swift`, `ClipTrimView.swift`,
+  `VideoMergeEngine.swift`, `ShareExtensionViewModel.swift`, `ShareExtensionView.swift`,
+  `AnalyticsService.swift`), `PRIVACY.md`, `README.md`, `MontageTests/`
+  (`SmartHighlightAnalyzerTests.swift`, `CompatibilityLayerTests.swift`, `VideoMergeEngineTests.swift`,
+  `ShareExtensionViewModelTests.swift`, `AppSettingsTests.swift`, `HostAppPresentationTests.swift`,
+  `AnalyticsTests.swift`).

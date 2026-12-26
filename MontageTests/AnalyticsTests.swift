@@ -236,6 +236,10 @@ struct AnalyticsTests {
         clipCount: 3,
         autoTrimInterval: .fifteenSeconds
       ),
+      .shareHighlightModeChanged(
+        mode: .fiveSeconds,
+        clipCount: 3
+      ),
       .shareClipMuteToggled(
         isMuted: true,
         mutedClipCount: 1,
@@ -308,10 +312,10 @@ struct AnalyticsTests {
   @Test("Every AnalyticsEvent and AnalyticsUserProperty conforms to GA4 naming and size limits")
   func eventAndUserPropertySchemaConformsToGA4Limits() {
     let events = Self.sampleEventsCoveringAllCases
-    #expect(events.count == 24)
+    #expect(events.count == 25)
 
     let uniqueEventNames = Set(events.map(\.name))
-    #expect(uniqueEventNames.count == 24)
+    #expect(uniqueEventNames.count == 25)
 
     for event in events {
       #expect(event.name.count <= AnalyticsEvent.maxNameLength)
@@ -341,6 +345,7 @@ struct AnalyticsTests {
       .preferredDateAndLocationStampsEnabled(false),
       .preferredAutoTrimEnabled(true),
       .preferredAutoTrimInterval(.thirtySeconds),
+      .preferredHighlightMode(.fiveSeconds),
       .preferredSourceCleanupEnabled(false),
       .photoAuthorizationStatus(.authorized),
     ]

@@ -154,6 +154,9 @@ enum HostAppContent {
   static let dateAndLocationStampsTitle = "Date and Location Stamps"
   static let dateAndLocationStampsDescription =
     "Overlay each clip's capture date and location name subtly in the corner of the video."
+  static let highlightModeTitle = "Highlight Mode"
+  static let highlightModeDescription =
+    "Automatically pick the best 3-, 5-, or 10-second moment from each clip."
   static let sourceCleanupTitle = "Post-Merge Source Cleanup"
   static let sourceCleanupDescription =
     "Prompt to delete the individual source clips from Photos after the merged montage is saved. Favorited items and items saved in albums are never deleted."
@@ -211,6 +214,8 @@ enum HostAppContent {
       blurredBackgroundFillDescription,
       dateAndLocationStampsTitle,
       dateAndLocationStampsDescription,
+      highlightModeTitle,
+      highlightModeDescription,
       sourceCleanupTitle,
       sourceCleanupDescription,
       autoTrimTitle,
@@ -307,6 +312,7 @@ struct ContentView: View {
       )
       .compatibleSensoryFeedback(.selection, trigger: settings.defaultClipOrder)
       .compatibleSensoryFeedback(.selection, trigger: settings.transitionStyle)
+      .compatibleSensoryFeedback(.selection, trigger: settings.highlightMode)
       .compatibleSensoryFeedback(.selection, trigger: settings.autoTrimInterval)
       .onAppear {
         refreshState(logScreenView: true)
@@ -500,6 +506,14 @@ struct ContentView: View {
         isOn: dateAndLocationStampsBinding
       )
 
+      SettingPickerRow(
+        title: HostAppContent.highlightModeTitle,
+        description: HostAppContent.highlightModeDescription,
+        systemImage: "bolt.fill",
+        monospacedDigit: true,
+        selection: highlightModeBinding
+      )
+
       SettingToggleRow(
         title: HostAppContent.autoTrimTitle,
         description: HostAppContent.autoTrimDescription,
@@ -650,6 +664,15 @@ struct ContentView: View {
       get: { settings.dateAndLocationStampsEnabled },
       set: { newValue in
         Self.applyDateAndLocationStampsEnabled(newValue, to: settings, analytics: analytics)
+      }
+    )
+  }
+
+  private var highlightModeBinding: Binding<HighlightMode> {
+    Binding(
+      get: { settings.highlightMode },
+      set: { newValue in
+        Self.applyHighlightMode(newValue, to: settings, analytics: analytics)
       }
     )
   }
@@ -849,6 +872,27 @@ struct ContentView: View {
     )
   }
 
+  static func applyHighlightMode(
+    _ newValue: HighlightMode,
+    to settings: AppSettings,
+    analytics: any AnalyticsLogging
+  ) {
+    let previous = settings.highlightMode
+    guard newValue != previous else {
+      return
+    }
+
+    settings.highlightMode = newValue
+    analytics.setUserProperty(.preferredHighlightMode(newValue))
+    analytics.log(
+      .settingChanged(
+        setting: .highlightMode,
+        value: newValue.analyticsValue,
+        previousValue: previous.analyticsValue
+      )
+    )
+  }
+
   static func applySourceCleanupEnabled(
     _ newValue: Bool,
     to settings: AppSettings,
@@ -1040,6 +1084,7 @@ private struct SettingActionLabel: View {
 
 private struct SettingPickerRow<Option: SettingOption>: View {
   let title: String
+  var description: String? = nil
   let systemImage: String
   var color: Color = .accentColor
   var monospacedDigit: Bool = false
@@ -1053,7 +1098,15 @@ private struct SettingPickerRow<Option: SettingOption>: View {
       }
     } label: {
       Label {
-        Text(title)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(title)
+          if let description {
+            Text(description)
+              .font(.footnote)
+              .foregroundStyle(.secondary)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        }
       } icon: {
         SettingIcon(
           systemImage: systemImage,

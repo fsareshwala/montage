@@ -556,26 +556,28 @@ public nonisolated final class VideoThumbnailGenerator: Sendable {
 
   public init() {}
 
-  public func generateThumbnail(
+  public func generateCGImage(
     for asset: AVAsset,
     at time: CMTime = .zero,
-    maximumSize: CGSize
-  ) async -> UIImage? {
+    maximumSize: CGSize,
+    tolerance: TimeInterval = 0.5
+  ) async -> CGImage? {
     let generator = AVAssetImageGenerator(asset: asset)
     generator.appliesPreferredTrackTransform = true
     generator.maximumSize = maximumSize
-    generator.requestedTimeToleranceBefore = CMTime(seconds: 0.5, preferredTimescale: 600)
-    generator.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
+    let toleranceTime = CMTime(seconds: max(0, tolerance), preferredTimescale: 600)
+    generator.requestedTimeToleranceBefore = toleranceTime
+    generator.requestedTimeToleranceAfter = toleranceTime
 
     if #available(iOS 16, *) {
       guard let result = try? await generator.image(at: time) else {
         return nil
       }
 
-      return UIImage(cgImage: result.image)
+      return result.image
     } else {
       let generatorBox = UncheckedSendableBox(generator)
-      let cgImage: CGImage? = await withTaskCancellationHandler {
+      return await withTaskCancellationHandler {
         await withCheckedContinuation { continuation in
           let once = OnceContinuation(continuation)
           generatorBox.value.generateCGImagesAsynchronously(forTimes: [NSValue(time: time)]) {
@@ -590,8 +592,19 @@ public nonisolated final class VideoThumbnailGenerator: Sendable {
       } onCancel: {
         generatorBox.value.cancelAllCGImageGeneration()
       }
-      return cgImage.map(UIImage.init(cgImage:))
     }
+  }
+
+  public func generateThumbnail(
+    for asset: AVAsset,
+    at time: CMTime = .zero,
+    maximumSize: CGSize
+  ) async -> UIImage? {
+    guard let cgImage = await generateCGImage(for: asset, at: time, maximumSize: maximumSize) else {
+      return nil
+    }
+
+    return UIImage(cgImage: cgImage)
   }
 }
 

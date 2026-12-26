@@ -821,7 +821,7 @@ public actor VideoMergeEngine {
     onPhaseChange: (@Sendable (MergePhase) -> Void)? = nil
   ) async throws -> ExportSummary {
     let prepared = try await buildComposition(clips: clips, configuration: configuration)
-    if clips.count == 1, !clips[0].isManuallyTrimmed, prepared.exportTimeRange == nil {
+    if clips.count == 1, !clips[0].hasActiveTrimRange, prepared.exportTimeRange == nil {
       throw VideoMergeError.insufficientClips
     }
 
@@ -1001,7 +1001,7 @@ public actor VideoMergeEngine {
     let audioTrack: AVAssetTrack?
     let videoTimeRange: CMTimeRange
     let scaledSegments: [TimeScaledSegment]?
-    let isManuallyTrimmed: Bool
+    let hasTrimRange: Bool
     let isStaticPhoto: Bool
     let kenBurnsAnchor: KenBurnsAnchor?
     let naturalSize: CGSize
@@ -1399,10 +1399,11 @@ public actor VideoMergeEngine {
       usesCustomCompositor: usesCustomCompositor
     )
 
-    let manualTrimmedSeconds = clips.reduce(0.0) { partial, clip in
-      return partial + clip.manuallyTrimmedDuration
+    let subClipTrimmedSeconds = clips.reduce(0.0) { partial, clip in
+      return partial + clip.subClipTrimmedDuration
     }
-    let trimmedDuration = manualTrimmedSeconds + max(0, fullCompositionSeconds - trimResult.outputDuration)
+    let trimmedDuration =
+      subClipTrimmedSeconds + max(0, fullCompositionSeconds - trimResult.outputDuration)
 
     return PreparedComposition(
       composition: composition,
@@ -1492,12 +1493,12 @@ public actor VideoMergeEngine {
 
       let finalVideoTimeRange: CMTimeRange
       let finalScaledSegments: [TimeScaledSegment]?
-      if let manualTrim = clip.manualTrimRange {
+      if let activeTrim = clip.activeTrimRange {
         if let segments = clampedScaledSegments {
           let sliced = TimeScaledSegment.slicedSegments(
             segments,
-            toTargetStart: manualTrim.start,
-            targetEnd: manualTrim.end,
+            toTargetStart: activeTrim.start,
+            targetEnd: activeTrim.end,
             timescale: Self.compositionTimescale
           )
           guard let firstSeg = sliced.first, let lastSeg = sliced.last else {
@@ -1518,11 +1519,11 @@ public actor VideoMergeEngine {
           }
         } else {
           let trimOffset = CMTime(
-            seconds: max(0, manualTrim.start),
+            seconds: max(0, activeTrim.start),
             preferredTimescale: Self.compositionTimescale
           )
           let trimDuration = CMTime(
-            seconds: max(0.001, manualTrim.duration),
+            seconds: max(0.001, activeTrim.duration),
             preferredTimescale: Self.compositionTimescale
           )
           let start = CMTimeMinimum(videoTimeRange.end, CMTimeAdd(videoTimeRange.start, trimOffset))
@@ -1547,7 +1548,7 @@ public actor VideoMergeEngine {
           audioTrack: effectiveAudioTrack,
           videoTimeRange: finalVideoTimeRange,
           scaledSegments: finalScaledSegments,
-          isManuallyTrimmed: clip.isManuallyTrimmed,
+          hasTrimRange: clip.hasActiveTrimRange,
           isStaticPhoto: clip.isStaticPhoto,
           kenBurnsAnchor: clip.kenBurnsAnchor,
           naturalSize: naturalSize,
@@ -1603,14 +1604,14 @@ public actor VideoMergeEngine {
     needsAudioMix: Bool,
     usesCustomCompositor: Bool
   ) -> Bool {
-    let hasManualTrim = trackInfos.contains { info in
-      return info.isManuallyTrimmed
+    let hasActiveTrim = trackInfos.contains { info in
+      return info.hasTrimRange
     }
     let hasStaticPhoto = trackInfos.contains { info in
       return info.isStaticPhoto
     }
     guard
-      !hasManualTrim,
+      !hasActiveTrim,
       !hasStaticPhoto,
       !usesCustomCompositor,
       configuration.transitionStyle == .none,

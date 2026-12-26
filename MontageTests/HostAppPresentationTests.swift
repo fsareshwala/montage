@@ -95,6 +95,8 @@ struct HostAppPresentationTests {
     #expect(UIImage(systemName: "rectangle.inset.filled") != nil)
     #expect(HostAppContent.dateAndLocationStampsTitle == "Date and Location Stamps")
     #expect(UIImage(systemName: "mappin.and.ellipse") != nil)
+    #expect(HostAppContent.highlightModeTitle == "Highlight Mode")
+    #expect(UIImage(systemName: "bolt.fill") != nil)
     #expect(HostAppContent.sourceCleanupDescription.contains("Favorited items"))
     #expect(HostAppContent.sourceCleanupDescription.contains("albums"))
   }

@@ -2724,6 +2724,113 @@ struct ClipListSnapshotStateTests {
     #expect(singlePhotoNotice?.contains("Select at least 2 items to merge") == true)
     expectValidUserFacingCopy(singlePhotoNotice ?? "")
   }
+
+  @Test("Highlight Mode shortens static photos only at 3s, caches analysis, preserves manual trim precedence, and enables single-clip trim")
+  func highlightModePhotosAndManualTrimPrecedence() async {
+    let suiteName = "com.sareshwala.faraaz.montage.tests.highlight.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defaults.removePersistentDomain(forName: suiteName)
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let settings = AppSettings(defaults: defaults)
+    let videoA = makeClip(name: "video_a", duration: 12.0, size: CGSize(width: 1080, height: 1920))
+    let photo = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/photo.mov"),
+      duration: ClipItem.defaultStaticPhotoDuration,
+      naturalSize: CGSize(width: 1080, height: 1440),
+      isStaticPhoto: true,
+      kenBurnsAnchor: .center
+    )
+    let peakProfile = ClipHighlightProfile(
+      untrimmedDuration: 12.0,
+      binScores: [
+        0.1, 0.1, 0.1, 0.1, 0.1, 0.1,
+        0.1, 0.1, 0.95, 0.95, 0.95, 0.95,
+        0.95, 0.95, 0.95, 0.95, 0.95, 0.95,
+        0.1, 0.1, 0.1, 0.1, 0.1, 0.1,
+      ]
+    )
+    let stubAnalyzer = StubHighlightAnalyzer(profilesByClipID: [videoA.id: peakProfile])
+
+    // 3s shortens static photo to 3.0s and picks video peak; 5s restores photo to 4.0s.
+    settings.highlightMode = .off
+    let engine = MockVideoMergeEngine(initialClips: [videoA, photo])
+    let vm = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: engine,
+      highlightAnalyzer: stubAnalyzer,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+    await vm.loadSharedClips()
+
+    await vm.setHighlightModeForMerge(.threeSeconds)?.value
+    #expect(vm.highlightModeForMerge == .threeSeconds)
+    #expect(vm.isAnalyzingHighlights == false)
+    #expect(abs(vm.clipState.clips[0].duration - 3.0) <= 0.01)
+    #expect(vm.clipState.clips[0].isHighlightTrimmed == true)
+    #expect(abs(vm.clipState.clips[1].duration - 3.0) <= 0.01)
+    #expect(vm.clipState.clips[1].isHighlightTrimmed == false)
+
+    // Switch to 5s: photo returns to 4.0s and video reuses cached profile without re-analyzing.
+    await vm.setHighlightModeForMerge(.fiveSeconds)?.value
+    #expect(abs(vm.clipState.clips[0].duration - 5.0) <= 0.01)
+    #expect(abs(vm.clipState.clips[1].duration - 4.0) <= 0.01)
+    #expect(stubAnalyzer.callCount(for: videoA.id) == 1)
+
+    // Manual trim takes precedence; Reset Trim restores the active 5s highlight window.
+    let manualRange = ClipTrimRange(start: 1.0, end: 3.0)
+    vm.applyManualTrim(manualRange, forClipWithID: videoA.id)
+    #expect(vm.clipState.clips[0].isManuallyTrimmed == true)
+    #expect(vm.clipState.clips[0].isHighlightTrimmed == false)
+    #expect(abs(vm.clipState.clips[0].duration - 2.0) <= 0.01)
+
+    vm.resetManualTrim(forClipWithID: videoA.id)
+    #expect(vm.clipState.clips[0].isManuallyTrimmed == false)
+    #expect(vm.clipState.clips[0].isHighlightTrimmed == true)
+    #expect(abs(vm.clipState.clips[0].duration - 5.0) <= 0.01)
+
+    // Turning Highlight Mode off clears highlight trims cleanly.
+    await vm.setHighlightModeForMerge(.off)?.value
+    #expect(vm.clipState.clips[0].isHighlightTrimmed == false)
+    #expect(abs(vm.clipState.clips[0].duration - 12.0) <= 0.01)
+    #expect(abs(vm.clipState.clips[1].duration - 4.0) <= 0.01)
+
+    // Single highlight-trimmed video enables Trim and Save even with Auto-Trim off.
+    vm.removeClip(withID: photo.id)
+    await vm.setHighlightModeForMerge(.fiveSeconds)?.value
+    #expect(vm.canSave == true)
+    #expect(vm.clipState.actionButtonTitle(for: vm.configuration) == "Trim and Save")
+  }
+}
+
+private nonisolated final class StubHighlightAnalyzer: HighlightWindowAnalyzing, @unchecked Sendable {
+  private let profilesByClipID: [UUID: ClipHighlightProfile]
+  private let lock = NSLock()
+  private var counts: [UUID: Int] = [:]
+
+  init(profilesByClipID: [UUID: ClipHighlightProfile]) {
+    self.profilesByClipID = profilesByClipID
+  }
+
+  func analyzeClipProfile(for clip: ClipItem) async -> ClipHighlightProfile {
+    lock.withLock {
+      counts[clip.id, default: 0] += 1
+    }
+
+    return profilesByClipID[clip.id]
+      ?? ClipHighlightProfile.neutral(untrimmedDuration: clip.untrimmedDuration)
+  }
+
+  func callCount(for id: UUID) -> Int {
+    return lock.withLock {
+      return counts[id, default: 0]
+    }
+  }
 }
 
 // MARK: - Deterministic Mock Engine
