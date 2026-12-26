@@ -1,0 +1,1287 @@
+import AVFoundation
+import CoreMedia
+import Foundation
+import SoundAnalysis
+
+// MARK: - Procedural Built-In Music Library
+
+/// Synthesizes and caches lightweight, royalty-free procedural ambient music loops on-device
+/// inside the shared App Group container (excluded from iCloud backups).
+public nonisolated final class BackgroundMusicLibrary: Sendable {
+  public static let shared = BackgroundMusicLibrary()
+
+  public static let sampleRate: Int = 32_000
+  public static let loopDurationSeconds: TimeInterval = 16.0
+  public static let crossfadeDurationSeconds: TimeInterval = 0.025
+  public static let targetPeakAmplitude: Double = 0.65
+
+  private let cacheDirectoryURL: URL
+  private let lock = NSLock()
+
+  public init(cacheDirectoryURL: URL? = nil) {
+    if let cacheDirectoryURL {
+      self.cacheDirectoryURL = cacheDirectoryURL
+    } else {
+      self.cacheDirectoryURL = AppSettings.sharedContainerURL.appendingPathComponent(
+        "MontageMusicCache",
+        isDirectory: true
+      )
+    }
+  }
+
+  /// Returns the cached 16-second loopable mono PCM16 `.wav` file for `mood`, synthesizing it
+  /// once on-device when absent.
+  public func audioFileURL(for mood: BuiltInMusicMood) throws -> URL {
+    return try lock.withLock {
+      try ensureCacheDirectoryExists()
+      let targetURL = cacheDirectoryURL.appendingPathComponent(
+        "montage_bed_\(mood.rawValue)_v1.wav"
+      )
+
+      if let attributes = try? FileManager.default.attributesOfItem(atPath: targetURL.path),
+        let fileSize = attributes[.size] as? NSNumber,
+        fileSize.int64Value > 1024
+      {
+        return targetURL
+      }
+
+      let samples = Self.synthesizeLoop(for: mood)
+      let waveData = Self.encodeWavePCM16(samples: samples, sampleRate: Self.sampleRate)
+      try waveData.write(to: targetURL, options: [.atomic])
+      return targetURL
+    }
+  }
+
+  private func ensureCacheDirectoryExists() throws {
+    let manager = FileManager.default
+    if !manager.fileExists(atPath: cacheDirectoryURL.path) {
+      try manager.createDirectory(at: cacheDirectoryURL, withIntermediateDirectories: true)
+    }
+
+    var mutableURL = cacheDirectoryURL
+    var values = URLResourceValues()
+    values.isExcludedFromBackup = true
+    try? mutableURL.setResourceValues(values)
+  }
+
+  static func synthesizeLoop(for mood: BuiltInMusicMood) -> [Float] {
+    let sampleCount = Int((loopDurationSeconds * Double(sampleRate)).rounded())
+    let fadeSamples = Int((crossfadeDurationSeconds * Double(sampleRate)).rounded())
+    let extendedCount = sampleCount + fadeSamples
+
+    var buffer = [Double](repeating: 0.0, count: extendedCount)
+
+    switch mood {
+    case .warmAcoustic:
+      renderWarmAcoustic(into: &buffer)
+    case .sunnyUpbeat:
+      renderSunnyUpbeat(into: &buffer)
+    case .gentlePiano:
+      renderGentlePiano(into: &buffer)
+    case .calmAmbient:
+      renderCalmAmbient(into: &buffer)
+    }
+
+    // Crossfade the trailing tail into the opening segment so looping sample N-1 -> 0 is click-free.
+    var looped = Array(buffer.prefix(sampleCount))
+    for index in 0..<fadeSamples {
+      let progress = Double(index) / Double(max(1, fadeSamples))
+      let headWeight = 0.5 - (0.5 * cos(.pi * progress))
+      let tailWeight = 1.0 - headWeight
+      looped[index] = (buffer[sampleCount + index] * tailWeight) + (buffer[index] * headWeight)
+    }
+
+    var maxAmplitude = 0.0
+    for sample in looped {
+      let magnitude = abs(sample)
+      if magnitude > maxAmplitude {
+        maxAmplitude = magnitude
+      }
+    }
+
+    let gain: Double
+    if maxAmplitude > 0.0001 {
+      gain = targetPeakAmplitude / maxAmplitude
+    } else {
+      gain = 0.0
+    }
+
+    return looped.map { sample in
+      let scaled = max(-1.0, min(1.0, sample * gain))
+      return Float(scaled)
+    }
+  }
+
+  private static func renderWarmAcoustic(into buffer: inout [Double]) {
+    // C - G - Am - F fingerpicked arpeggios, 4 seconds per bar.
+    let chords: [[Double]] = [
+      [130.81, 196.00, 261.63, 329.63, 392.00, 329.63, 261.63, 196.00],
+      [196.00, 246.94, 293.66, 392.00, 493.88, 392.00, 293.66, 246.94],
+      [110.00, 220.00, 261.63, 329.63, 440.00, 329.63, 261.63, 220.00],
+      [174.61, 220.00, 261.63, 349.23, 440.00, 349.23, 261.63, 220.00],
+    ]
+    let stepDuration = 0.5
+    let noteDuration = 1.35
+    let overtones: [Double] = [1.0, 0.35, 0.12]
+
+    for bar in 0..<chords.count {
+      let barStart = Double(bar) * 4.0
+      let notes = chords[bar]
+      addPluckNote(
+        to: &buffer,
+        frequency: notes[0],
+        startTime: barStart,
+        duration: 3.6,
+        attack: 0.012,
+        decayRate: 1.4,
+        amplitude: 0.34,
+        overtones: [1.0, 0.25, 0.06]
+      )
+
+      for step in 0..<notes.count {
+        let noteStart = barStart + (Double(step) * stepDuration)
+        let accent: Double
+        if step % 2 == 0 {
+          accent = 0.26
+        } else {
+          accent = 0.19
+        }
+
+        addPluckNote(
+          to: &buffer,
+          frequency: notes[step],
+          startTime: noteStart,
+          duration: noteDuration,
+          attack: 0.008,
+          decayRate: 3.8,
+          amplitude: accent,
+          overtones: overtones
+        )
+      }
+    }
+  }
+
+  private static func renderSunnyUpbeat(into buffer: inout [Double]) {
+    // G - D - Em - C bright 120 BPM marimba/plucked progression.
+    let chords: [[Double]] = [
+      [196.00, 293.66, 392.00, 493.88],
+      [146.83, 293.66, 369.99, 440.00],
+      [164.81, 246.94, 329.63, 392.00],
+      [130.81, 261.63, 329.63, 392.00],
+    ]
+    let pattern: [Int] = [0, 2, 1, 3, 2, 1, 3, 2]
+    let melody: [[(offset: Double, freq: Double)]] = [
+      [(0.0, 587.33), (1.5, 659.25), (2.5, 587.33)],
+      [(0.5, 587.33), (2.0, 739.99)],
+      [(0.0, 659.25), (1.5, 493.88), (3.0, 587.33)],
+      [(0.5, 523.25), (2.0, 659.25), (3.0, 523.25)],
+    ]
+    let stepDuration = 0.5
+    let overtones: [Double] = [1.0, 0.28, 0.08]
+
+    for bar in 0..<chords.count {
+      let barStart = Double(bar) * 4.0
+      let chord = chords[bar]
+
+      for step in 0..<pattern.count {
+        let noteIndex = pattern[step]
+        let accent: Double
+        if step % 2 == 0 {
+          accent = 0.24
+        } else {
+          accent = 0.17
+        }
+
+        addPluckNote(
+          to: &buffer,
+          frequency: chord[noteIndex],
+          startTime: barStart + (Double(step) * stepDuration),
+          duration: 0.72,
+          attack: 0.006,
+          decayRate: 5.2,
+          amplitude: accent,
+          overtones: overtones
+        )
+      }
+
+      for bell in melody[bar] {
+        addPluckNote(
+          to: &buffer,
+          frequency: bell.freq,
+          startTime: barStart + bell.offset,
+          duration: 0.9,
+          attack: 0.006,
+          decayRate: 4.4,
+          amplitude: 0.13,
+          overtones: [1.0, 0.18, 0.04]
+        )
+      }
+    }
+  }
+
+  private static func renderGentlePiano(into buffer: inout [Double]) {
+    // Fmaj7 - Dm7 - Bbmaj7 - C6 slow felt-piano voicings with sparse melody.
+    let chords: [[Double]] = [
+      [174.61, 220.00, 261.63, 329.63],
+      [146.83, 220.00, 261.63, 349.23],
+      [116.54, 233.08, 293.66, 349.23],
+      [130.81, 220.00, 261.63, 329.63],
+    ]
+    let melody: [[(offset: Double, freq: Double)]] = [
+      [(0.0, 523.25), (2.0, 440.00)],
+      [(0.5, 523.25), (2.25, 392.00)],
+      [(0.0, 440.00), (2.0, 523.25)],
+      [(0.75, 440.00), (2.5, 392.00)],
+    ]
+    let overtones: [Double] = [1.0, 0.22, 0.06]
+
+    for bar in 0..<chords.count {
+      let barStart = Double(bar) * 4.0
+      let chord = chords[bar]
+      for voiceIndex in 0..<chord.count {
+        let strumDelay = Double(voiceIndex) * 0.055
+        addPluckNote(
+          to: &buffer,
+          frequency: chord[voiceIndex],
+          startTime: barStart + strumDelay,
+          duration: 4.1,
+          attack: 0.016,
+          decayRate: 1.6,
+          amplitude: 0.16,
+          overtones: overtones
+        )
+      }
+
+      for note in melody[bar] {
+        addPluckNote(
+          to: &buffer,
+          frequency: note.freq,
+          startTime: barStart + note.offset,
+          duration: 2.3,
+          attack: 0.014,
+          decayRate: 1.85,
+          amplitude: 0.14,
+          overtones: [1.0, 0.16, 0.04]
+        )
+      }
+    }
+  }
+
+  private static func renderCalmAmbient(into buffer: inout [Double]) {
+    // Dadd9 - Asus4 - Bm7 - Gadd9 breathing detuned ambient pad.
+    let chords: [[Double]] = [
+      [146.83, 220.00, 293.66, 329.63, 369.99],
+      [110.00, 220.00, 293.66, 329.63, 440.00],
+      [123.47, 246.94, 293.66, 369.99, 440.00],
+      [196.00, 246.94, 293.66, 392.00, 440.00],
+    ]
+    let barDuration = 4.0
+    let padDuration = 4.9
+
+    for bar in 0..<chords.count {
+      let barStart = Double(bar) * barDuration
+      let chord = chords[bar]
+
+      for voiceIndex in 0..<chord.count {
+        let baseFreq = chord[voiceIndex]
+        let voiceAmp: Double
+        if voiceIndex == 0 {
+          voiceAmp = 0.14
+        } else {
+          voiceAmp = 0.09
+        }
+
+        addPadTone(
+          to: &buffer,
+          frequency: baseFreq,
+          startTime: barStart,
+          duration: padDuration,
+          amplitude: voiceAmp
+        )
+        addPadTone(
+          to: &buffer,
+          frequency: baseFreq + 0.35,
+          startTime: barStart,
+          duration: padDuration,
+          amplitude: voiceAmp * 0.55
+        )
+        addPadTone(
+          to: &buffer,
+          frequency: max(40.0, baseFreq - 0.35),
+          startTime: barStart,
+          duration: padDuration,
+          amplitude: voiceAmp * 0.55
+        )
+      }
+    }
+  }
+
+  private static func addPluckNote(
+    to buffer: inout [Double],
+    frequency: Double,
+    startTime: TimeInterval,
+    duration: TimeInterval,
+    attack: TimeInterval,
+    decayRate: Double,
+    amplitude: Double,
+    overtones: [Double]
+  ) {
+    let startIndex = max(0, Int((startTime * Double(sampleRate)).rounded()))
+    let sampleLength = Int((duration * Double(sampleRate)).rounded())
+    let endIndex = min(buffer.count, startIndex + sampleLength)
+    guard startIndex < endIndex else {
+      return
+    }
+
+    let rate = Double(sampleRate)
+    let twoPi = 2.0 * Double.pi
+    let tailFade = min(0.06, duration * 0.2)
+
+    for index in startIndex..<endIndex {
+      let localTime = Double(index - startIndex) / rate
+      let attackGain: Double
+      if localTime < attack {
+        attackGain = 0.5 - (0.5 * cos(.pi * (localTime / max(0.0005, attack))))
+      } else {
+        attackGain = 1.0
+      }
+
+      let remaining = duration - localTime
+      let releaseGain: Double
+      if remaining < tailFade {
+        releaseGain = max(0.0, remaining / max(0.0005, tailFade))
+      } else {
+        releaseGain = 1.0
+      }
+
+      let envelope = attackGain * releaseGain * exp(-localTime * decayRate)
+      var harmonicSum = 0.0
+      for harmonicIndex in 0..<overtones.count {
+        let harmonicNumber = Double(harmonicIndex + 1)
+        harmonicSum += overtones[harmonicIndex] * sin(twoPi * frequency * harmonicNumber * localTime)
+      }
+
+      buffer[index] += harmonicSum * envelope * amplitude
+    }
+  }
+
+  private static func addPadTone(
+    to buffer: inout [Double],
+    frequency: Double,
+    startTime: TimeInterval,
+    duration: TimeInterval,
+    amplitude: Double
+  ) {
+    let startIndex = max(0, Int((startTime * Double(sampleRate)).rounded()))
+    let sampleLength = Int((duration * Double(sampleRate)).rounded())
+    let endIndex = min(buffer.count, startIndex + sampleLength)
+    guard startIndex < endIndex else {
+      return
+    }
+
+    let rate = Double(sampleRate)
+    let twoPi = 2.0 * Double.pi
+    for index in startIndex..<endIndex {
+      let localTime = Double(index - startIndex) / rate
+      let progress = max(0.0, min(1.0, localTime / max(0.001, duration)))
+      let envelope = 0.5 - (0.5 * cos(twoPi * progress))
+      let fundamental = sin(twoPi * frequency * localTime)
+      let subWarmth = 0.18 * sin(twoPi * (frequency * 0.5) * localTime)
+      buffer[index] += (fundamental + subWarmth) * envelope * amplitude
+    }
+  }
+
+  static func encodeWavePCM16(samples: [Float], sampleRate: Int) -> Data {
+    let numChannels: UInt16 = 1
+    let bitsPerSample: UInt16 = 16
+    let blockAlign = numChannels * (bitsPerSample / 8)
+    let byteRate = UInt32(sampleRate) * UInt32(blockAlign)
+    let dataSize = UInt32(samples.count * Int(blockAlign))
+    let chunkSize = UInt32(36) + dataSize
+
+    var data = Data(capacity: 44 + Int(dataSize))
+    data.append(contentsOf: "RIFF".utf8)
+    appendLittleEndian(chunkSize, to: &data)
+    data.append(contentsOf: "WAVE".utf8)
+    data.append(contentsOf: "fmt ".utf8)
+    appendLittleEndian(UInt32(16), to: &data)
+    appendLittleEndian(UInt16(1), to: &data)
+    appendLittleEndian(numChannels, to: &data)
+    appendLittleEndian(UInt32(sampleRate), to: &data)
+    appendLittleEndian(byteRate, to: &data)
+    appendLittleEndian(blockAlign, to: &data)
+    appendLittleEndian(bitsPerSample, to: &data)
+    data.append(contentsOf: "data".utf8)
+    appendLittleEndian(dataSize, to: &data)
+
+    for sample in samples {
+      let clamped = max(-1.0, min(1.0, sample))
+      let pcm = Int16((clamped * 32767.0).rounded())
+      appendLittleEndian(UInt16(bitPattern: pcm), to: &data)
+    }
+
+    return data
+  }
+
+  private static func appendLittleEndian<T: FixedWidthInteger>(_ value: T, to data: inout Data) {
+    var little = value.littleEndian
+    withUnsafeBytes(of: &little) { pointer in
+      data.append(contentsOf: pointer)
+    }
+  }
+}
+
+// MARK: - Custom Audio File Importing
+
+/// Metadata describing a validated custom audio file staged inside the App Group container.
+public nonisolated struct ImportedAudioFile: Sendable, Equatable {
+  public let stagedURL: URL
+  public let displayName: String
+
+  public init(stagedURL: URL, displayName: String) {
+    self.stagedURL = stagedURL
+    self.displayName = displayName
+  }
+}
+
+/// Errors produced when validating or copying a user-picked background audio file.
+public nonisolated enum AudioImportError: LocalizedError, Sendable, Equatable {
+  case unreadableAudioFile
+
+  public var errorDescription: String? {
+    switch self {
+    case .unreadableAudioFile:
+      "The selected audio file could not be loaded. Choose a standard audio file such as MP3, M4A, WAV, or AAC."
+    }
+  }
+}
+
+/// Protocol abstracting custom audio staging for deterministic `ShareExtensionViewModel` testing.
+public nonisolated protocol AudioFileImporting: Sendable {
+  func importAudioFile(from sourceURL: URL) async throws -> ImportedAudioFile
+  func refreshHeartbeat(for stagedURL: URL)
+  func cleanupImportedAudioFile(at stagedURL: URL)
+}
+
+/// Safely copies a document-picker audio file into `MontageInput/Music-<UUID>/` with active
+/// session protection, validates it via `AVURLAsset`, and deletes it cleanly when replaced or done.
+public nonisolated final class StagedAudioFileImporter: AudioFileImporting {
+  public static let shared = StagedAudioFileImporter()
+  public static let directoryPrefix = "Music-"
+  public static let minimumAudioDurationSeconds: TimeInterval = 0.25
+  private static let allowedExtensions: Set<String> = [
+    "m4a",
+    "mp3",
+    "wav",
+    "aac",
+    "caf",
+    "aiff",
+    "aif",
+    "flac",
+  ]
+
+  public init() {}
+
+  public func importAudioFile(from sourceURL: URL) async throws -> ImportedAudioFile {
+    try Task.checkCancellation()
+
+    let didStartAccess = sourceURL.startAccessingSecurityScopedResource()
+    defer {
+      if didStartAccess {
+        sourceURL.stopAccessingSecurityScopedResource()
+      }
+    }
+
+    let displayName = Self.sanitizedDisplayName(from: sourceURL)
+    let ext = Self.sanitizedExtension(from: sourceURL)
+
+    let inputRoot = VideoMergeEngine.inputStagingRootURL
+    try VideoMergeEngine.ensureStagingDirectoryExists(at: inputRoot)
+
+    let musicDir = inputRoot.appendingPathComponent(
+      "\(Self.directoryPrefix)\(UUID().uuidString)",
+      isDirectory: true
+    )
+    try FileManager.default.createDirectory(at: musicDir, withIntermediateDirectories: true)
+    VideoMergeEngine.registerActiveSessionDirectory(musicDir)
+
+    let stagedURL = musicDir.appendingPathComponent("custom_music.\(ext)")
+    do {
+      try FileManager.default.copyItem(at: sourceURL, to: stagedURL)
+    } catch {
+      cleanupImportedAudioFile(at: stagedURL)
+      throw AudioImportError.unreadableAudioFile
+    }
+
+    Self.removeDocumentPickerInboxCopyIfNeeded(at: sourceURL)
+
+    do {
+      try Task.checkCancellation()
+      let asset = AVURLAsset(url: stagedURL)
+      let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+      let duration = try await asset.load(.duration)
+      try Task.checkCancellation()
+
+      guard
+        !audioTracks.isEmpty,
+        duration.isValid,
+        duration.isNumeric,
+        duration.seconds >= Self.minimumAudioDurationSeconds
+      else {
+        cleanupImportedAudioFile(at: stagedURL)
+        throw AudioImportError.unreadableAudioFile
+      }
+    } catch is CancellationError {
+      cleanupImportedAudioFile(at: stagedURL)
+      throw CancellationError()
+    } catch let importError as AudioImportError {
+      cleanupImportedAudioFile(at: stagedURL)
+      throw importError
+    } catch {
+      cleanupImportedAudioFile(at: stagedURL)
+      throw AudioImportError.unreadableAudioFile
+    }
+
+    VideoMergeEngine.writeSessionHeartbeat(in: musicDir)
+    return ImportedAudioFile(stagedURL: stagedURL, displayName: displayName)
+  }
+
+  public func refreshHeartbeat(for stagedURL: URL) {
+    let parentDir = stagedURL.deletingLastPathComponent()
+    guard
+      parentDir.pathComponents.contains(VideoMergeEngine.inputDirectoryName),
+      parentDir.lastPathComponent.hasPrefix(Self.directoryPrefix)
+    else {
+      return
+    }
+
+    VideoMergeEngine.writeSessionHeartbeat(in: parentDir)
+  }
+
+  public func cleanupImportedAudioFile(at stagedURL: URL) {
+    let parentDir = stagedURL.deletingLastPathComponent()
+    guard
+      parentDir.pathComponents.contains(VideoMergeEngine.inputDirectoryName),
+      parentDir.lastPathComponent.hasPrefix(Self.directoryPrefix)
+    else {
+      return
+    }
+
+    VideoMergeEngine.unregisterActiveSessionDirectory(parentDir)
+    try? FileManager.default.removeItem(at: parentDir)
+  }
+
+  static func sanitizedDisplayName(from url: URL) -> String {
+    let rawName = url.deletingPathExtension().lastPathComponent
+    let cleanedScalars = rawName.unicodeScalars.filter { scalar in
+      if CharacterSet.controlCharacters.contains(scalar) {
+        return false
+      } else {
+        return true
+      }
+    }
+    let trimmed = String(String.UnicodeScalarView(cleanedScalars))
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty {
+      return "Custom Audio"
+    }
+
+    return String(trimmed.prefix(48))
+  }
+
+  private static func sanitizedExtension(from url: URL) -> String {
+    let rawExtension = url.pathExtension.lowercased()
+    if allowedExtensions.contains(rawExtension) {
+      return rawExtension
+    } else {
+      return "m4a"
+    }
+  }
+
+  private static func removeDocumentPickerInboxCopyIfNeeded(at sourceURL: URL) {
+    let tempPath = FileManager.default.temporaryDirectory.standardizedFileURL.path
+    let sourcePath = sourceURL.standardizedFileURL.path
+    let parentName = sourceURL.deletingLastPathComponent().lastPathComponent
+    if sourcePath.hasPrefix(tempPath), parentName.hasSuffix("-Inbox") {
+      try? FileManager.default.removeItem(at: sourceURL)
+    }
+  }
+}
+
+// MARK: - Auto-Ducking Volume Envelope Planner
+
+/// Deterministic, non-overlapping `AVAudioMix` ramp generator for background music beds with
+/// automatic pre-roll ducking, gap bridging, and clean end fade-outs.
+public nonisolated enum BackgroundMusicDuckingPlanner {
+  public static let binDuration: TimeInterval = 0.25
+  public static let unduckedVolumeWithForegroundAudio: Float = 0.22
+  public static let unduckedVolumeSilentMontage: Float = 0.35
+  public static let duckedVolume: Float = 0.065
+  public static let fadeInDuration: TimeInterval = 0.25
+  public static let duckAttackDuration: TimeInterval = 0.25
+  public static let duckReleaseDuration: TimeInterval = 0.60
+  public static let endFadeOutDuration: TimeInterval = 1.5
+  public static let preRollBins = 1
+  public static let holdBins = 3
+  public static let bridgedGapBins = 4
+
+  public nonisolated struct VolumeRampSegment: Sendable, Equatable {
+    public let timeRange: CMTimeRange
+    public let startVolume: Float
+    public let endVolume: Float
+
+    public init(timeRange: CMTimeRange, startVolume: Float, endVolume: Float) {
+      self.timeRange = timeRange
+      self.startVolume = startVolume
+      self.endVolume = endVolume
+    }
+  }
+
+  /// Expands raw vocal activity bins with pre-roll, hold, and short-gap bridging so ducking
+  /// never pumps awkwardly between words or pauses.
+  public static func smoothedVocalBins(from rawBins: [Bool]) -> [Bool] {
+    guard !rawBins.isEmpty else {
+      return []
+    }
+
+    var expanded = Array(repeating: false, count: rawBins.count)
+    for index in 0..<rawBins.count where rawBins[index] {
+      let start = max(0, index - preRollBins)
+      let end = min(rawBins.count - 1, index + holdBins)
+      for mark in start...end {
+        expanded[mark] = true
+      }
+    }
+
+    // Bridge short inactive gaps surrounded by active vocal spans.
+    var index = 0
+    while index < expanded.count {
+      if expanded[index] {
+        index += 1
+        continue
+      }
+
+      let gapStart = index
+      while index < expanded.count, !expanded[index] {
+        index += 1
+      }
+
+      let gapLength = index - gapStart
+      let hasActiveBefore = gapStart > 0 && expanded[gapStart - 1]
+      let hasActiveAfter = index < expanded.count && expanded[index]
+      if hasActiveBefore && hasActiveAfter && gapLength <= bridgedGapBins {
+        for fill in gapStart..<index {
+          expanded[fill] = true
+        }
+      }
+    }
+
+    return expanded
+  }
+
+  /// Builds strictly non-overlapping `CMTimeRange` volume ramps over `0..<totalDuration`.
+  public static func buildVolumeRamps(
+    totalDuration: TimeInterval,
+    rawVocalActiveBins: [Bool],
+    hasForegroundAudioTracks: Bool,
+    timescale: CMTimeScale = MergeConfiguration.compositionTimescale
+  ) -> (initialVolume: Float, ramps: [VolumeRampSegment]) {
+    guard totalDuration.isFinite, totalDuration > 0.05 else {
+      return (0.0, [])
+    }
+
+    let safeTimescale = max(1, timescale)
+    let totalTicks = max(2, Int64((totalDuration * Double(safeTimescale)).rounded()))
+    let fadeOutSeconds = min(endFadeOutDuration, max(0.15, totalDuration * 0.45))
+    let fadeOutTicks = max(1, min(totalTicks - 1, Int64((fadeOutSeconds * Double(safeTimescale)).rounded())))
+    let fadeOutStartTick = totalTicks - fadeOutTicks
+    let fadeInTicks = max(
+      1,
+      min(fadeOutStartTick, Int64((fadeInDuration * Double(safeTimescale)).rounded()))
+    )
+
+    if !hasForegroundAudioTracks {
+      let baseVolume = unduckedVolumeSilentMontage
+      var ramps: [VolumeRampSegment] = []
+      if fadeInTicks > 0 {
+        ramps.append(
+          makeRamp(
+            startTick: 0,
+            endTick: fadeInTicks,
+            startVolume: 0.0,
+            endVolume: baseVolume,
+            timescale: safeTimescale
+          )
+        )
+      }
+
+      if fadeOutStartTick > fadeInTicks {
+        ramps.append(
+          makeRamp(
+            startTick: fadeInTicks,
+            endTick: fadeOutStartTick,
+            startVolume: baseVolume,
+            endVolume: baseVolume,
+            timescale: safeTimescale
+          )
+        )
+      }
+
+      ramps.append(
+        makeRamp(
+          startTick: fadeOutStartTick,
+          endTick: totalTicks,
+          startVolume: baseVolume,
+          endVolume: 0.0,
+          timescale: safeTimescale
+        )
+      )
+      return (0.0, ramps)
+    }
+
+    let smoothed = smoothedVocalBins(from: rawVocalActiveBins)
+    let initialTargetVolume: Float
+    if smoothed.first == true {
+      initialTargetVolume = duckedVolume
+    } else {
+      initialTargetVolume = unduckedVolumeWithForegroundAudio
+    }
+
+    // Collect strictly increasing integer-tick keyframes up to fadeOutStartTick.
+    var keyframes: [(tick: Int64, volume: Float)] = [
+      (0, 0.0),
+      (fadeInTicks, initialTargetVolume),
+    ]
+
+    let attackTicks = max(1, Int64((duckAttackDuration * Double(safeTimescale)).rounded()))
+    let releaseTicks = max(1, Int64((duckReleaseDuration * Double(safeTimescale)).rounded()))
+
+    if !smoothed.isEmpty, fadeInTicks < fadeOutStartTick {
+      var previousState = smoothed[0]
+      for binIndex in 1..<smoothed.count {
+        let currentState = smoothed[binIndex]
+        if currentState == previousState {
+          continue
+        }
+
+        previousState = currentState
+        let transitionStart = Int64((Double(binIndex) * binDuration * Double(safeTimescale)).rounded())
+        guard transitionStart > keyframes[keyframes.count - 1].tick else {
+          continue
+        }
+
+        guard transitionStart < fadeOutStartTick else {
+          break
+        }
+
+        let currentLevel = keyframes[keyframes.count - 1].volume
+        if currentState {
+          let endTick = min(fadeOutStartTick, transitionStart + attackTicks)
+          if transitionStart > keyframes[keyframes.count - 1].tick {
+            keyframes.append((transitionStart, currentLevel))
+          }
+
+          if endTick > keyframes[keyframes.count - 1].tick {
+            keyframes.append((endTick, duckedVolume))
+          }
+        } else {
+          let endTick = min(fadeOutStartTick, transitionStart + releaseTicks)
+          if transitionStart > keyframes[keyframes.count - 1].tick {
+            keyframes.append((transitionStart, currentLevel))
+          }
+
+          if endTick > keyframes[keyframes.count - 1].tick {
+            keyframes.append((endTick, unduckedVolumeWithForegroundAudio))
+          }
+        }
+      }
+    }
+
+    let finalVolumeBeforeFade = keyframes[keyframes.count - 1].volume
+    if fadeOutStartTick > keyframes[keyframes.count - 1].tick {
+      keyframes.append((fadeOutStartTick, finalVolumeBeforeFade))
+    }
+
+    if totalTicks > keyframes[keyframes.count - 1].tick {
+      keyframes.append((totalTicks, 0.0))
+    }
+
+    var ramps: [VolumeRampSegment] = []
+    ramps.reserveCapacity(max(0, keyframes.count - 1))
+    for index in 0..<(keyframes.count - 1) {
+      let start = keyframes[index]
+      let end = keyframes[index + 1]
+      guard end.tick > start.tick else {
+        continue
+      }
+
+      ramps.append(
+        makeRamp(
+          startTick: start.tick,
+          endTick: end.tick,
+          startVolume: start.volume,
+          endVolume: end.volume,
+          timescale: safeTimescale
+        )
+      )
+    }
+
+    return (0.0, ramps)
+  }
+
+  private static func makeRamp(
+    startTick: Int64,
+    endTick: Int64,
+    startVolume: Float,
+    endVolume: Float,
+    timescale: CMTimeScale
+  ) -> VolumeRampSegment {
+    let startTime = CMTime(value: startTick, timescale: timescale)
+    let duration = CMTime(value: max(1, endTick - startTick), timescale: timescale)
+    return VolumeRampSegment(
+      timeRange: CMTimeRange(start: startTime, duration: duration),
+      startVolume: max(0.0, min(1.0, startVolume)),
+      endVolume: max(0.0, min(1.0, endVolume))
+    )
+  }
+}
+
+// MARK: - Foreground Vocal Activity Detector
+
+/// Sequential, low-memory foreground audio analyzer combining 16 kHz mono Float32 PCM loudness
+/// with Apple's `SoundAnalysis` classifier to drive automatic background music ducking.
+public nonisolated enum BackgroundMusicVocalDetector {
+  public struct ClipAudioInput: @unchecked Sendable {
+    public let asset: AVAsset
+    public let audioTrack: AVAssetTrack
+    public let sourceTimeRange: CMTimeRange
+    public let scaledSegments: [TimeScaledSegment]?
+    public let timelineRange: CMTimeRange
+    public let linearGain: Float
+
+    public init(
+      asset: AVAsset,
+      audioTrack: AVAssetTrack,
+      sourceTimeRange: CMTimeRange,
+      scaledSegments: [TimeScaledSegment]?,
+      timelineRange: CMTimeRange,
+      linearGain: Float
+    ) {
+      self.asset = asset
+      self.audioTrack = audioTrack
+      self.sourceTimeRange = sourceTimeRange
+      self.scaledSegments = scaledSegments
+      self.timelineRange = timelineRange
+      self.linearGain = linearGain
+    }
+  }
+
+  public static let audioSampleRate: Double = 16_000
+  public static let chunkSampleCount = 4096
+  public static let maxClipAnalysisDuration: TimeInterval = 120.0
+  public static let minimumSoundConfidence: Double = 0.18
+  public static let vocalNoiseGateDBFS: Double = -40.0
+  public static let loudForegroundDBFS: Double = -22.0
+
+  private static let vocalKeywords: [String] = [
+    "speech",
+    "talking",
+    "conversation",
+    "narration",
+    "babbling",
+    "child",
+    "kid",
+    "baby",
+    "laughter",
+    "laugh",
+    "giggle",
+    "chuckle",
+    "cheering",
+    "cheer",
+    "applause",
+    "clap",
+    "singing",
+    "sing",
+    "shout",
+    "yell",
+    "scream",
+    "crying",
+    "cry",
+    "gasp",
+  ]
+
+  public static func detectVocalActiveBins(
+    for clips: [ClipAudioInput],
+    totalDuration: TimeInterval
+  ) async throws -> [Bool] {
+    guard totalDuration.isFinite, totalDuration > 0, !clips.isEmpty else {
+      return []
+    }
+
+    let binCount = max(1, Int(ceil(totalDuration / BackgroundMusicDuckingPlanner.binDuration)))
+    var activeBins = Array(repeating: false, count: binCount)
+
+    for clip in clips {
+      try Task.checkCancellation()
+      try analyzeClip(clip, binCount: binCount, totalDuration: totalDuration, into: &activeBins)
+    }
+
+    return activeBins
+  }
+
+  static func isVocalClassification(identifier: String, confidence: Double) -> Bool {
+    guard confidence.isFinite, confidence >= minimumSoundConfidence else {
+      return false
+    }
+
+    let normalized = identifier.lowercased()
+    for keyword in vocalKeywords {
+      if normalized.contains(keyword) {
+        return true
+      }
+    }
+
+    return false
+  }
+
+  private static func analyzeClip(
+    _ clip: ClipAudioInput,
+    binCount: Int,
+    totalDuration: TimeInterval,
+    into activeBins: inout [Bool]
+  ) throws {
+    let timelineStart = max(0, clip.timelineRange.start.seconds)
+    let timelineEnd = min(totalDuration, max(timelineStart, clip.timelineRange.end.seconds))
+    guard timelineEnd > timelineStart + 0.01 else {
+      return
+    }
+
+    guard let reader = try? AVAssetReader(asset: clip.asset) else {
+      return
+    }
+
+    let sourceDuration = min(maxClipAnalysisDuration, max(0, clip.sourceTimeRange.duration.seconds))
+    guard sourceDuration > 0.05 else {
+      return
+    }
+
+    reader.timeRange = CMTimeRange(
+      start: clip.sourceTimeRange.start,
+      duration: CMTime(
+        seconds: sourceDuration,
+        preferredTimescale: MergeConfiguration.compositionTimescale
+      )
+    )
+
+    let outputSettings: [String: Any] = [
+      AVFormatIDKey: kAudioFormatLinearPCM,
+      AVSampleRateKey: audioSampleRate,
+      AVNumberOfChannelsKey: 1,
+      AVLinearPCMBitDepthKey: 32,
+      AVLinearPCMIsFloatKey: true,
+      AVLinearPCMIsNonInterleaved: false,
+      AVLinearPCMIsBigEndianKey: false,
+    ]
+    let trackOutput = AVAssetReaderTrackOutput(track: clip.audioTrack, outputSettings: outputSettings)
+    trackOutput.alwaysCopiesSampleData = false
+    guard reader.canAdd(trackOutput) else {
+      return
+    }
+
+    reader.add(trackOutput)
+    guard reader.startReading() else {
+      return
+    }
+
+    guard
+      let analysisFormat = AVAudioFormat(
+        commonFormat: .pcmFormatFloat32,
+        sampleRate: audioSampleRate,
+        channels: 1,
+        interleaved: false
+      )
+    else {
+      reader.cancelReading()
+      return
+    }
+
+    let analyzer = SNAudioStreamAnalyzer(format: analysisFormat)
+    let observer = VocalDuckingSoundObserver(
+      binCount: binCount,
+      timelineStart: timelineStart,
+      timelineEnd: timelineEnd,
+      scaledSegments: clip.scaledSegments
+    )
+    var hasSoundRequest = false
+    if let request = try? SNClassifySoundRequest(classifierIdentifier: .version1) {
+      request.windowDuration = CMTime(seconds: 0.75, preferredTimescale: 600)
+      request.overlapFactor = 0.5
+      if (try? analyzer.add(request, withObserver: observer)) != nil {
+        hasSoundRequest = true
+      }
+    }
+
+    let rmsSums = UnsafeMutablePointer<Double>.allocate(capacity: binCount)
+    let rmsCounts = UnsafeMutablePointer<Int>.allocate(capacity: binCount)
+    rmsSums.initialize(repeating: 0, count: binCount)
+    rmsCounts.initialize(repeating: 0, count: binCount)
+    defer {
+      rmsSums.deinitialize(count: binCount)
+      rmsSums.deallocate()
+      rmsCounts.deinitialize(count: binCount)
+      rmsCounts.deallocate()
+    }
+
+    var chunkBuffer: [Float] = []
+    chunkBuffer.reserveCapacity(chunkSampleCount)
+    var totalFramesProcessed: AVAudioFramePosition = 0
+    let gainScale = Double(max(0.0, min(1.0, clip.linearGain)))
+
+    let processChunk: ([Float], AVAudioFramePosition) -> Void = { samples, startFrame in
+      guard !samples.isEmpty else {
+        return
+      }
+
+      var sampleOffset = 0
+      while sampleOffset < samples.count {
+        let frameIndex = startFrame + AVAudioFramePosition(sampleOffset)
+        let sourceSeconds = Double(frameIndex) / audioSampleRate
+        let playbackOffset = Self.playbackOffset(
+          forSourceSeconds: sourceSeconds,
+          scaledSegments: clip.scaledSegments
+        )
+        let timelineSeconds = timelineStart + playbackOffset
+        if timelineSeconds <= timelineEnd {
+          let binIndex = min(
+            binCount - 1,
+            max(0, Int(floor(timelineSeconds / BackgroundMusicDuckingPlanner.binDuration)))
+          )
+          let remaining = samples.count - sampleOffset
+          let take = min(remaining, 512)
+          var sumSquares = 0.0
+          for local in 0..<take {
+            let scaled = Double(samples[sampleOffset + local]) * gainScale
+            sumSquares += scaled * scaled
+          }
+
+          rmsSums[binIndex] += sumSquares
+          rmsCounts[binIndex] += take
+        }
+
+        sampleOffset += 512
+      }
+
+      if hasSoundRequest {
+        let frameCount = AVAudioFrameCount(samples.count)
+        if let pcmBuffer = AVAudioPCMBuffer(pcmFormat: analysisFormat, frameCapacity: frameCount),
+          let channelData = pcmBuffer.floatChannelData?[0]
+        {
+          pcmBuffer.frameLength = frameCount
+          samples.withUnsafeBufferPointer { pointer in
+            if let base = pointer.baseAddress {
+              channelData.update(from: base, count: samples.count)
+            }
+          }
+          analyzer.analyze(pcmBuffer, atAudioFramePosition: startFrame)
+        }
+      }
+    }
+
+    withExtendedLifetime(observer) {
+      while reader.status == .reading {
+        if Task.isCancelled {
+          reader.cancelReading()
+          break
+        }
+
+        let didRead = autoreleasepool { () -> Bool in
+          guard let sampleBuffer = trackOutput.copyNextSampleBuffer() else {
+            return false
+          }
+
+          guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else {
+            return true
+          }
+
+          var length = 0
+          var dataPointer: UnsafeMutablePointer<Int8>?
+          let status = CMBlockBufferGetDataPointer(
+            blockBuffer,
+            atOffset: 0,
+            lengthAtOffsetOut: nil,
+            totalLengthOut: &length,
+            dataPointerOut: &dataPointer
+          )
+          guard status == kCMBlockBufferNoErr, let dataPointer, length >= MemoryLayout<Float>.size
+          else {
+            return true
+          }
+
+          let floatCount = length / MemoryLayout<Float>.size
+          dataPointer.withMemoryRebound(to: Float.self, capacity: floatCount) { floatPointer in
+            var index = 0
+            while index < floatCount {
+              let needed = chunkSampleCount - chunkBuffer.count
+              let available = floatCount - index
+              let copyCount = min(needed, available)
+              let slice = UnsafeBufferPointer(
+                start: floatPointer.advanced(by: index),
+                count: copyCount
+              )
+              chunkBuffer.append(contentsOf: slice)
+              index += copyCount
+
+              if chunkBuffer.count == chunkSampleCount {
+                processChunk(chunkBuffer, totalFramesProcessed)
+                totalFramesProcessed += AVAudioFramePosition(chunkBuffer.count)
+                chunkBuffer.removeAll(keepingCapacity: true)
+              }
+            }
+          }
+
+          return true
+        }
+
+        if !didRead {
+          break
+        }
+      }
+
+      if !Task.isCancelled && !chunkBuffer.isEmpty {
+        processChunk(chunkBuffer, totalFramesProcessed)
+        chunkBuffer.removeAll(keepingCapacity: false)
+      }
+
+      if hasSoundRequest {
+        analyzer.completeAnalysis()
+        analyzer.removeAllRequests()
+      }
+    }
+
+    if reader.status == .reading {
+      reader.cancelReading()
+    }
+
+    try Task.checkCancellation()
+
+    let vocalClassificationBins = observer.snapshotFlags()
+    for index in 0..<binCount {
+      let count = rmsCounts[index]
+      guard count > 0 else {
+        continue
+      }
+
+      let rms = sqrt(rmsSums[index] / Double(count))
+      let dbfs = 20.0 * log10(max(1e-6, rms))
+      if dbfs >= loudForegroundDBFS {
+        activeBins[index] = true
+      } else if vocalClassificationBins[index] && dbfs >= vocalNoiseGateDBFS {
+        activeBins[index] = true
+      }
+    }
+  }
+
+  fileprivate static func playbackOffset(
+    forSourceSeconds sourceSeconds: TimeInterval,
+    scaledSegments: [TimeScaledSegment]?
+  ) -> TimeInterval {
+    guard let scaledSegments, !scaledSegments.isEmpty else {
+      return max(0, sourceSeconds)
+    }
+
+    return TimeScaledSegment.targetOffset(forSourceOffset: sourceSeconds, in: scaledSegments)
+  }
+}
+
+private nonisolated final class VocalDuckingSoundObserver: NSObject, SNResultsObserving,
+  @unchecked Sendable
+{
+  private let lock = NSLock()
+  private let binCount: Int
+  private let timelineStart: TimeInterval
+  private let timelineEnd: TimeInterval
+  private let scaledSegments: [TimeScaledSegment]?
+  private var flags: [Bool]
+
+  init(
+    binCount: Int,
+    timelineStart: TimeInterval,
+    timelineEnd: TimeInterval,
+    scaledSegments: [TimeScaledSegment]?
+  ) {
+    self.binCount = max(1, binCount)
+    self.timelineStart = timelineStart
+    self.timelineEnd = timelineEnd
+    self.scaledSegments = scaledSegments
+    self.flags = Array(repeating: false, count: max(1, binCount))
+    super.init()
+  }
+
+  func request(_ request: SNRequest, didProduce result: SNResult) {
+    guard let classificationResult = result as? SNClassificationResult else {
+      return
+    }
+
+    let hasVocal = classificationResult.classifications.contains { classification in
+      return BackgroundMusicVocalDetector.isVocalClassification(
+        identifier: classification.identifier,
+        confidence: classification.confidence
+      )
+    }
+    guard hasVocal else {
+      return
+    }
+
+    let range = classificationResult.timeRange
+    let startSource = max(0, range.start.seconds)
+    let endSource = max(startSource, range.end.seconds)
+    let startPlayback = BackgroundMusicVocalDetector.playbackOffset(
+      forSourceSeconds: startSource,
+      scaledSegments: scaledSegments
+    )
+    let endPlayback = max(
+      startPlayback,
+      BackgroundMusicVocalDetector.playbackOffset(
+        forSourceSeconds: endSource,
+        scaledSegments: scaledSegments
+      )
+    )
+    let outputStart = min(timelineEnd, timelineStart + startPlayback)
+    let outputEnd = min(timelineEnd, max(outputStart, timelineStart + endPlayback))
+    guard outputEnd >= timelineStart else {
+      return
+    }
+
+    let firstIndex = max(
+      0,
+      Int(floor(outputStart / BackgroundMusicDuckingPlanner.binDuration))
+    )
+    let lastIndex = min(
+      binCount - 1,
+      Int(floor(max(outputStart, outputEnd - 0.0001) / BackgroundMusicDuckingPlanner.binDuration))
+    )
+    guard firstIndex <= lastIndex else {
+      return
+    }
+
+    lock.withLock {
+      for index in firstIndex...lastIndex {
+        flags[index] = true
+      }
+    }
+  }
+
+  func request(_ request: SNRequest, didFailWithError error: Error) {
+    // Gracefully fall back to RMS foreground loudness detection.
+  }
+
+  func requestDidComplete(_ request: SNRequest) {
+    // No action needed.
+  }
+
+  func snapshotFlags() -> [Bool] {
+    return lock.withLock {
+      return flags
+    }
+  }
+}

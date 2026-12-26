@@ -78,6 +78,11 @@ struct ShareExtensionView: View {
         viewModel.handlePickedVideos(results)
       }
     }
+    .sheet(isPresented: $viewModel.isShowingAudioFilePicker) {
+      AudioFilePickerView { pickedURL in
+        viewModel.handlePickedAudioFile(pickedURL)
+      }
+    }
     .sheet(isPresented: $viewModel.isShowingMontagePreview) {
       MontagePreviewView(
         inputs: viewModel.previewInputs,
@@ -246,8 +251,10 @@ struct ShareExtensionView: View {
         } else if let mergePhase = viewModel.mergePhase {
           mergingProgressContent(phase: mergePhase)
         } else {
-          VStack(spacing: 10) {
+          VStack(spacing: 8) {
             highlightModeRow
+            Divider()
+            backgroundMusicRow
             Divider()
             autoTrimToggleRow
             mergeActionButton
@@ -315,6 +322,99 @@ struct ShareExtensionView: View {
       .labelsHidden()
       .tint(.accentColor)
       .disabled(viewModel.isInteractionDisabled)
+    }
+    .frame(minHeight: 44)
+  }
+
+  private var backgroundMusicSubtitle: String {
+    if viewModel.isImportingAudioFile {
+      return "Loading audio file…"
+    } else if viewModel.backgroundMusicForMerge.isEnabled {
+      return "Auto-ducks under voices"
+    } else {
+      return "Off"
+    }
+  }
+
+  private var backgroundMusicRow: some View {
+    HStack(alignment: .center, spacing: 10) {
+      Image(systemName: "music.note")
+        .font(.body.weight(.semibold))
+        .foregroundStyle(Color.accentColor)
+        .frame(width: 24, height: 24)
+        .accessibilityHidden(true)
+
+      VStack(alignment: .leading, spacing: 1) {
+        HStack(spacing: 6) {
+          Text("Background Music")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.primary)
+
+          if viewModel.isImportingAudioFile {
+            ProgressView()
+              .controlSize(.mini)
+          }
+        }
+
+        Text(backgroundMusicSubtitle)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+
+      Spacer(minLength: 8)
+
+      Menu {
+        Button {
+          viewModel.setBackgroundMusicForMerge(.none)
+        } label: {
+          if !viewModel.backgroundMusicForMerge.isEnabled {
+            Label("None", systemImage: "checkmark")
+          } else {
+            Text("None")
+          }
+        }
+
+        Section("Built-In Moods") {
+          ForEach(BuiltInMusicMood.allCases) { mood in
+            Button {
+              viewModel.setBackgroundMusicForMerge(.builtIn(mood))
+            } label: {
+              if viewModel.backgroundMusicForMerge == .builtIn(mood) {
+                Label(mood.displayName, systemImage: "checkmark")
+              } else {
+                Text(mood.displayName)
+              }
+            }
+          }
+        }
+
+        Section {
+          if case .customFile(_, let name) = viewModel.backgroundMusicForMerge {
+            Label(name, systemImage: "checkmark")
+          }
+
+          Button {
+            viewModel.presentAudioFilePicker()
+          } label: {
+            Label("Choose Audio File…", systemImage: "folder")
+          }
+        }
+      } label: {
+        HStack(spacing: 4) {
+          Text(viewModel.backgroundMusicForMerge.displayName)
+            .font(.subheadline)
+            .lineLimit(1)
+            .truncationMode(.middle)
+
+          Image(systemName: "chevron.up.chevron.down")
+            .font(.caption2.weight(.semibold))
+        }
+        .foregroundStyle(Color.accentColor)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+      }
+      .disabled(viewModel.isInteractionDisabled)
+      .accessibilityLabel("Background Music, \(viewModel.backgroundMusicForMerge.displayName)")
     }
     .frame(minHeight: 44)
   }

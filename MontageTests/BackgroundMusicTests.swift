@@ -1,0 +1,534 @@
+import AVFoundation
+import CoreGraphics
+import CoreMedia
+import Foundation
+import Testing
+
+@testable import Montage
+
+@Suite("BackgroundMusicBed")
+struct BackgroundMusicTests {
+
+  @Test("Built-in moods synthesize valid loopable 16s PCM16 WAV files and reuse cache")
+  func builtInMoodsSynthesizeValidLoopableWaveFilesAndReuseCache() async throws {
+    let cacheDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("montage-music-cache-test-\(UUID().uuidString)", isDirectory: true)
+    defer {
+      try? FileManager.default.removeItem(at: cacheDir)
+    }
+
+    let library = BackgroundMusicLibrary(cacheDirectoryURL: cacheDir)
+
+    for mood in BuiltInMusicMood.allCases {
+      expectValidUserFacingCopy(mood.displayName)
+
+      let url = try library.audioFileURL(for: mood)
+      #expect(FileManager.default.fileExists(atPath: url.path))
+
+      let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+      let firstModDate = attributes[.modificationDate] as? Date
+      let firstSize = (attributes[.size] as? NSNumber)?.int64Value ?? 0
+      #expect(firstSize > 500_000)
+
+      // Repeat call hits cache without rewriting the file.
+      let cachedURL = try library.audioFileURL(for: mood)
+      #expect(cachedURL == url)
+      let cachedAttributes = try FileManager.default.attributesOfItem(atPath: cachedURL.path)
+      #expect((cachedAttributes[.modificationDate] as? Date) == firstModDate)
+
+      let asset = AVURLAsset(url: url)
+      let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+      let duration = try await asset.load(.duration)
+      #expect(!audioTracks.isEmpty)
+      #expect(abs(duration.seconds - BackgroundMusicLibrary.loopDurationSeconds) <= 0.05)
+
+      let samples = try Self.readMonoFloatSamples(from: asset, audioTrack: audioTracks[0])
+      #expect(samples.count > 100_000)
+      let rms = Self.rmsLevel(of: samples)
+      #expect(rms > 0.02)
+
+      // Crossfaded loop edge stays smooth between the final sample and opening sample.
+      if let first = samples.first, let last = samples.last {
+        #expect(abs(first - last) < 0.25)
+      }
+    }
+  }
+
+  @Test("Ducking planner pre-rolls, bridges short gaps, fades out, and produces non-overlapping ramps")
+  func duckingPlannerPreRollsBridgesShortGapsAndBuildsNonOverlappingRamps() {
+    // 1. Silent/photo-only montage uses higher bed volume + fade-in + 1.5s fade-out.
+    let silentPlan = BackgroundMusicDuckingPlanner.buildVolumeRamps(
+      totalDuration: 8.0,
+      rawVocalActiveBins: [],
+      hasForegroundAudioTracks: false
+    )
+    #expect(silentPlan.initialVolume == 0.0)
+    #expect(!silentPlan.ramps.isEmpty)
+    if let first = silentPlan.ramps.first, let last = silentPlan.ramps.last {
+      #expect(first.startVolume == 0.0)
+      #expect(abs(first.endVolume - BackgroundMusicDuckingPlanner.unduckedVolumeSilentMontage) < 0.001)
+      #expect(last.endVolume == 0.0)
+      #expect(abs(last.timeRange.duration.seconds - BackgroundMusicDuckingPlanner.endFadeOutDuration) < 0.05)
+    }
+
+    Self.expectStrictlyNonOverlapping(silentPlan.ramps)
+
+    // 2. Vocal-active montage: 40 bins = 10.0s.
+    // Speech at bins 12...15 (3.0...4.0s) and 19...22 (4.75...5.75s) -> gap of 3 bins (< 1.0s) bridges!
+    var vocalBins = Array(repeating: false, count: 40)
+    for index in 12...15 {
+      vocalBins[index] = true
+    }
+
+    for index in 19...22 {
+      vocalBins[index] = true
+    }
+
+    let smoothed = BackgroundMusicDuckingPlanner.smoothedVocalBins(from: vocalBins)
+    #expect(smoothed[11] == true) // pre-roll
+    #expect(smoothed[16] == true) // bridged gap / hold
+    #expect(smoothed[18] == true) // bridged gap
+    #expect(smoothed[25] == true) // hold after speech
+    #expect(smoothed[0] == false)
+    #expect(smoothed[35] == false)
+
+    let duckedPlan = BackgroundMusicDuckingPlanner.buildVolumeRamps(
+      totalDuration: 10.0,
+      rawVocalActiveBins: vocalBins,
+      hasForegroundAudioTracks: true
+    )
+    #expect(!duckedPlan.ramps.isEmpty)
+    Self.expectStrictlyNonOverlapping(duckedPlan.ramps)
+
+    let minEndVolume = duckedPlan.ramps.map(\.endVolume).min() ?? 1.0
+    let maxEndVolume = duckedPlan.ramps.map(\.endVolume).max() ?? 0.0
+    #expect(minEndVolume == 0.0)
+    #expect(abs(maxEndVolume - BackgroundMusicDuckingPlanner.unduckedVolumeWithForegroundAudio) < 0.001)
+    #expect(
+      duckedPlan.ramps.contains { ramp in
+        return abs(ramp.endVolume - BackgroundMusicDuckingPlanner.duckedVolume) < 0.001
+      }
+    )
+
+    if let last = duckedPlan.ramps.last {
+      #expect(last.endVolume == 0.0)
+      #expect(abs(last.timeRange.end.seconds - 10.0) < 0.02)
+    }
+  }
+
+  @Test("End-to-end merge and preview mix looped custom and built-in music beds, duck loud vocals, and fade out")
+  func endToEndMergeAndPreviewMixBackgroundMusicLoopDuckAndFadeOut() async throws {
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("montage-music-e2e-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer {
+      try? FileManager.default.removeItem(at: tempDir)
+    }
+
+    // 4s silent video clip + 5s video clip with loud middle burst (1.5s...3.5s) = 9s total.
+    let silentClipURL = tempDir.appendingPathComponent("silent.mov")
+    let loudClipURL = tempDir.appendingPathComponent("vocal_burst.mov")
+    let customBedURL = tempDir.appendingPathComponent("short_bed.wav")
+    let exportedURL = tempDir.appendingPathComponent("merged_with_music.mov")
+
+    try await Self.writeSyntheticVideo(to: silentClipURL, durationSeconds: 4.0, loudRange: nil)
+    try await Self.writeSyntheticVideo(
+      to: loudClipURL,
+      durationSeconds: 5.0,
+      loudRange: 1.5...3.5
+    )
+
+    // Write a short 2.0s constant 220 Hz sine bed so multi-loop coverage across 9s is exercised.
+    let sampleRate = 32_000
+    let bedSamples = (0..<(sampleRate * 2)).map { index -> Float in
+      let t = Double(index) / Double(sampleRate)
+      return Float(0.75 * sin(2.0 * .pi * 220.0 * t))
+    }
+    let bedData = BackgroundMusicLibrary.encodeWavePCM16(samples: bedSamples, sampleRate: sampleRate)
+    try bedData.write(to: customBedURL, options: [.atomic])
+
+    let clip1 = ClipItem(
+      fileURL: silentClipURL,
+      duration: 4.0,
+      naturalSize: CGSize(width: 160, height: 160)
+    )
+    let clip2 = ClipItem(
+      fileURL: loudClipURL,
+      duration: 5.0,
+      naturalSize: CGSize(width: 160, height: 160)
+    )
+
+    let customConfig = MergeConfiguration(
+      backgroundMusic: .customFile(url: customBedURL, displayName: "Short Bed")
+    )
+    let engine = VideoMergeEngine()
+
+    let passthrough = try await engine.canUsePassthroughExport(
+      clips: [clip1, clip2],
+      configuration: customConfig
+    )
+    #expect(passthrough == false)
+
+    // Live preview composition exposes the music track and audioMix.
+    let preview = try await engine.makePreviewComposition(
+      clips: [clip1, clip2],
+      configuration: customConfig
+    )
+    let previewAudioTracks = try await preview.composition.loadTracks(withMediaType: .audio)
+    #expect(previewAudioTracks.count >= 2)
+    #expect(preview.audioMix != nil)
+    #expect((preview.audioMix?.inputParameters.count ?? 0) >= 2)
+
+    // Export with custom looped bed and verify audible bed + loud middle + faded tail.
+    let duration = try await engine.mergeToFile(
+      clips: [clip1, clip2],
+      configuration: customConfig,
+      outputURL: exportedURL
+    )
+    #expect(abs(duration - 9.0) <= 0.15)
+
+    let exportedAsset = AVURLAsset(url: exportedURL)
+    let exportedAudioTracks = try await exportedAsset.loadTracks(withMediaType: .audio)
+    #expect(!exportedAudioTracks.isEmpty)
+
+    let outputSamples = try Self.readMonoFloatSamples(
+      from: exportedAsset,
+      audioTrack: exportedAudioTracks[0],
+      sampleRate: 16_000
+    )
+    let bedWindowRMS = Self.rmsLevel(of: outputSamples, startSeconds: 1.0, endSeconds: 3.0, sampleRate: 16_000)
+    let middleWindowRMS = Self.rmsLevel(of: outputSamples, startSeconds: 6.0, endSeconds: 7.0, sampleRate: 16_000)
+    let tailWindowRMS = Self.rmsLevel(of: outputSamples, startSeconds: 8.75, endSeconds: 8.98, sampleRate: 16_000)
+
+    #expect(bedWindowRMS > 0.03)
+    #expect(middleWindowRMS > bedWindowRMS * 1.5)
+    #expect(tailWindowRMS < bedWindowRMS * 0.25)
+
+    // Also verify built-in procedural mood exports cleanly on a silent montage.
+    let builtInURL = tempDir.appendingPathComponent("merged_builtin.mov")
+    let builtInConfig = MergeConfiguration(
+      backgroundMusic: .builtIn(.warmAcoustic)
+    )
+    let builtInDuration = try await engine.mergeToFile(
+      clips: [clip1, clip1],
+      configuration: builtInConfig,
+      outputURL: builtInURL
+    )
+    #expect(abs(builtInDuration - 8.0) <= 0.15)
+  }
+
+  // MARK: - Helpers
+
+  private static func expectStrictlyNonOverlapping(_ ramps: [BackgroundMusicDuckingPlanner.VolumeRampSegment]) {
+    for index in 0..<ramps.count {
+      let current = ramps[index]
+      #expect(CMTimeCompare(current.timeRange.duration, .zero) > 0)
+      if index > 0 {
+        let previous = ramps[index - 1]
+        #expect(CMTimeCompare(previous.timeRange.end, current.timeRange.start) <= 0)
+      }
+    }
+  }
+
+  private static func readMonoFloatSamples(
+    from asset: AVAsset,
+    audioTrack: AVAssetTrack,
+    sampleRate: Double = 16_000
+  ) throws -> [Float] {
+    let reader = try AVAssetReader(asset: asset)
+    let settings: [String: Any] = [
+      AVFormatIDKey: kAudioFormatLinearPCM,
+      AVSampleRateKey: sampleRate,
+      AVNumberOfChannelsKey: 1,
+      AVLinearPCMBitDepthKey: 32,
+      AVLinearPCMIsFloatKey: true,
+      AVLinearPCMIsNonInterleaved: false,
+      AVLinearPCMIsBigEndianKey: false,
+    ]
+    let output = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: settings)
+    reader.add(output)
+    #expect(reader.startReading())
+
+    var samples: [Float] = []
+    while let sampleBuffer = output.copyNextSampleBuffer() {
+      guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else {
+        continue
+      }
+
+      var length = 0
+      var pointer: UnsafeMutablePointer<Int8>?
+      guard
+        CMBlockBufferGetDataPointer(
+          blockBuffer,
+          atOffset: 0,
+          lengthAtOffsetOut: nil,
+          totalLengthOut: &length,
+          dataPointerOut: &pointer
+        ) == kCMBlockBufferNoErr,
+        let pointer
+      else {
+        continue
+      }
+
+      let count = length / MemoryLayout<Float>.size
+      pointer.withMemoryRebound(to: Float.self, capacity: count) { floatPointer in
+        let slice = UnsafeBufferPointer(start: floatPointer, count: count)
+        samples.append(contentsOf: slice)
+      }
+    }
+
+    return samples
+  }
+
+  private static func rmsLevel(of samples: [Float]) -> Double {
+    guard !samples.isEmpty else {
+      return 0.0
+    }
+
+    var sumSquares = 0.0
+    for sample in samples {
+      let value = Double(sample)
+      sumSquares += value * value
+    }
+
+    return sqrt(sumSquares / Double(samples.count))
+  }
+
+  private static func rmsLevel(
+    of samples: [Float],
+    startSeconds: TimeInterval,
+    endSeconds: TimeInterval,
+    sampleRate: Double
+  ) -> Double {
+    let startIndex = max(0, min(samples.count, Int((startSeconds * sampleRate).rounded())))
+    let endIndex = max(startIndex, min(samples.count, Int((endSeconds * sampleRate).rounded())))
+    guard startIndex < endIndex else {
+      return 0.0
+    }
+
+    return rmsLevel(of: Array(samples[startIndex..<endIndex]))
+  }
+
+  private static func writeSyntheticVideo(
+    to outputURL: URL,
+    durationSeconds: TimeInterval,
+    loudRange: ClosedRange<TimeInterval>?
+  ) async throws {
+    let width = 160
+    let height = 160
+    let fps: Int32 = 10
+    let totalFrames = Int((durationSeconds * Double(fps)).rounded())
+    let sampleRate = 16_000
+    let samplesPerFrame = sampleRate / Int(fps)
+
+    let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
+    let videoInput = AVAssetWriterInput(
+      mediaType: .video,
+      outputSettings: [
+        AVVideoCodecKey: AVVideoCodecType.h264,
+        AVVideoWidthKey: width,
+        AVVideoHeightKey: height,
+      ]
+    )
+    videoInput.expectsMediaDataInRealTime = false
+    let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+      assetWriterInput: videoInput,
+      sourcePixelBufferAttributes: [
+        kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA),
+        kCVPixelBufferWidthKey as String: width,
+        kCVPixelBufferHeightKey as String: height,
+      ]
+    )
+    writer.add(videoInput)
+
+    let audioInput = AVAssetWriterInput(
+      mediaType: .audio,
+      outputSettings: [
+        AVFormatIDKey: kAudioFormatLinearPCM,
+        AVSampleRateKey: sampleRate,
+        AVNumberOfChannelsKey: 1,
+        AVLinearPCMBitDepthKey: 16,
+        AVLinearPCMIsFloatKey: false,
+        AVLinearPCMIsNonInterleaved: false,
+        AVLinearPCMIsBigEndianKey: false,
+      ]
+    )
+    audioInput.expectsMediaDataInRealTime = false
+    writer.add(audioInput)
+
+    #expect(writer.startWriting())
+    writer.startSession(atSourceTime: .zero)
+
+    var sampleOffset = 0
+    for frameIndex in 0..<totalFrames {
+      while !videoInput.isReadyForMoreMediaData {
+        try await Task.sleep(nanoseconds: 2_000_000)
+      }
+
+      if let buffer = makePixelBuffer(width: width, height: height) {
+        adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(frameIndex), timescale: fps))
+      }
+
+      while !audioInput.isReadyForMoreMediaData {
+        try await Task.sleep(nanoseconds: 2_000_000)
+      }
+
+      let timeSeconds = Double(frameIndex) / Double(fps)
+      let isLoud: Bool
+      if let loudRange {
+        isLoud = loudRange.contains(timeSeconds)
+      } else {
+        isLoud = false
+      }
+
+      if let sampleBuffer = makeAudioBuffer(
+        sampleRate: sampleRate,
+        startSample: sampleOffset,
+        sampleCount: samplesPerFrame,
+        isLoud: isLoud
+      ) {
+        audioInput.append(sampleBuffer)
+      }
+
+      sampleOffset += samplesPerFrame
+    }
+
+    videoInput.markAsFinished()
+    audioInput.markAsFinished()
+
+    await withCheckedContinuation { continuation in
+      writer.finishWriting {
+        continuation.resume()
+      }
+    }
+
+    if writer.status != .completed {
+      throw writer.error ?? VideoMergeError.exportFailed("Synthetic music test video failed")
+    }
+  }
+
+  private static func makePixelBuffer(width: Int, height: Int) -> CVPixelBuffer? {
+    var pixelBuffer: CVPixelBuffer?
+    guard
+      CVPixelBufferCreate(
+        kCFAllocatorDefault,
+        width,
+        height,
+        kCVPixelFormatType_32BGRA,
+        nil,
+        &pixelBuffer
+      ) == kCVReturnSuccess,
+      let pixelBuffer
+    else {
+      return nil
+    }
+
+    CVPixelBufferLockBaseAddress(pixelBuffer, [])
+    defer {
+      CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
+    }
+
+    if let base = CVPixelBufferGetBaseAddress(pixelBuffer) {
+      let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+      memset(base, 40, bytesPerRow * height)
+    }
+
+    return pixelBuffer
+  }
+
+  private static func makeAudioBuffer(
+    sampleRate: Int,
+    startSample: Int,
+    sampleCount: Int,
+    isLoud: Bool
+  ) -> CMSampleBuffer? {
+    var asbd = AudioStreamBasicDescription(
+      mSampleRate: Float64(sampleRate),
+      mFormatID: kAudioFormatLinearPCM,
+      mFormatFlags: kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked,
+      mBytesPerPacket: 2,
+      mFramesPerPacket: 1,
+      mBytesPerFrame: 2,
+      mChannelsPerFrame: 1,
+      mBitsPerChannel: 16,
+      mReserved: 0
+    )
+
+    var formatDescription: CMAudioFormatDescription?
+    guard
+      CMAudioFormatDescriptionCreate(
+        allocator: kCFAllocatorDefault,
+        asbd: &asbd,
+        layoutSize: 0,
+        layout: nil,
+        magicCookieSize: 0,
+        magicCookie: nil,
+        extensions: nil,
+        formatDescriptionOut: &formatDescription
+      ) == noErr,
+      let formatDescription
+    else {
+      return nil
+    }
+
+    var samples = [Int16](repeating: 0, count: sampleCount)
+    if isLoud {
+      for index in 0..<sampleCount {
+        let t = Double(startSample + index) / Double(sampleRate)
+        samples[index] = Int16(24_000.0 * sin(2.0 * .pi * 660.0 * t))
+      }
+    }
+
+    let dataSize = sampleCount * MemoryLayout<Int16>.size
+    var blockBuffer: CMBlockBuffer?
+    guard
+      CMBlockBufferCreateWithMemoryBlock(
+        allocator: kCFAllocatorDefault,
+        memoryBlock: nil,
+        blockLength: dataSize,
+        blockAllocator: kCFAllocatorDefault,
+        customBlockSource: nil,
+        offsetToData: 0,
+        dataLength: dataSize,
+        flags: 0,
+        blockBufferOut: &blockBuffer
+      ) == kCMBlockBufferNoErr,
+      let blockBuffer
+    else {
+      return nil
+    }
+
+    let copyStatus = samples.withUnsafeBytes { bytes -> OSStatus in
+      guard let base = bytes.baseAddress else {
+        return kCMBlockBufferBadOffsetParameterErr
+      }
+
+      return CMBlockBufferReplaceDataBytes(
+        with: base,
+        blockBuffer: blockBuffer,
+        offsetIntoDestination: 0,
+        dataLength: dataSize
+      )
+    }
+    guard copyStatus == kCMBlockBufferNoErr else {
+      return nil
+    }
+
+    var sampleBuffer: CMSampleBuffer?
+    let pts = CMTime(value: Int64(startSample), timescale: CMTimeScale(sampleRate))
+    let status = CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+      allocator: kCFAllocatorDefault,
+      dataBuffer: blockBuffer,
+      formatDescription: formatDescription,
+      sampleCount: sampleCount,
+      presentationTimeStamp: pts,
+      packetDescriptions: nil,
+      sampleBufferOut: &sampleBuffer
+    )
+    if status == noErr {
+      return sampleBuffer
+    } else {
+      return nil
+    }
+  }
+}

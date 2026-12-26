@@ -157,7 +157,14 @@ struct AppSettingsTests {
     #expect(snapshot.withAutoTrimEnabled(false).dateAndLocationStampsEnabled == true)
     #expect(snapshot.withAutoTrimEnabled(false).highlightMode == .threeSeconds)
     #expect(snapshot.withHighlightMode(.fiveSeconds).highlightMode == .fiveSeconds)
-    #expect(MergeConfiguration(highlightMode: .fiveSeconds).highlightMode == .fiveSeconds)
+    #expect(snapshot.withBackgroundMusic(.builtIn(.gentlePiano)).backgroundMusic == .builtIn(.gentlePiano))
+    #expect(
+      MergeConfiguration(backgroundMusic: .builtIn(.sunnyUpbeat))
+        .backgroundMusic == .builtIn(.sunnyUpbeat)
+    )
+    #expect(
+      MergeConfiguration(highlightMode: .fiveSeconds).highlightMode == .fiveSeconds
+    )
     #expect(snapshot.transitionStyle == .dipToBlack)
     #expect(snapshot.blurredBackgroundFillEnabled == false)
     #expect(snapshot.dateAndLocationStampsEnabled == true)
@@ -216,6 +223,25 @@ struct AppSettingsTests {
       expectValidUserFacingCopy(mode.displayName)
       expectValidUserFacingCopy(mode.shortLabel)
     }
+
+    #expect(
+      BuiltInMusicMood.allCases == [.warmAcoustic, .sunnyUpbeat, .gentlePiano, .calmAmbient]
+    )
+    for mood in BuiltInMusicMood.allCases {
+      #expect(mood.id == mood.rawValue)
+      expectValidUserFacingCopy(mood.displayName)
+    }
+
+    #expect(BackgroundMusicSelection.none.isEnabled == false)
+    #expect(BackgroundMusicSelection.none.displayName == "None")
+    #expect(BackgroundMusicSelection.builtIn(.warmAcoustic).isEnabled == true)
+    #expect(BackgroundMusicSelection.builtIn(.warmAcoustic).displayName == "Warm Acoustic")
+    #expect(
+      BackgroundMusicSelection.customFile(
+        url: URL(fileURLWithPath: "/tmp/song.m4a"),
+        displayName: "Summer Track"
+      ).displayName == "Summer Track"
+    )
   }
 
   @Test("ClipOrder.sorted orders timestamped clips oldest-first, breaks ties stably, and trails untimestamped clips")

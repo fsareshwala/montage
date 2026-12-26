@@ -282,14 +282,14 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   records remain).
 - Emits 9 user properties (`pref_clip_order`, `pref_transition_style`, `pref_blurred_fill`,
   `pref_stamps_enabled`, `pref_auto_trim`, `pref_trim_interval`, `pref_highlight_mode`,
-  `pref_source_cleanup`, `photo_auth_status`) and 25 events covering host
+  `pref_source_cleanup`, `photo_auth_status`) and 26 events covering host
   screens/settings/direct-merge/access/rating/links, sheet opens/origins/timings/dismissals
   (including `static_photo_count` and `highlight_mode`), warnings
   (`orientation`, `heavy_trim`, `single_clip_trim`), clip
-  curation/trimming/previews/Highlight Mode/Auto-Trim, merge starts/outcomes (preset tiers
-  `passthrough` / `highest_quality` / `1080p`, passthrough eligibility/fallback, latency, trimmed
-  duration, blurred-fill state, stamps state, manually trimmed clip count, date/location booleans
-  without timestamps/GPS), source cleanup, and sanitized error categories.
+  curation/trimming/previews/Highlight Mode/Background Music/Auto-Trim, merge starts/outcomes
+  (preset tiers `passthrough` / `highest_quality` / `1080p`, passthrough eligibility/fallback,
+  latency, trimmed duration, blurred-fill state, stamps state, manually trimmed clip count,
+  date/location booleans without timestamps/GPS), source cleanup, and sanitized error categories.
 - `Shared/PrivacyInfo.xcprivacy` declares unlinked analytics (`ProductInteraction`,
   `CoarseLocation`, `DeviceID`, `PerformanceData`, `OtherDiagnosticData`) and Required Reason APIs
   (`UserDefaults`, `FileTimestamp`, `SystemBootTime`), mirrored in `PRIVACY.md`,
@@ -316,7 +316,7 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   (`AppSettingsTests.swift`, `AnalyticsTests.swift`, `ShareExtensionViewModelTests.swift`),
   `MontageUITests/HostAppUITests.swift`.
 
-### 11. Static Photos with Ken Burns Motion & Smart Highlight Mode
+### 11. Static Photos with Ken Burns Motion, Smart Highlight Mode, & Background Music with Auto-Ducking
 
 - Every user can mix static photos into montages (`VideoLibraryPickerView` always configures
   `.any(of: [.videos, .livePhotos, .images])`; fixed `4.0`-second slide duration, no extra
@@ -348,14 +348,32 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
     **Reset Trim** restores the active highlight window. Highlight-trimmed video rows display a
     tinted `sparkles` `0:XX–0:YY` badge, bypass passthrough, update live previews/trim sheets, and
     enable **Trim and Save** on single clips.
+- **Background Music Bed with Auto-Ducking (`BackgroundMusicSelection`: `None` [Default], 4 built-in moods, or custom audio file):**
+  - Per-merge control in the Share Sheet docked bottom bar between **Highlight Mode** and
+    **Auto-Trim** (no persistent Host App default). Users can pick `None`, one of 4 royalty-free
+    ambient moods (*Warm Acoustic*, *Sunny Upbeat*, *Gentle Piano*, *Calm Ambient*), or
+    **Choose Audio File…** via `AudioFilePickerView` (`UIDocumentPickerViewController` for
+    `UTType.audio`, copied safely into `MontageInput/Music-<UUID>/` with active session heartbeat
+    protection and deleted automatically when replaced, completed, or dismissed).
+  - `BackgroundMusicLibrary` procedurally synthesizes 16-second loopable mono 32 kHz PCM16 `.wav`
+    beds once on-device into `MontageMusicCache` (excluded from iCloud backups) with 25 ms loop-edge
+    crossfades so zero large bundled audio assets are shipped.
+  - `BackgroundMusicVocalDetector` streams foreground audio sequentially (16 kHz mono Float32
+    PCM + `SNClassifySoundRequest` v1) to detect speech, laughter, cheering, and loud foreground
+    audio. `BackgroundMusicDuckingPlanner` builds strictly non-overlapping `AVAudioMix` volume
+    ramps with `0.25s` fade-in, `0.25s` pre-roll ducking (`0.22` -> `0.065`), `0.75s` hold, `1.0s`
+    gap bridging, `0.60s` release, and a clean `1.5s` end fade-out (rising to `0.35` on silent or
+    photo-only montages). Enabling Background Music bypasses passthrough and updates live
+    `MontagePreviewView` playback.
 - **Rationale:** Lets parents mix still photos or automatically surface the best moments from longer
   clips without manual timelines or leaving the Share Sheet.
 - **Files:** `Montage/` (`ContentView.swift`, `PrivacyPolicyView.swift`), `Shared/` (`AppSettings.swift`,
-  `VideoLibraryPickerView.swift`, `ClipItem.swift`, `SmartHighlightAnalyzer.swift`,
-  `MediaCompatibility.swift`, `BlurredFillVideoCompositor.swift`, `ClipPreviewViewController.swift`,
-  `MontagePreviewView.swift`, `ClipListRowViews.swift`, `ClipTrimView.swift`,
-  `VideoMergeEngine.swift`, `ShareExtensionViewModel.swift`, `ShareExtensionView.swift`,
-  `AnalyticsService.swift`), `PRIVACY.md`, `README.md`, `MontageTests/`
-  (`SmartHighlightAnalyzerTests.swift`, `CompatibilityLayerTests.swift`, `VideoMergeEngineTests.swift`,
+  `VideoLibraryPickerView.swift`, `AudioFilePickerView.swift`, `BackgroundMusicBed.swift`,
+  `ClipItem.swift`, `SmartHighlightAnalyzer.swift`, `MediaCompatibility.swift`,
+  `BlurredFillVideoCompositor.swift`, `ClipPreviewViewController.swift`, `MontagePreviewView.swift`,
+  `ClipListRowViews.swift`, `ClipTrimView.swift`, `VideoMergeEngine.swift`,
+  `ShareExtensionViewModel.swift`, `ShareExtensionView.swift`, `AnalyticsService.swift`),
+  `PRIVACY.md`, `README.md`, `MontageTests/` (`SmartHighlightAnalyzerTests.swift`,
+  `BackgroundMusicTests.swift`, `CompatibilityLayerTests.swift`, `VideoMergeEngineTests.swift`,
   `ShareExtensionViewModelTests.swift`, `AppSettingsTests.swift`, `HostAppPresentationTests.swift`,
   `AnalyticsTests.swift`).

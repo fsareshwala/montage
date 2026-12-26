@@ -69,6 +69,20 @@ extension HighlightMode {
   }
 }
 
+extension BackgroundMusicSelection {
+  /// Low-cardinality identifier sent in Google Analytics parameters (never logs custom filenames).
+  public nonisolated var analyticsValue: String {
+    switch self {
+    case .none:
+      return "none"
+    case .builtIn(let mood):
+      return mood.rawValue
+    case .customFile:
+      return "custom_file"
+    }
+  }
+}
+
 extension ClipOrientation {
   /// Lowercase orientation identifier sent in Google Analytics parameters.
   public nonisolated var analyticsValue: String {
@@ -152,6 +166,13 @@ public nonisolated enum AnalyticsErrorClassifier {
   public static func category(for error: Error) -> String {
     if error is CancellationError {
       return "cancelled"
+    }
+
+    if let audioError = error as? AudioImportError {
+      switch audioError {
+      case .unreadableAudioFile:
+        return "unreadable_audio"
+      }
     }
 
     if let mergeError = error as? VideoMergeError {
@@ -497,6 +518,7 @@ public nonisolated enum MergeAnalyticsMode: String, Sendable, Equatable, CaseIte
 public nonisolated enum ShareClipLoadSource: String, Sendable, Equatable, CaseIterable {
   case initialShare = "initial_share"
   case addVideoPicker = "add_video_picker"
+  case audioFilePicker = "audio_file_picker"
 }
 
 /// Outcome of the post-merge PhotoKit source clip deletion prompt.
@@ -733,6 +755,10 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
     mode: HighlightMode,
     clipCount: Int
   )
+  case shareBackgroundMusicChanged(
+    selection: String,
+    clipCount: Int
+  )
   case shareClipMuteToggled(
     isMuted: Bool,
     mutedClipCount: Int,
@@ -795,6 +821,8 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
       return "share_auto_trim_toggled"
     case .shareHighlightModeChanged:
       return "share_highlight_mode_changed"
+    case .shareBackgroundMusicChanged:
+      return "share_background_music_changed"
     case .shareClipMuteToggled:
       return "share_clip_mute_toggled"
     case .shareClipTrimmed:
@@ -884,6 +912,7 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
         "auto_trim_enabled": .bool(payload.configuration.autoTrimEnabled),
         "auto_trim_interval": .string(payload.configuration.autoTrimInterval.analyticsValue),
         "highlight_mode": .string(payload.configuration.highlightMode.analyticsValue),
+        "background_music": .string(payload.configuration.backgroundMusic.analyticsValue),
         "source_cleanup_enabled": .bool(payload.configuration.deleteSourceClipsAfterMerge),
         "load_duration_ms": .int(max(0, payload.loadDurationMilliseconds)),
         "origin": .string(payload.origin.rawValue),
@@ -962,6 +991,12 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
         "clip_count": .int(clipCount),
       ]
 
+    case .shareBackgroundMusicChanged(let selection, let clipCount):
+      return [
+        "music_selection": .string(selection),
+        "clip_count": .int(clipCount),
+      ]
+
     case .shareClipMuteToggled(let isMuted, let mutedClipCount, let clipCount):
       return [
         "is_muted": .bool(isMuted),
@@ -1013,6 +1048,7 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
         "auto_trim_skipped_override": .bool(payload.isAutoTrimSkippedOverride),
         "auto_trim_interval": .string(payload.configuration.autoTrimInterval.analyticsValue),
         "highlight_mode": .string(payload.configuration.highlightMode.analyticsValue),
+        "background_music": .string(payload.configuration.backgroundMusic.analyticsValue),
         "source_cleanup_enabled": .bool(payload.configuration.deleteSourceClipsAfterMerge),
         "has_orientation_mismatch": .bool(payload.hasOrientationMismatch),
         "has_heavy_trim_warning": .bool(payload.hasHeavyTrimWarning),
@@ -1035,6 +1071,7 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
         "auto_trim_active": .bool(payload.configuration.autoTrimEnabled),
         "auto_trim_skipped_override": .bool(payload.isAutoTrimSkippedOverride),
         "auto_trim_interval": .string(payload.configuration.autoTrimInterval.analyticsValue),
+        "background_music": .string(payload.configuration.backgroundMusic.analyticsValue),
         "export_preset": .string(payload.exportPreset.rawValue),
         "passthrough_eligible": .bool(payload.wasPassthroughEligible),
         "used_fallback_preset": .bool(payload.usedFallbackPreset),

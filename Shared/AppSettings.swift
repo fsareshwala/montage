@@ -215,6 +215,55 @@ public nonisolated struct ClipTimelineSpan: Sendable, Equatable {
   }
 }
 
+/// Built-in procedural royalty-free ambient music moods.
+public nonisolated enum BuiltInMusicMood: String, SettingOption, Codable {
+  case warmAcoustic = "warm_acoustic"
+  case sunnyUpbeat = "sunny_upbeat"
+  case gentlePiano = "gentle_piano"
+  case calmAmbient = "calm_ambient"
+
+  public var id: String { rawValue }
+
+  public var displayName: String {
+    switch self {
+    case .warmAcoustic:
+      "Warm Acoustic"
+    case .sunnyUpbeat:
+      "Sunny Upbeat"
+    case .gentlePiano:
+      "Gentle Piano"
+    case .calmAmbient:
+      "Calm Ambient"
+    }
+  }
+}
+
+/// Per-merge background music bed selection.
+public nonisolated enum BackgroundMusicSelection: Sendable, Equatable {
+  case none
+  case builtIn(BuiltInMusicMood)
+  case customFile(url: URL, displayName: String)
+
+  public var isEnabled: Bool {
+    if case .none = self {
+      return false
+    } else {
+      return true
+    }
+  }
+
+  public var displayName: String {
+    switch self {
+    case .none:
+      "None"
+    case .builtIn(let mood):
+      mood.displayName
+    case .customFile(_, let name):
+      name
+    }
+  }
+}
+
 /// Immutable, Sendable snapshot of merge preferences for off-main-actor video processing.
 public nonisolated struct MergeConfiguration: Sendable, Equatable {
   /// Fixed duration in seconds used for all animated transitions between clips.
@@ -234,6 +283,7 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
   public let blurredBackgroundFillEnabled: Bool
   public let dateAndLocationStampsEnabled: Bool
   public let highlightMode: HighlightMode
+  public let backgroundMusic: BackgroundMusicSelection
 
   public init(
     defaultClipOrder: ClipOrder = .selectionOrder,
@@ -243,7 +293,8 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
     autoTrimInterval: TrimInterval = .thirtySeconds,
     blurredBackgroundFillEnabled: Bool = true,
     dateAndLocationStampsEnabled: Bool = false,
-    highlightMode: HighlightMode = .off
+    highlightMode: HighlightMode = .off,
+    backgroundMusic: BackgroundMusicSelection = .none
   ) {
     self.defaultClipOrder = defaultClipOrder
     self.transitionStyle = transitionStyle
@@ -253,6 +304,7 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
     self.blurredBackgroundFillEnabled = blurredBackgroundFillEnabled
     self.dateAndLocationStampsEnabled = dateAndLocationStampsEnabled
     self.highlightMode = highlightMode
+    self.backgroundMusic = backgroundMusic
   }
 
   /// Computes the effective overlap duration for a boundary between two adjacent clips,
@@ -353,7 +405,8 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
       autoTrimInterval: autoTrimInterval,
       blurredBackgroundFillEnabled: blurredBackgroundFillEnabled,
       dateAndLocationStampsEnabled: dateAndLocationStampsEnabled,
-      highlightMode: highlightMode
+      highlightMode: highlightMode,
+      backgroundMusic: backgroundMusic
     )
   }
 
@@ -368,7 +421,24 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
       autoTrimInterval: autoTrimInterval,
       blurredBackgroundFillEnabled: blurredBackgroundFillEnabled,
       dateAndLocationStampsEnabled: dateAndLocationStampsEnabled,
-      highlightMode: mode
+      highlightMode: mode,
+      backgroundMusic: backgroundMusic
+    )
+  }
+
+  /// Returns a copy of this configuration with `backgroundMusic` overridden while preserving
+  /// all other preferences.
+  public func withBackgroundMusic(_ selection: BackgroundMusicSelection) -> MergeConfiguration {
+    MergeConfiguration(
+      defaultClipOrder: defaultClipOrder,
+      transitionStyle: transitionStyle,
+      deleteSourceClipsAfterMerge: deleteSourceClipsAfterMerge,
+      autoTrimEnabled: autoTrimEnabled,
+      autoTrimInterval: autoTrimInterval,
+      blurredBackgroundFillEnabled: blurredBackgroundFillEnabled,
+      dateAndLocationStampsEnabled: dateAndLocationStampsEnabled,
+      highlightMode: highlightMode,
+      backgroundMusic: selection
     )
   }
 

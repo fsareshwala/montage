@@ -118,6 +118,11 @@ are fitted without cropping or stretching over a soft blurred background (defaul
 Automatically pick the best 3-, 5-, or 10-second moment from each clip right from the Share Sheet
 or in the Montage app using on-device Vision and SoundAnalysis scoring.
 
+### Background Music
+
+Add one of 4 built-in royalty-free ambient moods or your own audio file from Files, automatically
+ducked under voices and laughter.
+
 ### Protected Source Cleanup
 
 After a save succeeds, an optional iOS prompt can move the used source clips to Recently Deleted.
@@ -133,8 +138,8 @@ saving.
 
 Most iOS video apps are full editors packed with ads, watermarks, or subscriptions, and they still
 strip metadata and leave duplicate clips behind in Photos. Montage is a video joiner. It is built
-for one job: joining video clips. There are no filters, audio overlays, or other editing clutter.
-There are no ads, watermarks, or subscriptions.
+for one job: joining video clips. There are no filters, multi-track timelines, or other editing
+clutter. There are no ads, watermarks, or subscriptions.
 
 | Montage                                                                                                   | Typical Video Joiners / Editors                                             |
 | --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |

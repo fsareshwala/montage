@@ -153,6 +153,7 @@ nonisolated struct PreviewInputs: Equatable, Sendable {
   let autoTrimInterval: TrimInterval
   let blurredBackgroundFillEnabled: Bool
   let dateAndLocationStampsEnabled: Bool
+  let backgroundMusic: BackgroundMusicSelection
   let clips: [PreviewClipInput]
 
   init(
@@ -164,6 +165,7 @@ nonisolated struct PreviewInputs: Equatable, Sendable {
     self.autoTrimInterval = configuration.autoTrimInterval
     self.blurredBackgroundFillEnabled = configuration.blurredBackgroundFillEnabled
     self.dateAndLocationStampsEnabled = configuration.dateAndLocationStampsEnabled
+    self.backgroundMusic = configuration.backgroundMusic
     self.clips = clips.map { clip in
       return PreviewClipInput(clip: clip)
     }

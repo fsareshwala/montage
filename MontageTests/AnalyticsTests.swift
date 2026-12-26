@@ -240,6 +240,10 @@ struct AnalyticsTests {
         mode: .fiveSeconds,
         clipCount: 3
       ),
+      .shareBackgroundMusicChanged(
+        selection: BackgroundMusicSelection.builtIn(.warmAcoustic).analyticsValue,
+        clipCount: 3
+      ),
       .shareClipMuteToggled(
         isMuted: true,
         mutedClipCount: 1,
@@ -312,10 +316,10 @@ struct AnalyticsTests {
   @Test("Every AnalyticsEvent and AnalyticsUserProperty conforms to GA4 naming and size limits")
   func eventAndUserPropertySchemaConformsToGA4Limits() {
     let events = Self.sampleEventsCoveringAllCases
-    #expect(events.count == 25)
+    #expect(events.count == 26)
 
     let uniqueEventNames = Set(events.map(\.name))
-    #expect(uniqueEventNames.count == 25)
+    #expect(uniqueEventNames.count == 26)
 
     for event in events {
       #expect(event.name.count <= AnalyticsEvent.maxNameLength)
@@ -366,6 +370,20 @@ struct AnalyticsTests {
       #expect(Self.isValidGA4Identifier(ratingAction.rawValue))
       #expect(ratingAction.rawValue.count <= AnalyticsParameterValue.maxStringLength)
     }
+
+    for source in ShareClipLoadSource.allCases {
+      #expect(Self.isValidGA4Identifier(source.rawValue))
+      #expect(source.rawValue.count <= AnalyticsParameterValue.maxStringLength)
+    }
+
+    #expect(BackgroundMusicSelection.none.analyticsValue == "none")
+    #expect(BackgroundMusicSelection.builtIn(.calmAmbient).analyticsValue == "calm_ambient")
+    #expect(
+      BackgroundMusicSelection.customFile(
+        url: URL(fileURLWithPath: "/tmp/private-filename.m4a"),
+        displayName: "Private Family Song"
+      ).analyticsValue == "custom_file"
+    )
   }
 
   @Test("AnalyticsBuckets and AnalyticsErrorClassifier produce low-cardinality, path-free values")

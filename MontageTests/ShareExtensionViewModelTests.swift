@@ -2806,6 +2806,108 @@ struct ClipListSnapshotStateTests {
     #expect(vm.canSave == true)
     #expect(vm.clipState.actionButtonTitle(for: vm.configuration) == "Trim and Save")
   }
+
+  @Test("Background Music manages built-in moods, custom audio imports, error handling, and cleanup on dismiss")
+  func backgroundMusicAndCustomAudioLifecycle() async {
+    let suiteName = "com.sareshwala.faraaz.montage.tests.music.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defaults.removePersistentDomain(forName: suiteName)
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let settings = AppSettings(defaults: defaults)
+    let clip1 = makeClip(name: "clip1", duration: 6.0, size: CGSize(width: 1080, height: 1920))
+    let clip2 = makeClip(name: "clip2", duration: 8.0, size: CGSize(width: 1080, height: 1920))
+
+    let firstStaged = URL(fileURLWithPath: "/tmp/MontageInput/Music-1/custom_music.m4a")
+    let secondStaged = URL(fileURLWithPath: "/tmp/MontageInput/Music-2/custom_music.m4a")
+    let importer = StubAudioFileImporter(
+      outcomes: [
+        .success(ImportedAudioFile(stagedURL: firstStaged, displayName: "Acoustic Loop")),
+        .failure(AudioImportError.unreadableAudioFile),
+        .success(ImportedAudioFile(stagedURL: secondStaged, displayName: "Beach Day")),
+      ]
+    )
+
+    let vm = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: MockVideoMergeEngine(initialClips: [clip1, clip2]),
+      audioImporter: importer,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+    await vm.loadSharedClips()
+
+    vm.setBackgroundMusicForMerge(.builtIn(.sunnyUpbeat))
+    #expect(vm.backgroundMusicForMerge == .builtIn(.sunnyUpbeat))
+    #expect(vm.previewInputs.backgroundMusic == .builtIn(.sunnyUpbeat))
+
+    // Import first custom file.
+    vm.presentAudioFilePicker()
+    #expect(vm.isShowingAudioFilePicker == true)
+    await vm.handlePickedAudioFile(URL(fileURLWithPath: "/tmp/pick1.m4a"))?.value
+    #expect(vm.isShowingAudioFilePicker == false)
+    #expect(vm.isImportingAudioFile == false)
+    #expect(
+      vm.backgroundMusicForMerge == .customFile(url: firstStaged, displayName: "Acoustic Loop")
+    )
+
+    // Failed import shows error and preserves previous selection.
+    await vm.handlePickedAudioFile(URL(fileURLWithPath: "/tmp/bad.bin"))?.value
+    #expect(vm.errorMessage == AudioImportError.unreadableAudioFile.localizedDescription)
+    #expect(
+      vm.backgroundMusicForMerge == .customFile(url: firstStaged, displayName: "Acoustic Loop")
+    )
+
+    // Second import cleans up first staged file automatically.
+    await vm.handlePickedAudioFile(URL(fileURLWithPath: "/tmp/pick2.m4a"))?.value
+    #expect(
+      vm.backgroundMusicForMerge == .customFile(url: secondStaged, displayName: "Beach Day")
+    )
+    #expect(importer.cleanedURLs() == [firstStaged])
+
+    // Canceling dismisses the sheet and deletes any active staged custom music file.
+    vm.cancelAndDismiss()
+    #expect(importer.cleanedURLs() == [firstStaged, secondStaged])
+  }
+}
+
+private nonisolated final class StubAudioFileImporter: AudioFileImporting, @unchecked Sendable {
+  private let lock = NSLock()
+  private var outcomes: [Result<ImportedAudioFile, Error>]
+  private var cleaned: [URL] = []
+
+  init(outcomes: [Result<ImportedAudioFile, Error>]) {
+    self.outcomes = outcomes
+  }
+
+  func importAudioFile(from sourceURL: URL) async throws -> ImportedAudioFile {
+    let result = lock.withLock { () -> Result<ImportedAudioFile, Error> in
+      if outcomes.isEmpty {
+        return .failure(AudioImportError.unreadableAudioFile)
+      }
+
+      return outcomes.removeFirst()
+    }
+    return try result.get()
+  }
+
+  func refreshHeartbeat(for stagedURL: URL) {}
+
+  func cleanupImportedAudioFile(at stagedURL: URL) {
+    lock.withLock {
+      cleaned.append(stagedURL)
+    }
+  }
+
+  func cleanedURLs() -> [URL] {
+    return lock.withLock {
+      return cleaned
+    }
+  }
 }
 
 private nonisolated final class StubHighlightAnalyzer: HighlightWindowAnalyzing, @unchecked Sendable {

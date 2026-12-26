@@ -109,7 +109,7 @@ enum HostAppContent {
   static let navigationTitle = "Montage"
 
   static let introText =
-    "Montage is a video joiner. It is built for one job: joining video clips. There are no filters, audio overlays, or other editing clutter."
+    "Montage is a video joiner. It is built for one job: joining video clips. There are no filters, multi-track timelines, or other editing clutter."
 
   static let statusSectionTitle = "Status"
   static let openSettingsButtonTitle = "Open Settings"

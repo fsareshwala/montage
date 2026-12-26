@@ -141,6 +141,13 @@ final class ShareExtensionViewModel: ObservableObject {
     }
   }
   @Published private(set) var isAnalyzingHighlights = false
+  @Published private(set) var backgroundMusicForMerge: BackgroundMusicSelection = .none {
+    didSet {
+      publishPreviewInputsIfNeeded()
+    }
+  }
+  @Published var isShowingAudioFilePicker = false
+  @Published private(set) var isImportingAudioFile = false
   @Published var loadedCount = 0
   @Published var totalToLoad = 0
   @Published var mergePhase: MergePhase?
@@ -158,6 +165,7 @@ final class ShareExtensionViewModel: ObservableObject {
   private let settings: AppSettings
   private let engine: any VideoMerging
   private let highlightAnalyzer: any HighlightWindowAnalyzing
+  private let audioImporter: any AudioFileImporting
   private let analytics: any AnalyticsLogging
   private let maxClipCount: Int
   private let completionDismissDelayMilliseconds: UInt64
@@ -189,11 +197,23 @@ final class ShareExtensionViewModel: ObservableObject {
       highlightAnalysisTaskBox.value = highlightAnalysisTask
     }
   }
+  private var audioImportTask: Task<Void, Never>? {
+    didSet {
+      audioImportTaskBox.value = audioImportTask
+    }
+  }
+  private var stagedCustomMusicURL: URL? {
+    didSet {
+      pendingCustomMusicURLBox.value = stagedCustomMusicURL
+    }
+  }
   nonisolated private let activeTaskBox = LockedValue<Task<Void, Never>?>(nil)
   nonisolated private let addClipsTaskBox = LockedValue<Task<Void, Never>?>(nil)
   nonisolated private let foregroundResolutionTaskBox = LockedValue<Task<Void, Never>?>(nil)
   nonisolated private let sessionHeartbeatTaskBox = LockedValue<Task<Void, Never>?>(nil)
   nonisolated private let highlightAnalysisTaskBox = LockedValue<Task<Void, Never>?>(nil)
+  nonisolated private let audioImportTaskBox = LockedValue<Task<Void, Never>?>(nil)
+  nonisolated private let pendingCustomMusicURLBox = LockedValue<URL?>(nil)
   nonisolated private let pendingCleanupClipsBox = LockedValue<[ClipItem]>([])
   private static let sessionHeartbeatIntervalMilliseconds: UInt64 = 60_000
   private let heartbeatIntervalMilliseconds: UInt64
@@ -202,6 +222,7 @@ final class ShareExtensionViewModel: ObservableObject {
   private var activeAddClipsToken = 0
   private var activeForegroundResolutionToken = 0
   private var activeHighlightToken = 0
+  private var activeAudioImportToken = 0
   private var highlightProfilesByClipID: [UUID: ClipHighlightProfile] = [:]
   private var fullAccessCheckedClipIDs: Set<UUID> = []
   private var limitedAccessCheckedClipIDs: Set<UUID> = []
@@ -227,6 +248,7 @@ final class ShareExtensionViewModel: ObservableObject {
     settings: AppSettings? = nil,
     engine: any VideoMerging = VideoMergeEngine(),
     highlightAnalyzer: any HighlightWindowAnalyzing = SmartHighlightAnalyzer.shared,
+    audioImporter: any AudioFileImporting = StagedAudioFileImporter.shared,
     analytics: (any AnalyticsLogging)? = nil,
     maxClipCount: Int? = nil,
     completionDismissDelayMilliseconds: UInt64 = 1100,
@@ -242,6 +264,7 @@ final class ShareExtensionViewModel: ObservableObject {
     self.highlightModeForMerge = resolvedSettings.highlightMode
     self.engine = engine
     self.highlightAnalyzer = highlightAnalyzer
+    self.audioImporter = audioImporter
     self.lastObservedPhotoAuthorizationStatus = engine.photoLibraryAuthorizationStatus()
     if let analytics {
       self.analytics = analytics
@@ -267,6 +290,7 @@ final class ShareExtensionViewModel: ObservableObject {
     settings: AppSettings? = nil,
     engine: any VideoMerging = VideoMergeEngine(),
     highlightAnalyzer: any HighlightWindowAnalyzing = SmartHighlightAnalyzer.shared,
+    audioImporter: any AudioFileImporting = StagedAudioFileImporter.shared,
     analytics: (any AnalyticsLogging)? = nil,
     maxClipCount: Int? = nil,
     completionDismissDelayMilliseconds: UInt64 = 1100,
@@ -285,6 +309,7 @@ final class ShareExtensionViewModel: ObservableObject {
     self.highlightModeForMerge = resolvedSettings.highlightMode
     self.engine = engine
     self.highlightAnalyzer = highlightAnalyzer
+    self.audioImporter = audioImporter
     self.lastObservedPhotoAuthorizationStatus = engine.photoLibraryAuthorizationStatus()
     if let analytics {
       self.analytics = analytics
@@ -309,6 +334,11 @@ final class ShareExtensionViewModel: ObservableObject {
     foregroundResolutionTaskBox.value?.cancel()
     sessionHeartbeatTaskBox.value?.cancel()
     highlightAnalysisTaskBox.value?.cancel()
+    audioImportTaskBox.value?.cancel()
+    if let customMusicURL = pendingCustomMusicURLBox.value {
+      audioImporter.cleanupImportedAudioFile(at: customMusicURL)
+    }
+
     let remainingClips = pendingCleanupClipsBox.value
     if !remainingClips.isEmpty {
       engine.cleanupTemporaryFiles(for: remainingClips)
@@ -338,6 +368,8 @@ final class ShareExtensionViewModel: ObservableObject {
       || isCompleted
       || isAddingClips
       || isShowingVideoPicker
+      || isShowingAudioFilePicker
+      || isImportingAudioFile
       || isShowingMontagePreview
       || trimmingClip != nil
     {
@@ -737,6 +769,130 @@ final class ShareExtensionViewModel: ObservableObject {
     }
 
     return scheduleHighlightAnalysisIfNeeded(for: mode)
+  }
+
+  /// Selects a per-merge background music bed (`.none` or a built-in mood) and cleans up any
+  /// previously staged custom audio file that is no longer active.
+  func setBackgroundMusicForMerge(_ selection: BackgroundMusicSelection) {
+    guard !isInteractionDisabled, !hasFinalizedSession else {
+      return
+    }
+
+    guard backgroundMusicForMerge != selection else {
+      return
+    }
+
+    let retainedCustomURL: URL?
+    if case .customFile(let url, _) = selection {
+      retainedCustomURL = url
+    } else {
+      retainedCustomURL = nil
+    }
+
+    if let previousURL = stagedCustomMusicURL, previousURL != retainedCustomURL {
+      audioImporter.cleanupImportedAudioFile(at: previousURL)
+    }
+
+    stagedCustomMusicURL = retainedCustomURL
+    backgroundMusicForMerge = selection
+    errorMessage = nil
+    refreshSessionHeartbeat()
+    selectionFeedbackTrigger += 1
+
+    analytics.log(
+      .shareBackgroundMusicChanged(
+        selection: selection.analyticsValue,
+        clipCount: clipState.clips.count
+      )
+    )
+  }
+
+  func presentAudioFilePicker() {
+    guard !isInteractionDisabled, !hasFinalizedSession else {
+      return
+    }
+
+    refreshSessionHeartbeat()
+    isShowingAudioFilePicker = true
+  }
+
+  @discardableResult
+  func handlePickedAudioFile(_ pickedURL: URL?) -> Task<Void, Never>? {
+    isShowingAudioFilePicker = false
+    guard
+      let pickedURL,
+      !isMerging,
+      !isCompleted,
+      !hasFinalizedSession
+    else {
+      return nil
+    }
+
+    cancelAudioImport()
+    activeAudioImportToken += 1
+    let token = activeAudioImportToken
+    let importer = self.audioImporter
+
+    isImportingAudioFile = true
+    errorMessage = nil
+
+    let task = Task { @MainActor [weak self] in
+      do {
+        let imported = try await importer.importAudioFile(from: pickedURL)
+        guard
+          let self,
+          !Task.isCancelled,
+          !self.hasFinalizedSession,
+          !self.isMerging,
+          !self.isCompleted,
+          self.activeAudioImportToken == token
+        else {
+          importer.cleanupImportedAudioFile(at: imported.stagedURL)
+          return
+        }
+
+        if let previousURL = self.stagedCustomMusicURL, previousURL != imported.stagedURL {
+          importer.cleanupImportedAudioFile(at: previousURL)
+        }
+
+        self.audioImportTask = nil
+        self.isImportingAudioFile = false
+        self.stagedCustomMusicURL = imported.stagedURL
+        self.backgroundMusicForMerge = .customFile(
+          url: imported.stagedURL,
+          displayName: imported.displayName
+        )
+        self.refreshSessionHeartbeat()
+        self.selectionFeedbackTrigger += 1
+        self.analytics.log(
+          .shareBackgroundMusicChanged(
+            selection: "custom_file",
+            clipCount: self.clipState.clips.count
+          )
+        )
+      } catch is CancellationError {
+        if let self, self.activeAudioImportToken == token {
+          self.audioImportTask = nil
+          self.isImportingAudioFile = false
+        }
+
+        return
+      } catch {
+        if let self, !self.hasFinalizedSession, self.activeAudioImportToken == token {
+          self.audioImportTask = nil
+          self.isImportingAudioFile = false
+          self.errorMessage = error.localizedDescription
+          self.analytics.log(
+            .shareLoadFailed(
+              source: .audioFilePicker,
+              errorCategory: AnalyticsErrorClassifier.category(for: error)
+            )
+          )
+        }
+      }
+    }
+    audioImportTask = task
+    return task
   }
 
   func handlePickedVideos(_ results: [PHPickerResult]) {
@@ -1294,12 +1450,14 @@ final class ShareExtensionViewModel: ObservableObject {
             )
           } catch {
             self.pendingCleanupClipsBox.value = []
+            self.cleanupStagedCustomMusicFile()
             self.engine.cleanupTemporaryFiles(for: allLoadedClips)
             return
           }
         }
 
         self.pendingCleanupClipsBox.value = []
+        self.cleanupStagedCustomMusicFile()
         self.engine.cleanupTemporaryFiles(for: allLoadedClips)
         guard !Task.isCancelled else {
           return
@@ -1337,7 +1495,12 @@ final class ShareExtensionViewModel: ObservableObject {
   }
 
   func handleExtensionDisappear() {
-    guard !isShowingVideoPicker, !isShowingMontagePreview, trimmingClip == nil else {
+    guard
+      !isShowingVideoPicker,
+      !isShowingAudioFilePicker,
+      !isShowingMontagePreview,
+      trimmingClip == nil
+    else {
       return
     }
 
@@ -1348,6 +1511,7 @@ final class ShareExtensionViewModel: ObservableObject {
 
   func handleHostDismissal() {
     isShowingVideoPicker = false
+    isShowingAudioFilePicker = false
     isShowingMontagePreview = false
     trimmingClip = nil
     if finalizeDismissedSessionIfNeeded() {
@@ -1361,6 +1525,7 @@ final class ShareExtensionViewModel: ObservableObject {
     activeAddClipsToken += 1
     cancelForegroundPhotoResolution()
     cancelHighlightAnalysis()
+    cancelAudioImport()
     stopSessionHeartbeatLoop()
     activeTask?.cancel()
     addClipsTask?.cancel()
@@ -1370,11 +1535,17 @@ final class ShareExtensionViewModel: ObservableObject {
   // MARK: - Private Helpers
 
   private func refreshSessionHeartbeat() {
-    guard !hasFinalizedSession, !clipState.allLoadedClips.isEmpty else {
+    guard !hasFinalizedSession else {
       return
     }
 
-    engine.refreshTemporaryFilesHeartbeat(for: clipState.allLoadedClips)
+    if !clipState.allLoadedClips.isEmpty {
+      engine.refreshTemporaryFilesHeartbeat(for: clipState.allLoadedClips)
+    }
+
+    if let customMusicURL = stagedCustomMusicURL {
+      audioImporter.refreshHeartbeat(for: customMusicURL)
+    }
   }
 
   private func startSessionHeartbeatLoopIfNeeded() {
@@ -1683,8 +1854,25 @@ final class ShareExtensionViewModel: ObservableObject {
 
     cancelActiveTasks()
     pendingCleanupClipsBox.value = []
+    cleanupStagedCustomMusicFile()
     engine.cleanupTemporaryFiles(for: clipState.allLoadedClips)
     return didFinalize
+  }
+
+  private func cancelAudioImport() {
+    activeAudioImportToken += 1
+    audioImportTask?.cancel()
+    audioImportTask = nil
+    if isImportingAudioFile {
+      isImportingAudioFile = false
+    }
+  }
+
+  private func cleanupStagedCustomMusicFile() {
+    if let customMusicURL = stagedCustomMusicURL {
+      stagedCustomMusicURL = nil
+      audioImporter.cleanupImportedAudioFile(at: customMusicURL)
+    }
   }
 
   private func cancelHighlightAnalysis() {
@@ -1792,6 +1980,7 @@ final class ShareExtensionViewModel: ObservableObject {
     return base
       .withAutoTrimEnabled(isAutoTrimEnabledForMerge)
       .withHighlightMode(highlightModeForMerge)
+      .withBackgroundMusic(backgroundMusicForMerge)
   }
 
   private func publishPreviewInputsIfNeeded() {

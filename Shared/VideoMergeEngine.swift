@@ -584,7 +584,7 @@ public actor VideoMergeEngine {
     return Date.distantPast
   }
 
-  private nonisolated static func ensureStagingDirectoryExists(at directoryURL: URL) throws {
+  nonisolated static func ensureStagingDirectoryExists(at directoryURL: URL) throws {
     try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
     var mutableURL = directoryURL
     var resourceValues = URLResourceValues()
@@ -596,7 +596,7 @@ public actor VideoMergeEngine {
     url.standardizedFileURL.resolvingSymlinksInPath()
   }
 
-  private nonisolated static func registerActiveSessionDirectory(_ url: URL) {
+  nonisolated static func registerActiveSessionDirectory(_ url: URL) {
     let canonical = canonicalDirectoryURL(url)
     activeSessionDirectories.withLock { directories in
       _ = directories.insert(canonical)
@@ -604,7 +604,7 @@ public actor VideoMergeEngine {
     writeSessionHeartbeat(in: canonical)
   }
 
-  private nonisolated static func unregisterActiveSessionDirectory(_ url: URL) {
+  nonisolated static func unregisterActiveSessionDirectory(_ url: URL) {
     let canonical = canonicalDirectoryURL(url)
     activeSessionDirectories.withLock { directories in
       _ = directories.remove(canonical)
@@ -1283,17 +1283,48 @@ public actor VideoMergeEngine {
       }
     }
 
+    let includedClipIndices = Self.includedClipIndices(
+      for: builtTimeline.clipTimelineRanges,
+      exportTimeRange: trimResult.exportTimeRange
+    )
+
+    let effectiveOutputEnd: CMTime
+    if let exportTimeRange = trimResult.exportTimeRange {
+      if trimCompositionToExportRange {
+        effectiveOutputEnd = composition.duration
+      } else {
+        effectiveOutputEnd = exportTimeRange.end
+      }
+    } else {
+      effectiveOutputEnd = fullCompositionDuration
+    }
+
+    var attachedBackgroundMusic = false
+    if configuration.backgroundMusic.isEnabled,
+      CMTimeCompare(effectiveOutputEnd, .zero) > 0,
+      trimResult.outputDuration > 0.05
+    {
+      if let musicSchedule = try await attachBackgroundMusicTrack(
+        selection: configuration.backgroundMusic,
+        to: composition,
+        targetEnd: effectiveOutputEnd,
+        trackInfos: trackInfos,
+        clipTimelineRanges: builtTimeline.clipTimelineRanges,
+        includedClipIndices: includedClipIndices,
+        clipGains: clipGains
+      ) {
+        builtTimeline.audioSchedules.append(musicSchedule)
+        attachedBackgroundMusic = true
+      }
+    }
+
     let needsAudioMix =
       (configuration.transitionStyle != .none
         && trackInfos.count > 1
         && !builtTimeline.audioSchedules.isEmpty)
       || (trimResult.appliedAudioFade && !builtTimeline.audioSchedules.isEmpty)
       || (hasCustomAudioGain && !builtTimeline.audioSchedules.isEmpty)
-
-    let includedClipIndices = Self.includedClipIndices(
-      for: builtTimeline.clipTimelineRanges,
-      exportTimeRange: trimResult.exportTimeRange
-    )
+      || attachedBackgroundMusic
     var includedTrackInfos: [LoadedTrackInfo] = []
     includedTrackInfos.reserveCapacity(trackInfos.count)
     for (index, info) in trackInfos.enumerated() {
@@ -1614,6 +1645,7 @@ public actor VideoMergeEngine {
       !hasActiveTrim,
       !hasStaticPhoto,
       !usesCustomCompositor,
+      !configuration.backgroundMusic.isEnabled,
       configuration.transitionStyle == .none,
       exportTimeRange == nil,
       !needsAudioMix,
@@ -1709,6 +1741,168 @@ public actor VideoMergeEngine {
     }
 
     return tracks
+  }
+
+  private func attachBackgroundMusicTrack(
+    selection: BackgroundMusicSelection,
+    to composition: AVMutableComposition,
+    targetEnd: CMTime,
+    trackInfos: [LoadedTrackInfo],
+    clipTimelineRanges: [CMTimeRange],
+    includedClipIndices: Set<Int>,
+    clipGains: [Float]
+  ) async throws -> AudioLaneVolumeSchedule? {
+    let musicURL: URL
+    switch selection {
+    case .none:
+      return nil
+
+    case .builtIn(let mood):
+      do {
+        musicURL = try BackgroundMusicLibrary.shared.audioFileURL(for: mood)
+      } catch {
+        throw VideoMergeError.compositionFailed(
+          "The selected background music could not be prepared."
+        )
+      }
+
+    case .customFile(let url, _):
+      musicURL = url
+    }
+
+    try Task.checkCancellation()
+    let musicAsset = AVURLAsset(url: musicURL)
+    guard let sourceAudioTrack = try? await musicAsset.loadTracks(withMediaType: .audio).first else {
+      throw VideoMergeError.compositionFailed(
+        "The selected background music could not be loaded."
+      )
+    }
+
+    let rawRange = try? await sourceAudioTrack.load(.timeRange)
+    let rawSegments = (try? await sourceAudioTrack.load(.segments)) ?? []
+    let activeMusicRange: CMTimeRange
+    if let rawRange {
+      let resolvedRange = Self.activeTrackTimeRange(
+        trackTimeRange: rawRange,
+        segments: rawSegments
+      )
+      if resolvedRange.isValid,
+        resolvedRange.duration.isNumeric,
+        CMTimeCompare(resolvedRange.duration, .zero) > 0
+      {
+        activeMusicRange = resolvedRange
+      } else if let assetDuration = try? await musicAsset.load(.duration),
+        assetDuration.isValid,
+        assetDuration.isNumeric,
+        CMTimeCompare(assetDuration, .zero) > 0
+      {
+        activeMusicRange = CMTimeRange(start: .zero, duration: assetDuration)
+      } else {
+        throw VideoMergeError.compositionFailed(
+          "The selected background music could not be loaded."
+        )
+      }
+    } else if let assetDuration = try? await musicAsset.load(.duration),
+      assetDuration.isValid,
+      assetDuration.isNumeric,
+      CMTimeCompare(assetDuration, .zero) > 0
+    {
+      activeMusicRange = CMTimeRange(start: .zero, duration: assetDuration)
+    } else {
+      throw VideoMergeError.compositionFailed(
+        "The selected background music could not be loaded."
+      )
+    }
+
+    guard
+      let destinationTrack = composition.addMutableTrack(
+        withMediaType: .audio,
+        preferredTrackID: kCMPersistentTrackID_Invalid
+      )
+    else {
+      throw VideoMergeError.compositionFailed(
+        "Could not add a background music track to the composition."
+      )
+    }
+
+    var cursor = CMTime.zero
+    while CMTimeCompare(cursor, targetEnd) < 0 {
+      try Task.checkCancellation()
+      let remaining = CMTimeSubtract(targetEnd, cursor)
+      let sliceDuration = CMTimeMinimum(activeMusicRange.duration, remaining)
+      guard CMTimeCompare(sliceDuration, .zero) > 0 else {
+        break
+      }
+
+      let sliceRange = CMTimeRange(start: activeMusicRange.start, duration: sliceDuration)
+      do {
+        try destinationTrack.insertTimeRange(sliceRange, of: sourceAudioTrack, at: cursor)
+      } catch {
+        composition.removeTrack(destinationTrack)
+        throw VideoMergeError.compositionFailed(
+          "The selected background music could not be inserted."
+        )
+      }
+
+      cursor = CMTimeAdd(cursor, sliceDuration)
+    }
+
+    var foregroundAudioInputs: [BackgroundMusicVocalDetector.ClipAudioInput] = []
+    for index in trackInfos.indices where includedClipIndices.contains(index) {
+      let info = trackInfos[index]
+      guard let audioTrack = info.audioTrack, index < clipTimelineRanges.count else {
+        continue
+      }
+
+      let gain: Float
+      if index < clipGains.count {
+        gain = clipGains[index]
+      } else {
+        gain = 1.0
+      }
+
+      foregroundAudioInputs.append(
+        BackgroundMusicVocalDetector.ClipAudioInput(
+          asset: info.asset,
+          audioTrack: audioTrack,
+          sourceTimeRange: info.videoTimeRange,
+          scaledSegments: info.scaledSegments,
+          timelineRange: clipTimelineRanges[index],
+          linearGain: gain
+        )
+      )
+    }
+
+    let totalSeconds = max(0, targetEnd.seconds)
+    let rawVocalBins: [Bool]
+    if foregroundAudioInputs.isEmpty {
+      rawVocalBins = []
+    } else {
+      rawVocalBins = try await BackgroundMusicVocalDetector.detectVocalActiveBins(
+        for: foregroundAudioInputs,
+        totalDuration: totalSeconds
+      )
+    }
+
+    let envelope = BackgroundMusicDuckingPlanner.buildVolumeRamps(
+      totalDuration: totalSeconds,
+      rawVocalActiveBins: rawVocalBins,
+      hasForegroundAudioTracks: !foregroundAudioInputs.isEmpty,
+      timescale: Self.compositionTimescale
+    )
+    var schedule = AudioLaneVolumeSchedule(
+      track: destinationTrack,
+      initialVolume: envelope.initialVolume
+    )
+    for ramp in envelope.ramps {
+      schedule.addRamp(
+        from: ramp.startVolume,
+        to: ramp.endVolume,
+        timeRange: ramp.timeRange
+      )
+    }
+
+    return schedule
   }
 
   private func pruneEmptyAudioTracks(
