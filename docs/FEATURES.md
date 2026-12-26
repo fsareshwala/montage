@@ -38,8 +38,10 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   `ClipPreviewViewController` (`AVQueuePlayer` + `AVPlayerLooper` + `AVPlayerLayer`, 1s buffer,
   unbaked Slo-Mo ramps `§2`, loop-scoped to the active trim range—manual trim or Highlight Mode
   window—and immediate teardown on dismiss), plus **Trim Clip…** (presents `ClipTrimView` modal
-  sheet with dual-handle filmstrip scrubber, `<= 8` `120x120` thumbnails, `1.0s` minimum kept
-  duration, coalesced frame scrubbing, and **Reset Trim**; kept duration becomes the row headline
+  sheet with dual-handle filmstrip scrubber whose left/right handles share the filmstrip and
+  selection borders' vertical center axis and named track coordinate space, `<= 8` `120x120`
+  thumbnails, `1.0s` minimum kept duration, coalesced frame scrubbing, and **Reset Trim**; kept
+  duration becomes the row headline
   with a `0:XX–0:YY` scissors badge and single manually or highlight-trimmed video clips enable
   **Trim and Save** regardless of Auto-Trim, while photo rows display a `Photo` badge and omit
   Trim/Mute actions `§11`), **Reset Trim** (when manually trimmed), **Mute Clip** / **Unmute Clip**

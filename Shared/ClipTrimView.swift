@@ -630,6 +630,7 @@ private struct ClipTrimRangeBar: View {
   private static let handleHitWidth: CGFloat = 44
   private static let frameHeight: CGFloat = 52
   private static let borderWidth: CGFloat = 3
+  private static let trackCoordinateSpace = "ClipTrimTrack"
 
   let thumbnails: [UIImage]
   let placeholderThumbnail: UIImage?
@@ -665,25 +666,27 @@ private struct ClipTrimRangeBar: View {
       )
 
       ZStack(alignment: .leading) {
-        filmstripBackground(width: trackWidth)
-          .frame(width: trackWidth, height: Self.frameHeight)
-          .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-          .offset(x: Self.handleWidth)
+        ZStack(alignment: .leading) {
+          filmstripBackground(width: trackWidth)
+            .frame(width: trackWidth, height: Self.frameHeight)
 
-        // Dim leading trimmed-out portion.
-        if startX > 0 {
-          Color.black.opacity(0.58)
-            .frame(width: startX, height: Self.frameHeight)
-            .offset(x: Self.handleWidth)
-        }
+          // Dim leading trimmed-out portion.
+          if startX > 0 {
+            Color.black.opacity(0.58)
+              .frame(width: startX, height: Self.frameHeight)
+          }
 
-        // Dim trailing trimmed-out portion.
-        let trailingWidth = max(0, trackWidth - endX)
-        if trailingWidth > 0 {
-          Color.black.opacity(0.58)
-            .frame(width: trailingWidth, height: Self.frameHeight)
-            .offset(x: Self.handleWidth + endX)
+          // Dim trailing trimmed-out portion.
+          let trailingWidth = max(0, trackWidth - endX)
+          if trailingWidth > 0 {
+            Color.black.opacity(0.58)
+              .frame(width: trailingWidth, height: Self.frameHeight)
+              .offset(x: endX)
+          }
         }
+        .frame(width: trackWidth, height: Self.frameHeight)
+        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+        .offset(x: Self.handleWidth)
 
         // Playhead indicator inside the active window.
         RoundedRectangle(cornerRadius: 1.5, style: .continuous)
@@ -703,16 +706,14 @@ private struct ClipTrimRangeBar: View {
         .offset(x: Self.handleWidth + startX)
         .allowsHitTesting(false)
 
-        // Left start handle with 44pt minimum hit width.
+        // Left start handle with 44pt minimum hit width, aligned identically on the ZStack's
+        // vertical center axis with the filmstrip and top/bottom selection bars.
         trimHandle(symbolName: "chevron.compact.left", roundsLeft: true)
           .frame(width: Self.handleHitWidth, height: Self.frameHeight)
           .contentShape(Rectangle())
-          .position(
-            x: startX + (Self.handleWidth / 2),
-            y: Self.frameHeight / 2
-          )
+          .offset(x: startX + ((Self.handleWidth - Self.handleHitWidth) / 2))
           .gesture(
-            DragGesture(minimumDistance: 0)
+            DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.trackCoordinateSpace))
               .onChanged { value in
                 if dragBaselineStart == nil {
                   dragBaselineStart = startSeconds
@@ -756,16 +757,14 @@ private struct ClipTrimRangeBar: View {
             onEndScrub()
           }
 
-        // Right end handle with 44pt minimum hit width.
+        // Right end handle with 44pt minimum hit width, aligned identically on the ZStack's
+        // vertical center axis with the filmstrip and top/bottom selection bars.
         trimHandle(symbolName: "chevron.compact.right", roundsLeft: false)
           .frame(width: Self.handleHitWidth, height: Self.frameHeight)
           .contentShape(Rectangle())
-          .position(
-            x: Self.handleWidth + endX + (Self.handleWidth / 2),
-            y: Self.frameHeight / 2
-          )
+          .offset(x: Self.handleWidth + endX + ((Self.handleWidth - Self.handleHitWidth) / 2))
           .gesture(
-            DragGesture(minimumDistance: 0)
+            DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.trackCoordinateSpace))
               .onChanged { value in
                 if dragBaselineEnd == nil {
                   dragBaselineEnd = endSeconds
@@ -809,7 +808,8 @@ private struct ClipTrimRangeBar: View {
             onEndScrub()
           }
       }
-      .frame(height: Self.frameHeight)
+      .coordinateSpace(name: Self.trackCoordinateSpace)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
   }
 
