@@ -20,19 +20,16 @@ npm install
 npm test
 ```
 
-Configure the Measurement Protocol secret in Secret Manager and deploy to `montage-91827`:
+If this is a fresh project without `MP_API_SECRET`, set it in Secret Manager first:
 
 ```bash
 cd relay
 firebase functions:secrets:set MP_API_SECRET --project montage-91827
-firebase deploy --only functions --project montage-91827
-firebase functions:artifacts:setpolicy --location us-central1 --days 1 --project montage-91827 --force
 ```
 
-Ensure Cloud Run HTTP request logs remain excluded in Cloud Logging:
+Verify pre-flight checks (`--dry-run`) or deploy the relay non-interactively (runs tests, checks Swift/JS schema parity and `MP_API_SECRET`, enforces the Cloud Logging exclusion and 1-day Artifact Registry cleanup policy, deploys `collect`, and smoke-checks the endpoint):
 
 ```bash
-gcloud logging sinks update _Default \
-  --project montage-91827 \
-  --add-exclusion='name=no-cloud-run-request-logs,description=Do not store client IPs from relay HTTP request logs,filter=logName:"run.googleapis.com%2Frequests"'
+./relay/release.sh --dry-run
+./relay/release.sh
 ```

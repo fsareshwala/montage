@@ -335,7 +335,7 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   `ShareExtensionViewModel.swift`, `VideoMergeEngine.swift`, `PrivacyInfo.xcprivacy`), `Montage/`
   (`AnalyticsRelayCredentialPublisher.swift`, `FirebaseAnalyticsService.swift`, `MontageApp.swift`,
   `Montage.entitlements`, `Info.plist`, `ContentView.swift`, `PrivacyPolicyView.swift`), `relay/`
-  (`firebase.json`, `.firebaserc`, `README.md`, `functions/`), `GoogleService-Info.plist`,
+  (`firebase.json`, `.firebaserc`, `README.md`, `release.sh`, `functions/`), `GoogleService-Info.plist`,
   `PRIVACY.md`, `README.md`, `montage.xcodeproj/project.xcproj`, `MontageTests/`
   (`AnalyticsTests.swift`, `HostAppPresentationTests.swift`, `ShareExtensionConfigurationTests.swift`).
 
