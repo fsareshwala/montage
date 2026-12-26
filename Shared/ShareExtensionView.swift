@@ -207,6 +207,7 @@ struct ShareExtensionView: View {
     ClipListCollectionView(
       clipState: viewModel.clipState,
       configuration: viewModel.configuration,
+      analyzingHighlightClipIDs: viewModel.analyzingHighlightClipIDs,
       errorMessage: viewModel.displayedErrorMessage,
       isInteractionDisabled: viewModel.isInteractionDisabled,
       isAddingClips: viewModel.isAddingClips,
@@ -224,15 +225,6 @@ struct ShareExtensionView: View {
   }
 
   // MARK: - Docked Bottom Action Bar
-
-  private var highlightModeBinding: Binding<HighlightMode> {
-    Binding(
-      get: { viewModel.highlightModeForMerge },
-      set: { mode in
-        viewModel.setHighlightModeForMerge(mode)
-      }
-    )
-  }
 
   private var dateAndLocationStampsBinding: Binding<Bool> {
     Binding(
@@ -368,6 +360,14 @@ struct ShareExtensionView: View {
     .frame(minHeight: 44)
   }
 
+  private var highlightModeMenuLabel: String {
+    if viewModel.highlightModeForMerge.isEnabled {
+      return "Highlight: \(viewModel.highlightModeForMerge.displayName)"
+    } else {
+      return "Highlight Mode"
+    }
+  }
+
   private var backgroundMusicMenuLabel: String {
     if viewModel.backgroundMusicForMerge.isEnabled {
       return "Music: \(viewModel.backgroundMusicForMerge.displayName)"
@@ -389,14 +389,20 @@ struct ShareExtensionView: View {
 
   private var mergeOptionsMenuButton: some View {
     Menu {
-      Picker(selection: highlightModeBinding) {
+      Menu {
         ForEach(HighlightMode.allCases) { mode in
-          Text(mode.displayName)
-            .monospacedDigit()
-            .tag(mode)
+          Button {
+            viewModel.setHighlightModeForMerge(mode)
+          } label: {
+            if viewModel.highlightModeForMerge == mode {
+              Label(mode.displayName, systemImage: "checkmark")
+            } else {
+              Text(mode.displayName)
+            }
+          }
         }
       } label: {
-        Label("Highlight Mode", systemImage: "bolt.fill")
+        Label(highlightModeMenuLabel, systemImage: "bolt.fill")
       }
 
       Menu {

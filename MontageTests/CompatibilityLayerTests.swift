@@ -414,6 +414,111 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     #expect(contentView?.highlightTrimLabel.text == "0:03–0:08")
     #expect(contentView?.accessibilityLabel?.contains("highlight 0:03–0:08") == true)
 
+    // Verify in-progress highlight analysis, Auto-Trim tail-cut reconciliation, complete removal
+    // suppression, and short-clip highlight confirmation on ClipRowContentView.
+    let untrimmedHighlightCandidate = plainClip.withManualTrim(nil)
+    let analyzingHighlightConfig = ClipRowContentConfiguration(
+      orderIndex: 1,
+      clip: untrimmedHighlightCandidate,
+      isOrientationMismatched: false,
+      showsReferenceOrientation: false,
+      trimImpact: nil,
+      highlightMode: .fiveSeconds,
+      isAnalyzingHighlight: true
+    )
+    contentView?.configuration = analyzingHighlightConfig
+    contentView?.layoutIfNeeded()
+    #expect(contentView?.highlightTrimStack.isHidden == false)
+    #expect(contentView?.highlightTrimLabel.text == "Finding highlight…")
+    #expect(contentView?.accessibilityLabel?.contains("finding highlight") == true)
+
+    let partialHighlightAutoTrimImpact = ClipTrimImpact(
+      clipID: highlightClip.id,
+      clipPosition: 2,
+      originalDuration: 5.0,
+      trimmedDuration: 2.0,
+      trimmedFraction: 0.4,
+      isCompletelyRemoved: false
+    )
+    let reconciledHighlightConfig = ClipRowContentConfiguration(
+      orderIndex: 2,
+      clip: highlightClip,
+      isOrientationMismatched: false,
+      showsReferenceOrientation: false,
+      trimImpact: partialHighlightAutoTrimImpact,
+      highlightMode: .fiveSeconds
+    )
+    contentView?.configuration = reconciledHighlightConfig
+    contentView?.layoutIfNeeded()
+    #expect(contentView?.highlightTrimStack.isHidden == false)
+    #expect(contentView?.highlightTrimLabel.text == "0:03–0:06")
+    #expect(contentView?.trimStack.isHidden == false)
+    #expect(contentView?.trimLabel.text == "0:02 trimmed")
+    #expect(contentView?.accessibilityLabel?.contains("highlight 0:03–0:06") == true)
+    #expect(contentView?.accessibilityLabel?.contains("0:02 trimmed") == true)
+
+    let removedHighlightImpact = ClipTrimImpact(
+      clipID: highlightClip.id,
+      clipPosition: 3,
+      originalDuration: 5.0,
+      trimmedDuration: 5.0,
+      trimmedFraction: 1.0,
+      isCompletelyRemoved: true
+    )
+    let removedHighlightConfig = ClipRowContentConfiguration(
+      orderIndex: 3,
+      clip: highlightClip,
+      isOrientationMismatched: false,
+      showsReferenceOrientation: false,
+      trimImpact: removedHighlightImpact,
+      highlightMode: .fiveSeconds
+    )
+    contentView?.configuration = removedHighlightConfig
+    contentView?.layoutIfNeeded()
+    #expect(contentView?.highlightTrimStack.isHidden == true)
+    #expect(contentView?.trimStack.isHidden == false)
+    #expect(contentView?.trimLabel.text == "Removed by Auto-Trim")
+
+    let shortHighlightClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/short_highlight.mov"),
+      duration: 4.0,
+      naturalSize: CGSize(width: 1920, height: 1080)
+    )
+    let shortHighlightConfig = ClipRowContentConfiguration(
+      orderIndex: 1,
+      clip: shortHighlightClip,
+      isOrientationMismatched: false,
+      showsReferenceOrientation: false,
+      trimImpact: nil,
+      highlightMode: .fiveSeconds
+    )
+    contentView?.configuration = shortHighlightConfig
+    contentView?.layoutIfNeeded()
+    #expect(contentView?.highlightTrimStack.isHidden == false)
+    #expect(contentView?.highlightTrimLabel.text == "0:00–0:04")
+
+    let shortAutoTrimmedConfig = ClipRowContentConfiguration(
+      orderIndex: 2,
+      clip: shortHighlightClip,
+      isOrientationMismatched: false,
+      showsReferenceOrientation: false,
+      trimImpact: ClipTrimImpact(
+        clipID: shortHighlightClip.id,
+        clipPosition: 2,
+        originalDuration: 4.0,
+        trimmedDuration: 1.0,
+        trimmedFraction: 0.25,
+        isCompletelyRemoved: false
+      ),
+      highlightMode: .fiveSeconds
+    )
+    contentView?.configuration = shortAutoTrimmedConfig
+    contentView?.layoutIfNeeded()
+    #expect(contentView?.highlightTrimStack.isHidden == false)
+    #expect(contentView?.highlightTrimLabel.text == "0:00–0:03")
+    #expect(contentView?.trimStack.isHidden == false)
+    #expect(contentView?.trimLabel.text == "0:01 trimmed")
+
     let trimVM = ClipTrimViewModel(clip: highlightClip)
     #expect(trimVM.startSeconds == 3.0)
     #expect(trimVM.endSeconds == 8.0)

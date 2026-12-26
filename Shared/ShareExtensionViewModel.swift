@@ -146,6 +146,7 @@ final class ShareExtensionViewModel: ObservableObject {
     }
   }
   @Published private(set) var isAnalyzingHighlights = false
+  @Published private(set) var analyzingHighlightClipIDs: Set<UUID> = []
   @Published private(set) var backgroundMusicForMerge: BackgroundMusicSelection = .none {
     didSet {
       publishPreviewInputsIfNeeded()
@@ -1249,6 +1250,7 @@ final class ShareExtensionViewModel: ObservableObject {
     }
 
     highlightProfilesByClipID.removeValue(forKey: id)
+    analyzingHighlightClipIDs.remove(id)
     selectionOrderRankByClipID.removeValue(forKey: id)
     removeActionCount += 1
     errorMessage = nil
@@ -2068,6 +2070,10 @@ final class ShareExtensionViewModel: ObservableObject {
     activeHighlightToken += 1
     highlightAnalysisTask?.cancel()
     highlightAnalysisTask = nil
+    if !analyzingHighlightClipIDs.isEmpty {
+      analyzingHighlightClipIDs = []
+    }
+
     if isAnalyzingHighlights {
       isAnalyzingHighlights = false
     }
@@ -2130,10 +2136,20 @@ final class ShareExtensionViewModel: ObservableObject {
     activeHighlightToken += 1
     let token = activeHighlightToken
     let analyzer = self.highlightAnalyzer
+    analyzingHighlightClipIDs = Set(
+      clipsNeedingAnalysis
+        .filter { clip in
+          if clip.isStaticPhoto || clip.isManuallyTrimmed {
+            return false
+          } else {
+            return true
+          }
+        }
+        .map(\.id)
+    )
     isAnalyzingHighlights = true
 
     let task = Task { @MainActor [weak self] in
-      var computedTrims: [UUID: ClipTrimRange?] = [:]
       for clip in clipsNeedingAnalysis {
         guard let self, !Task.isCancelled, !self.hasFinalizedSession, self.activeHighlightToken == token
         else {
@@ -2147,7 +2163,9 @@ final class ShareExtensionViewModel: ObservableObject {
         }
 
         self.highlightProfilesByClipID[clip.id] = profile
-        computedTrims[clip.id] = profile.bestWindow(targetDuration: targetDuration)
+        let bestWindow = profile.bestWindow(targetDuration: targetDuration)
+        self.analyzingHighlightClipIDs.remove(clip.id)
+        self.clipState.applyHighlightTrims([clip.id: bestWindow])
       }
 
       guard let self, !Task.isCancelled, !self.hasFinalizedSession, self.activeHighlightToken == token
@@ -2155,7 +2173,10 @@ final class ShareExtensionViewModel: ObservableObject {
         return
       }
 
-      self.clipState.applyHighlightTrims(computedTrims)
+      if !self.analyzingHighlightClipIDs.isEmpty {
+        self.analyzingHighlightClipIDs = []
+      }
+
       self.highlightAnalysisTask = nil
       self.isAnalyzingHighlights = false
       self.recordActiveWarningsIfNeeded()

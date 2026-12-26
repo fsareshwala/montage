@@ -3104,6 +3104,202 @@ struct ClipListSnapshotStateTests {
     #expect(vm.isDateAndLocationStampsEnabledForMerge == false)
     #expect(vm.configuration.dateAndLocationStampsEnabled == false)
   }
+
+  @Test("Highlight Mode and Auto-Trim coexist with progressive per-clip analysis and reconciled row subtitles")
+  func highlightModeAndAutoTrimCoexistWithProgressivePerClipAnalysis() async {
+    let suiteName = "com.sareshwala.faraaz.montage.tests.highlight-autotrim.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defaults.removePersistentDomain(forName: suiteName)
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let settings = AppSettings(defaults: defaults)
+    settings.autoTrimEnabled = true
+    settings.autoTrimInterval = .fifteenSeconds
+
+    let clip1 = makeClip(name: "clip1", duration: 16.0, size: CGSize(width: 1080, height: 1920))
+    let clip2 = makeClip(name: "clip2", duration: 16.0, size: CGSize(width: 1080, height: 1920))
+    let clip3Short = makeClip(name: "clip3", duration: 4.0, size: CGSize(width: 1080, height: 1920))
+
+    let profile1 = ClipHighlightProfile(
+      untrimmedDuration: 16.0,
+      binScores: Array(repeating: 0.1, count: 4)
+        + Array(repeating: 0.95, count: 20)
+        + Array(repeating: 0.1, count: 8)
+    )
+    let profile2 = ClipHighlightProfile(
+      untrimmedDuration: 16.0,
+      binScores: Array(repeating: 0.1, count: 2)
+        + Array(repeating: 0.95, count: 20)
+        + Array(repeating: 0.1, count: 10)
+    )
+
+    let gatedAnalyzer = GatedHighlightAnalyzer(
+      profilesByClipID: [
+        clip1.id: profile1,
+        clip2.id: profile2,
+      ]
+    )
+
+    let vm = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: MockVideoMergeEngine(initialClips: [clip1, clip2, clip3Short]),
+      highlightAnalyzer: gatedAnalyzer,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+    await vm.loadSharedClips()
+    #expect(vm.isAutoTrimEnabledForMerge == true)
+
+    let analysisTask = vm.setHighlightModeForMerge(.tenSeconds)
+    await gatedAnalyzer.waitForStartedAnalysis(of: clip1.id)
+
+    // Both long clips immediately report analyzing state while the 4s clip shows its full 0:00–0:04
+    // kept window (unless cut out by Auto-Trim).
+    #expect(vm.isAnalyzingHighlights == true)
+    #expect(vm.analyzingHighlightClipIDs == Set([clip1.id, clip2.id]))
+
+    let analyzingSnapshot = ClipListSnapshotState(
+      clipState: vm.clipState,
+      configuration: vm.configuration,
+      analyzingHighlightClipIDs: vm.analyzingHighlightClipIDs,
+      errorMessage: vm.displayedErrorMessage,
+      isInteractionDisabled: vm.isInteractionDisabled,
+      isAddingClips: vm.isAddingClips,
+      canAddMoreClips: vm.canAddMoreClips
+    )
+    #expect(
+      analyzingSnapshot.clipDisplayState(for: clip1.id)?.configuration.highlightBadgeText
+        == "Finding highlight…"
+    )
+
+    // Finishing clip 1 applies its 10s highlight trim immediately before clip 2 finishes.
+    gatedAnalyzer.resumeAnalysis(of: clip1.id)
+    await gatedAnalyzer.waitForStartedAnalysis(of: clip2.id)
+    #expect(vm.analyzingHighlightClipIDs == Set([clip2.id]))
+    #expect(vm.clipState.clips[0].isHighlightTrimmed == true)
+    #expect(abs(vm.clipState.clips[0].duration - 10.0) < 0.01)
+
+    // Finishing clip 2 yields 10s + 10s + 4s = 24s; 15s Auto-Trim cuts clip 3 (4s) completely and
+    // trims 5s off clip 2's 0:01–0:11 highlight window so clip 2 displays 0:01–0:06 + 0:05 trimmed
+    // and clip 3 suppresses its highlight badge while showing Removed by Auto-Trim.
+    gatedAnalyzer.resumeAnalysis(of: clip2.id)
+    if let analysisTask {
+      await analysisTask.value
+    }
+
+    #expect(vm.isAnalyzingHighlights == false)
+    #expect(vm.analyzingHighlightClipIDs.isEmpty)
+
+    let finishedSnapshot = ClipListSnapshotState(
+      clipState: vm.clipState,
+      configuration: vm.configuration,
+      analyzingHighlightClipIDs: vm.analyzingHighlightClipIDs,
+      errorMessage: vm.displayedErrorMessage,
+      isInteractionDisabled: vm.isInteractionDisabled,
+      isAddingClips: vm.isAddingClips,
+      canAddMoreClips: vm.canAddMoreClips
+    )
+    #expect(finishedSnapshot != analyzingSnapshot)
+    #expect(
+      finishedSnapshot.clipDisplayState(for: clip1.id)?.configuration.highlightBadgeText
+        == "0:02–0:12"
+    )
+    #expect(
+      finishedSnapshot.clipDisplayState(for: clip2.id)?.configuration.highlightBadgeText
+        == "0:01–0:06"
+    )
+    #expect(
+      finishedSnapshot.clipDisplayState(for: clip2.id)?.configuration.trimImpact?.rowBadgeText
+        == "0:05 trimmed"
+    )
+    #expect(
+      finishedSnapshot.clipDisplayState(for: clip3Short.id)?.configuration.highlightBadgeText == nil
+    )
+    #expect(
+      finishedSnapshot.clipDisplayState(for: clip3Short.id)?.configuration.trimImpact?.rowBadgeText
+        == "Removed by Auto-Trim"
+    )
+  }
+}
+
+private nonisolated final class GatedHighlightAnalyzer: HighlightWindowAnalyzing, @unchecked Sendable
+{
+  private let profilesByClipID: [UUID: ClipHighlightProfile]
+  private let lock = NSLock()
+  private var startedClipIDs: Set<UUID> = []
+  private var startWaiters: [UUID: [OnceTestResumeGate]] = [:]
+  private var resumeGates: [UUID: OnceTestResumeGate] = [:]
+
+  init(profilesByClipID: [UUID: ClipHighlightProfile]) {
+    self.profilesByClipID = profilesByClipID
+  }
+
+  func analyzeClipProfile(for clip: ClipItem) async -> ClipHighlightProfile {
+    let resumeGate = OnceTestResumeGate()
+    let waitersToNotify = lock.withLock { () -> [OnceTestResumeGate] in
+      startedClipIDs.insert(clip.id)
+      resumeGates[clip.id] = resumeGate
+      return startWaiters.removeValue(forKey: clip.id) ?? []
+    }
+
+    for waiter in waitersToNotify {
+      _ = waiter.tryResume(didSucceed: true)
+    }
+
+    _ = await withCheckedContinuation { continuation in
+      resumeGate.install(continuation)
+    }
+
+    return profilesByClipID[clip.id]
+      ?? ClipHighlightProfile.neutral(untrimmedDuration: clip.untrimmedDuration)
+  }
+
+  func waitForStartedAnalysis(
+    of clipID: UUID,
+    timeoutSeconds: TimeInterval = 5.0,
+    sourceLocation: SourceLocation = #_sourceLocation
+  ) async {
+    let waiter = lock.withLock { () -> OnceTestResumeGate? in
+      if startedClipIDs.contains(clipID) {
+        return nil
+      }
+
+      let gate = OnceTestResumeGate()
+      startWaiters[clipID, default: []].append(gate)
+      return gate
+    }
+
+    guard let waiter else {
+      return
+    }
+
+    let timeoutTask = Task {
+      try? await Task.sleep(for: .seconds(timeoutSeconds))
+      _ = waiter.tryResume(didSucceed: false)
+    }
+    let completed = await withCheckedContinuation { continuation in
+      waiter.install(continuation)
+    }
+    timeoutTask.cancel()
+
+    if !completed {
+      Issue.record(
+        "Timed out after \(timeoutSeconds)s waiting for highlight analysis of \(clipID)",
+        sourceLocation: sourceLocation
+      )
+    }
+  }
+
+  func resumeAnalysis(of clipID: UUID) {
+    let gate = lock.withLock { () -> OnceTestResumeGate? in
+      return resumeGates.removeValue(forKey: clipID)
+    }
+    _ = gate?.tryResume(didSucceed: true)
+  }
 }
 
 private nonisolated final class StubAudioFileImporter: AudioFileImporting, @unchecked Sendable {

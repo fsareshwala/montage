@@ -140,9 +140,10 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   thumbnail border, warning label) that update live on reorder/removal and stack with `§6` banners
   without disabling Save.
 - **Self-sizing:** `ClipListCollectionViewController` enables
-  `UICollectionView.selfSizingInvalidation = .enabledIncludingConstraints` (iOS 16+; layout
-  invalidation on iOS 15), restricts `reconfigureItems` to changed rows, and sets `.required`
-  vertical priorities on `ClipRowContentView`.
+  `UICollectionView.selfSizingInvalidation = .enabledIncludingConstraints` (iOS 16+), invalidates
+  collection view layout after reconfiguring changed rows so nested subtitle stack visibility
+  changes resize cells immediately across iOS versions, restricts `reconfigureItems` to changed
+  rows, and sets `.required` vertical priorities on `ClipRowContentView`.
 - **Rationale:** Normalizes mixed camera-roll formats on demand while keeping same-session merges
   lossless, and anchors loudness to the lower median so a single quiet clip never muffles normal
   speech.
@@ -386,9 +387,13 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
     tie-breaker. Static photos shorten from `4.0s` to `3.0s` only when Highlight Mode is `3 seconds`
     (remaining `4.0s` for `5 seconds`, `10 seconds`, and `Off`).
   - Manual trims (`manualTrimRange`) always take precedence over `highlightTrimRange`, and
-    **Reset Trim** restores the active highlight window. Highlight-trimmed video rows display a
-    tinted `sparkles` `0:XX–0:YY` badge, bypass passthrough, update live previews/trim sheets, and
-    enable **Trim and Save** on single clips.
+    **Reset Trim** restores the active highlight window. While `SmartHighlightAnalyzer` scores
+    unanalyzed clips, each pending video row shows a tinted `sparkles` `Finding highlight…`
+    subtitle and updates progressively as each clip finishes; kept video rows already `<=` the
+    target window show `0:00–0:XX`, tail-trimmed Auto-Trim rows adjust their displayed highlight end
+    timestamp alongside `0:XX trimmed`, and `Removed by Auto-Trim` rows suppress the highlight
+    subtitle so both modes never conflict. Highlight-trimmed video rows bypass passthrough, update
+    live previews/trim sheets, and enable **Trim and Save** on single clips.
 - **Background Music Bed with Auto-Ducking (`BackgroundMusicSelection`: `None` [Default], 4 built-in moods, or custom audio file):**
   - Per-merge submenu inside the docked **Merge Options** menu (`§1`, no persistent Host App
     default). Users can pick

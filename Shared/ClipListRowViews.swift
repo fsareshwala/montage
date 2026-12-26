@@ -62,6 +62,8 @@ struct ErrorBannerDisplayState: Equatable {
 
 struct ClipListSnapshotState: Equatable {
   var clips: [ClipItem] = []
+  var highlightMode: HighlightMode = .off
+  var analyzingHighlightClipIDs: Set<UUID> = []
   var errorMessage: String?
   var isSingleClipNotice = false
   var warningBanners: [ShareSheetWarningBanner] = []
@@ -77,12 +79,15 @@ struct ClipListSnapshotState: Equatable {
   init(
     clipState: ShareClipListState,
     configuration: MergeConfiguration,
+    analyzingHighlightClipIDs: Set<UUID> = [],
     errorMessage: String?,
     isInteractionDisabled: Bool,
     isAddingClips: Bool,
     canAddMoreClips: Bool
   ) {
     self.clips = clipState.clips
+    self.highlightMode = configuration.highlightMode
+    self.analyzingHighlightClipIDs = analyzingHighlightClipIDs
     self.errorMessage = errorMessage
     let notice = clipState.noticeMessage(for: configuration)
     if let errorMessage, errorMessage == notice {
@@ -171,7 +176,9 @@ struct ClipListSnapshotState: Equatable {
       clip: clip,
       isOrientationMismatched: isMismatched,
       showsReferenceOrientation: showsReferenceOrientation,
-      trimImpact: trimImpact
+      trimImpact: trimImpact,
+      highlightMode: highlightMode,
+      isAnalyzingHighlight: analyzingHighlightClipIDs.contains(clip.id)
     )
     return ClipRowDisplayState(
       configuration: configuration,
@@ -191,6 +198,8 @@ struct ClipListSnapshotState: Equatable {
   static func == (lhs: ClipListSnapshotState, rhs: ClipListSnapshotState) -> Bool {
     guard
       lhs.clips.count == rhs.clips.count,
+      lhs.highlightMode == rhs.highlightMode,
+      lhs.analyzingHighlightClipIDs == rhs.analyzingHighlightClipIDs,
       lhs.errorMessage == rhs.errorMessage,
       lhs.isSingleClipNotice == rhs.isSingleClipNotice,
       lhs.warningBanners == rhs.warningBanners,
@@ -289,6 +298,8 @@ struct ClipRowContentConfiguration: UIContentConfiguration, Equatable {
   let isOrientationMismatched: Bool
   let showsReferenceOrientation: Bool
   let trimImpact: ClipTrimImpact?
+  var highlightMode: HighlightMode = .off
+  var isAnalyzingHighlight: Bool = false
 
   var hasWarningHighlight: Bool {
     let hasTrimWarning = trimImpact?.showsWarningHighlight ?? false
@@ -297,6 +308,50 @@ struct ClipRowContentConfiguration: UIContentConfiguration, Equatable {
     } else {
       return false
     }
+  }
+
+  /// Subtitle badge text describing this clip's active or pending Highlight Mode window,
+  /// reconciled with any Auto-Trim tail cut or complete removal so both features never conflict.
+  var highlightBadgeText: String? {
+    if clip.isStaticPhoto || clip.isManuallyTrimmed {
+      return nil
+    }
+
+    if let trimImpact, trimImpact.isCompletelyRemoved {
+      return nil
+    }
+
+    if isAnalyzingHighlight {
+      return "Finding highlight…"
+    }
+
+    if let highlightRange = clip.highlightTrimRange {
+      if let trimImpact, trimImpact.trimmedDuration > MergeConfiguration.autoTrimTolerance {
+        let adjustedEnd = max(highlightRange.start, highlightRange.end - trimImpact.trimmedDuration)
+        let adjustedRange = ClipTrimRange(start: highlightRange.start, end: adjustedEnd)
+        return adjustedRange.formattedBadge(untrimmedDuration: clip.untrimmedDuration)
+      }
+
+      return highlightRange.formattedBadge(untrimmedDuration: clip.untrimmedDuration)
+    }
+
+    if highlightMode.isEnabled, clip.untrimmedDuration > 0 {
+      if let trimImpact, trimImpact.trimmedDuration > MergeConfiguration.autoTrimTolerance {
+        let adjustedEnd = max(0, clip.untrimmedDuration - trimImpact.trimmedDuration)
+        let adjustedRange = ClipTrimRange(start: 0, end: adjustedEnd)
+        return adjustedRange.formattedBadge(untrimmedDuration: clip.untrimmedDuration)
+      }
+
+      let formattedFullEnd = DurationFormatter.format(clip.untrimmedDuration)
+      if formattedFullEnd == "0:00" {
+        return
+          "\(DurationFormatter.formatTenths(0))–\(DurationFormatter.formatTenths(clip.untrimmedDuration))"
+      }
+
+      return "\(DurationFormatter.format(0))–\(formattedFullEnd)"
+    }
+
+    return nil
   }
 
   static func == (lhs: ClipRowContentConfiguration, rhs: ClipRowContentConfiguration) -> Bool {
@@ -313,6 +368,8 @@ struct ClipRowContentConfiguration: UIContentConfiguration, Equatable {
       && lhs.isOrientationMismatched == rhs.isOrientationMismatched
       && lhs.showsReferenceOrientation == rhs.showsReferenceOrientation
       && lhs.trimImpact == rhs.trimImpact
+      && lhs.highlightMode == rhs.highlightMode
+      && lhs.isAnalyzingHighlight == rhs.isAnalyzingHighlight
   }
 
   func makeContentView() -> UIView & UIContentView {
@@ -656,7 +713,7 @@ final class ClipRowContentView: UIView, UIContentView {
       manualTrimStack.setHiddenIfNeeded(true)
     }
 
-    if let highlightBadge = config.clip.formattedHighlightTrimBadge {
+    if let highlightBadge = config.highlightBadgeText {
       highlightTrimIconView.tintColor = tintColor
       highlightTrimLabel.text = highlightBadge
       highlightTrimStack.setHiddenIfNeeded(false)
@@ -730,8 +787,12 @@ final class ClipRowContentView: UIView, UIContentView {
 
     if let manualTrimBadge = config.clip.formattedManualTrimBadge {
       parts.append("trimmed to \(manualTrimBadge)")
-    } else if let highlightBadge = config.clip.formattedHighlightTrimBadge {
-      parts.append("highlight \(highlightBadge)")
+    } else if let highlightBadge = config.highlightBadgeText {
+      if config.isAnalyzingHighlight {
+        parts.append("finding highlight")
+      } else {
+        parts.append("highlight \(highlightBadge)")
+      }
     }
 
     if config.clip.isMuted {

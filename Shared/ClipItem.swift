@@ -932,7 +932,9 @@ public nonisolated struct ClipTrimRange: Sendable, Equatable {
   public func formattedBadge(untrimmedDuration: TimeInterval) -> String {
     let wholeStart = DurationFormatter.format(start)
     let wholeEnd = DurationFormatter.format(end)
-    if wholeStart == "0:00" && wholeEnd == DurationFormatter.format(untrimmedDuration) {
+    if wholeStart == wholeEnd
+      || (wholeStart == "0:00" && wholeEnd == DurationFormatter.format(untrimmedDuration))
+    {
       return "\(DurationFormatter.formatTenths(start))–\(DurationFormatter.formatTenths(end))"
     } else {
       return "\(wholeStart)–\(wholeEnd)"

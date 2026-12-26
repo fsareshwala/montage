@@ -8,6 +8,7 @@ import UIKit
 struct ClipListCollectionView: UIViewControllerRepresentable {
   let clipState: ShareClipListState
   let configuration: MergeConfiguration
+  var analyzingHighlightClipIDs: Set<UUID> = []
   let errorMessage: String?
   let isInteractionDisabled: Bool
   let isAddingClips: Bool
@@ -42,6 +43,7 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
 
   private var clipState = ShareClipListState()
   private var configuration = MergeConfiguration()
+  private var analyzingHighlightClipIDs: Set<UUID> = []
   private var snapshotState = ClipListSnapshotState()
   private var lastAppliedSnapshotState: ClipListSnapshotState?
   private var onReorder: (([UUID]) -> Void)?
@@ -92,9 +94,11 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
   func apply(_ props: ClipListCollectionView) {
     self.clipState = props.clipState
     self.configuration = props.configuration
+    self.analyzingHighlightClipIDs = props.analyzingHighlightClipIDs
     self.snapshotState = ClipListSnapshotState(
       clipState: props.clipState,
       configuration: props.configuration,
+      analyzingHighlightClipIDs: props.analyzingHighlightClipIDs,
       errorMessage: props.errorMessage,
       isInteractionDisabled: props.isInteractionDisabled,
       isAddingClips: props.isAddingClips,
@@ -197,9 +201,11 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       return
     }
 
+    analyzingHighlightClipIDs.remove(clipID)
     snapshotState = ClipListSnapshotState(
       clipState: clipState,
       configuration: configuration,
+      analyzingHighlightClipIDs: analyzingHighlightClipIDs,
       errorMessage: clipState.noticeMessage(for: configuration),
       isInteractionDisabled: snapshotState.isInteractionDisabled,
       isAddingClips: snapshotState.isAddingClips,
@@ -223,6 +229,7 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     snapshotState = ClipListSnapshotState(
       clipState: clipState,
       configuration: configuration,
+      analyzingHighlightClipIDs: analyzingHighlightClipIDs,
       errorMessage: snapshotState.errorMessage,
       isInteractionDisabled: snapshotState.isInteractionDisabled,
       isAddingClips: snapshotState.isAddingClips,
@@ -244,6 +251,7 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     snapshotState = ClipListSnapshotState(
       clipState: clipState,
       configuration: configuration,
+      analyzingHighlightClipIDs: analyzingHighlightClipIDs,
       errorMessage: clipState.noticeMessage(for: configuration),
       isInteractionDisabled: snapshotState.isInteractionDisabled,
       isAddingClips: snapshotState.isAddingClips,
@@ -509,6 +517,7 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       self.snapshotState = ClipListSnapshotState(
         clipState: self.clipState,
         configuration: self.configuration,
+        analyzingHighlightClipIDs: self.analyzingHighlightClipIDs,
         errorMessage: self.clipState.noticeMessage(for: self.configuration),
         isInteractionDisabled: self.snapshotState.isInteractionDisabled,
         isAddingClips: self.snapshotState.isAddingClips,
@@ -575,9 +584,7 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
         return
       }
 
-      ListCellBackgroundCompatibility.shared.invalidateLayoutIfNeededAfterReconfigure(
-        on: self.collectionView
-      )
+      self.collectionView.collectionViewLayout.invalidateLayout()
     }
     updateClipsSectionHeader()
   }

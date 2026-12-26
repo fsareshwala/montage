@@ -1122,6 +1122,9 @@ struct MergeConfigurationAndClipTests {
       ClipTrimRange.normalized(start: 0.3, end: 9.7, untrimmedDuration: 10.0)
     )
     #expect(subHalfSecond.formattedBadge(untrimmedDuration: 10.0) == "0:00.3–0:09.7")
+    #expect(
+      ClipTrimRange(start: 3.0, end: 3.3).formattedBadge(untrimmedDuration: 10.0) == "0:03.0–0:03.3"
+    )
     #expect(DurationFormatter.formatTenths(2.4) == "0:02.4")
     #expect(DurationFormatter.formatTenths(3735.4) == "1:02:15.4")
     #expect(DurationFormatter.formatTenths(-1.0) == "0:00.0")
