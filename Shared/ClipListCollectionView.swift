@@ -396,16 +396,18 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
           )
         }
 
-        customActions.append(
-          UIAccessibilityCustomAction(name: muteActionTitle) { [weak self] _ in
-            guard let self else {
-              return false
-            }
+        if !displayState.configuration.clip.isStaticPhoto {
+          customActions.append(
+            UIAccessibilityCustomAction(name: muteActionTitle) { [weak self] _ in
+              guard let self else {
+                return false
+              }
 
-            self.performToggleMute(for: clipID)
-            return true
-          }
-        )
+              self.performToggleMute(for: clipID)
+              return true
+            }
+          )
+        }
         customActions.append(
           UIAccessibilityCustomAction(name: "Remove") { [weak self] _ in
             guard let self else {
@@ -846,6 +848,18 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
   }
 
   func makeContextMenu(for clip: ClipItem) -> UIMenu {
+    let removeAction = UIAction(
+      title: "Remove Clip",
+      image: UIImage(systemName: "trash"),
+      attributes: .destructive
+    ) { [weak self] _ in
+      self?.performRemoval(of: clip.id, completion: nil)
+    }
+
+    if clip.isStaticPhoto {
+      return UIMenu(children: [removeAction])
+    }
+
     let trimAttributes: UIMenuElement.Attributes
     if clip.canManualTrim {
       trimAttributes = []
@@ -876,14 +890,6 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       image: UIImage(systemName: muteSymbol)
     ) { [weak self] _ in
       self?.performToggleMute(for: clip.id)
-    }
-
-    let removeAction = UIAction(
-      title: "Remove Clip",
-      image: UIImage(systemName: "trash"),
-      attributes: .destructive
-    ) { [weak self] _ in
-      self?.performRemoval(of: clip.id, completion: nil)
     }
 
     var actions: [UIAction] = [trimAction]

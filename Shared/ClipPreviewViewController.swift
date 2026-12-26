@@ -114,7 +114,9 @@ final class ClipPreviewViewController: UIViewController {
     view.backgroundColor = .black
     view.clipsToBounds = true
     view.isAccessibilityElement = true
-    if clip.isMuted {
+    if clip.isStaticPhoto {
+      view.accessibilityLabel = "Photo preview, duration \(clip.formattedDuration)"
+    } else if clip.isMuted {
       view.accessibilityLabel = "Video preview, duration \(clip.formattedDuration), muted"
     } else {
       view.accessibilityLabel = "Video preview, duration \(clip.formattedDuration)"
@@ -127,7 +129,11 @@ final class ClipPreviewViewController: UIViewController {
     view.addSubview(posterImageView)
 
     placeholderIconView.translatesAutoresizingMaskIntoConstraints = false
-    placeholderIconView.image = UIImage(systemName: "video.fill")
+    if clip.isStaticPhoto {
+      placeholderIconView.image = UIImage(systemName: "photo.fill")
+    } else {
+      placeholderIconView.image = UIImage(systemName: "video.fill")
+    }
     placeholderIconView.tintColor = .secondaryLabel
     placeholderIconView.contentMode = .scaleAspectFit
     placeholderIconView.isHidden = clip.thumbnail != nil
@@ -425,7 +431,63 @@ final class ClipPreviewViewController: UIViewController {
       self?.handleReadyForDisplay()
     }
 
-    if clip.hasTimeScaling {
+    if clip.isStaticPhoto {
+      let clipToLoad = clip
+      preparationTask = Task { @MainActor [weak self, weak player] in
+        let asset = AVURLAsset(url: clipToLoad.fileURL)
+        guard
+          !Task.isCancelled,
+          let videoTrack = try? await asset.loadTracks(withMediaType: .video).first,
+          let self,
+          let player,
+          self.queuePlayer === player
+        else {
+          return
+        }
+
+        let naturalSize = (try? await videoTrack.load(.naturalSize)) ?? clipToLoad.naturalSize
+        let preferredTransform =
+          (try? await videoTrack.load(.preferredTransform)) ?? clipToLoad.preferredTransform
+        let oriented = ClipItem.orientedSize(
+          naturalSize: naturalSize,
+          preferredTransform: preferredTransform
+        )
+        let renderWidth = max(2, Int(oriented.width.rounded()) & ~1)
+        let renderHeight = max(2, Int(oriented.height.rounded()) & ~1)
+        let renderSize = CGSize(width: renderWidth, height: renderHeight)
+        let previewRange = CMTimeRange(start: .zero, duration: clipToLoad.mediaDuration)
+        let kenBurns = KenBurnsMotionSpec.make(
+          clipTimeRange: previewRange,
+          anchor: clipToLoad.kenBurnsAnchor ?? .center,
+          photoSequenceIndex: 0
+        )
+        let layerSpec = BlurredFillLayerSpec(
+          trackID: videoTrack.trackID,
+          naturalSize: naturalSize,
+          preferredTransform: preferredTransform,
+          needsBackgroundFill: false,
+          kenBurns: kenBurns
+        )
+        let instruction = BlurredFillVideoCompositionInstruction(
+          timeRange: previewRange,
+          effect: .single(layer: layerSpec)
+        )
+        let videoComposition = VideoCompositionBuilder.shared.makeVideoComposition(
+          renderSize: renderSize,
+          frameDuration: CMTime(value: 1, timescale: 30),
+          instructions: [instruction],
+          customVideoCompositorClass: BlurredFillVideoCompositor.self
+        )
+
+        let templateItem = AVPlayerItem(asset: asset)
+        templateItem.videoComposition = videoComposition
+        templateItem.preferredForwardBufferDuration = 1.0
+        self.playerLooper = AVPlayerLooper(player: player, templateItem: templateItem)
+        if self.isPlaybackRequested {
+          player.play()
+        }
+      }
+    } else if clip.hasTimeScaling {
       let clipToLoad = clip
       preparationTask = Task { @MainActor [weak self, weak player] in
         let previewAsset = await Self.makePreviewAsset(for: clipToLoad)

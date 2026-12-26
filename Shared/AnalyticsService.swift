@@ -496,6 +496,7 @@ public nonisolated struct ShareSheetOpenedPayload: Sendable, Equatable {
   public let configuration: MergeConfiguration
   public let loadDurationMilliseconds: Int
   public let origin: MergeSessionOrigin
+  public let staticPhotoClipCount: Int
 
   public init(
     initialClipCount: Int,
@@ -507,7 +508,8 @@ public nonisolated struct ShareSheetOpenedPayload: Sendable, Equatable {
     hasSingleClipTrimWarning: Bool,
     configuration: MergeConfiguration,
     loadDurationMilliseconds: Int,
-    origin: MergeSessionOrigin = .shareExtension
+    origin: MergeSessionOrigin = .shareExtension,
+    staticPhotoClipCount: Int = 0
   ) {
     self.initialClipCount = initialClipCount
     self.mode = mode
@@ -519,6 +521,7 @@ public nonisolated struct ShareSheetOpenedPayload: Sendable, Equatable {
     self.configuration = configuration
     self.loadDurationMilliseconds = loadDurationMilliseconds
     self.origin = origin
+    self.staticPhotoClipCount = max(0, staticPhotoClipCount)
   }
 }
 
@@ -855,6 +858,7 @@ public nonisolated enum AnalyticsEvent: Sendable, Equatable {
         "source_cleanup_enabled": .bool(payload.configuration.deleteSourceClipsAfterMerge),
         "load_duration_ms": .int(max(0, payload.loadDurationMilliseconds)),
         "origin": .string(payload.origin.rawValue),
+        "static_photo_count": .int(max(0, payload.staticPhotoClipCount)),
       ]
 
     case .shareLoadFailed(let source, let errorCategory):

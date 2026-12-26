@@ -337,10 +337,13 @@ func awaitStreamSignalForTesting<Element: Sendable>(
   }
 
   guard let unwrapped = outcome else {
-    Issue.record(
-      "Timed out after \(timeoutSeconds)s waiting for \(description)",
-      sourceLocation: sourceLocation
-    )
+    if !Task.isCancelled {
+      Issue.record(
+        "Timed out after \(timeoutSeconds)s waiting for \(description)",
+        sourceLocation: sourceLocation
+      )
+    }
+
     return nil
   }
 

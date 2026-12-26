@@ -8,13 +8,25 @@ struct VideoLibraryPickerView: UIViewControllerRepresentable {
   let selectionLimit: Int
   let onComplete: ([PHPickerResult]) -> Void
 
+  init(
+    selectionLimit: Int,
+    onComplete: @escaping ([PHPickerResult]) -> Void
+  ) {
+    self.selectionLimit = selectionLimit
+    self.onComplete = onComplete
+  }
+
+  static func makePickerFilter() -> PHPickerFilter {
+    return .any(of: [.videos, .livePhotos, .images])
+  }
+
   func makeCoordinator() -> Coordinator {
     Coordinator(onComplete: onComplete)
   }
 
   func makeUIViewController(context: Context) -> PHPickerViewController {
     var configuration = PHPickerConfiguration(photoLibrary: .shared())
-    configuration.filter = .any(of: [.videos, .livePhotos])
+    configuration.filter = Self.makePickerFilter()
     configuration.selectionLimit = max(1, selectionLimit)
     configuration.selection = .ordered
     configuration.preferredAssetRepresentationMode = .current

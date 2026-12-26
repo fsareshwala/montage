@@ -259,6 +259,7 @@ public actor VideoMergeEngine {
   private let assetExporter: any VideoAssetExporting
   private let photoLibrary: any PhotoLibraryControlling
   private let livePhotoExtractor: any LivePhotoVideoExtracting
+  private let staticPhotoExtractor: any StaticPhotoVideoExtracting
   private let locationPlaceResolver: any LocationPlaceResolving
   private let thumbnailGenerator = VideoThumbnailGenerator.shared
   private let compositionBuilder = VideoCompositionBuilder.shared
@@ -268,6 +269,7 @@ public actor VideoMergeEngine {
     self.assetExporter = VideoAssetExporter.shared
     self.photoLibrary = SystemPhotoLibraryController.shared
     self.livePhotoExtractor = LivePhotoVideoExtractor.shared
+    self.staticPhotoExtractor = StaticPhotoVideoExtractor.shared
     self.locationPlaceResolver = ReverseGeocoderCompatibility.shared
   }
 
@@ -275,25 +277,27 @@ public actor VideoMergeEngine {
     assetExporter: any VideoAssetExporting = VideoAssetExporter.shared,
     photoLibrary: any PhotoLibraryControlling = SystemPhotoLibraryController.shared,
     livePhotoExtractor: any LivePhotoVideoExtracting = LivePhotoVideoExtractor.shared,
+    staticPhotoExtractor: any StaticPhotoVideoExtracting = StaticPhotoVideoExtractor.shared,
     locationPlaceResolver: any LocationPlaceResolving = ReverseGeocoderCompatibility.shared
   ) {
     self.assetExporter = assetExporter
     self.photoLibrary = photoLibrary
     self.livePhotoExtractor = livePhotoExtractor
+    self.staticPhotoExtractor = staticPhotoExtractor
     self.locationPlaceResolver = locationPlaceResolver
   }
 
   // MARK: - Loading Shared Clips
 
-  /// Extracts video and Live Photo attachments from `NSExtensionItem`s, copies them to a temporary
-  /// directory, generates low-memory thumbnails, and resolves matching `PHAsset` metadata when
-  /// authorized.
+  /// Extracts video, Live Photo, and static photo attachments from `NSExtensionItem`s, copies them
+  /// to a temporary directory, generates low-memory thumbnails, and resolves matching `PHAsset`
+  /// metadata when authorized.
   public func loadClips(
     from extensionItems: [NSExtensionItem],
     maxCount: Int? = nil,
     onProgress: (@Sendable (Int, Int) -> Void)? = nil
   ) async throws -> [ClipItem] {
-    let mediaProviders = extractSupportedMediaProviders(from: extensionItems)
+    let mediaProviders = extractAllMediaProviders(from: extensionItems)
     return try await loadClips(
       from: mediaProviders,
       maxCount: maxCount,
@@ -301,9 +305,9 @@ public actor VideoMergeEngine {
     )
   }
 
-  /// Extracts video and Live Photo attachments from item providers (such as Share Extension items
-  /// or `PHPickerViewController` results), copies them to a temporary directory, generates
-  /// low-memory thumbnails, and resolves matching `PHAsset` metadata when authorized.
+  /// Extracts video, Live Photo, and static photo attachments from item providers (such as Share
+  /// Extension items or `PHPickerViewController` results), copies them to a temporary directory,
+  /// generates low-memory thumbnails, and resolves matching `PHAsset` metadata when authorized.
   public func loadClips(
     from providers: [NSItemProvider],
     assetIdentifiers: [String?] = [],
@@ -314,14 +318,17 @@ public actor VideoMergeEngine {
     mediaEntries.reserveCapacity(providers.count)
 
     for (index, provider) in providers.enumerated() {
-      if isSupportedMediaProvider(provider) {
-        let assetIdentifier: String?
-        if index < assetIdentifiers.count {
-          assetIdentifier = assetIdentifiers[index]
-        } else {
-          assetIdentifier = nil
-        }
+      let assetIdentifier: String?
+      if index < assetIdentifiers.count {
+        assetIdentifier = assetIdentifiers[index]
+      } else {
+        assetIdentifier = nil
+      }
 
+      if isMovieOrVideoProvider(provider)
+        || livePhotoExtractor.isLivePhotoProvider(provider)
+        || staticPhotoExtractor.isStaticPhotoProvider(provider)
+      {
         mediaEntries.append((provider: provider, assetIdentifier: assetIdentifier))
       }
     }
@@ -995,6 +1002,8 @@ public actor VideoMergeEngine {
     let videoTimeRange: CMTimeRange
     let scaledSegments: [TimeScaledSegment]?
     let isManuallyTrimmed: Bool
+    let isStaticPhoto: Bool
+    let kenBurnsAnchor: KenBurnsAnchor?
     let naturalSize: CGSize
     let preferredTransform: CGAffineTransform
     let nominalFrameRate: Float
@@ -1322,7 +1331,10 @@ public actor VideoMergeEngine {
       && includedClipIndices.contains { index in
         return clipStamps[index] != nil
       }
-    let usesCustomCompositor = usesBlurredFill || usesStamps
+    let usesStaticPhotoKenBurns = includedClipIndices.contains { index in
+      return trackInfos[index].isStaticPhoto
+    }
+    let usesCustomCompositor = usesBlurredFill || usesStamps || usesStaticPhotoKenBurns
 
     let videoComposition: AVVideoComposition
     let sdrFallbackVideoComposition: AVVideoComposition?
@@ -1536,6 +1548,8 @@ public actor VideoMergeEngine {
           videoTimeRange: finalVideoTimeRange,
           scaledSegments: finalScaledSegments,
           isManuallyTrimmed: clip.isManuallyTrimmed,
+          isStaticPhoto: clip.isStaticPhoto,
+          kenBurnsAnchor: clip.kenBurnsAnchor,
           naturalSize: naturalSize,
           preferredTransform: preferredTransform,
           nominalFrameRate: frameRate,
@@ -1592,8 +1606,12 @@ public actor VideoMergeEngine {
     let hasManualTrim = trackInfos.contains { info in
       return info.isManuallyTrimmed
     }
+    let hasStaticPhoto = trackInfos.contains { info in
+      return info.isStaticPhoto
+    }
     guard
       !hasManualTrim,
+      !hasStaticPhoto,
       !usesCustomCompositor,
       configuration.transitionStyle == .none,
       exportTimeRange == nil,
@@ -1937,6 +1955,7 @@ public actor VideoMergeEngine {
     videoInstructions.reserveCapacity(segmentRanges.count)
     var blurredFillInstructions: [BlurredFillVideoCompositionInstruction] = []
     blurredFillInstructions.reserveCapacity(segmentRanges.count)
+    var staticPhotoIndex = 0
     for (index, segmentRange) in segmentRanges.enumerated() {
       let layerInstruction = compositionBuilder.makeLayerInstruction(
         track: compVideoTrack,
@@ -1950,12 +1969,25 @@ public actor VideoMergeEngine {
           layerInstructions: [layerInstruction]
         )
       )
+      let kenBurnsSpec: KenBurnsMotionSpec?
+      if trackInfos[index].isStaticPhoto {
+        kenBurnsSpec = KenBurnsMotionSpec.make(
+          clipTimeRange: segmentRange,
+          anchor: trackInfos[index].kenBurnsAnchor ?? .center,
+          photoSequenceIndex: staticPhotoIndex
+        )
+        staticPhotoIndex += 1
+      } else {
+        kenBurnsSpec = nil
+      }
+
       let layerSpec = BlurredFillLayerSpec(
         trackID: compVideoTrack.trackID,
         naturalSize: trackInfos[index].naturalSize,
         preferredTransform: trackInfos[index].preferredTransform,
         needsBackgroundFill: clipNeedsBackgroundFill[index],
-        stamp: clipStamps[index]
+        stamp: clipStamps[index],
+        kenBurns: kenBurnsSpec
       )
       blurredFillInstructions.append(
         BlurredFillVideoCompositionInstruction(
@@ -2108,6 +2140,27 @@ public actor VideoMergeEngine {
       )
     }
 
+    // Precompute Ken Burns spans across each static photo's full timeline range so motion
+    // continues seamlessly through transition overlaps.
+    var clipKenBurnsSpecs: [KenBurnsMotionSpec?] = []
+    clipKenBurnsSpecs.reserveCapacity(trackInfos.count)
+    var staticPhotoIndex = 0
+    for index in 0..<trackInfos.count {
+      if trackInfos[index].isStaticPhoto {
+        let span = CMTimeRange(start: clipStarts[index], end: clipEnds[index])
+        clipKenBurnsSpecs.append(
+          KenBurnsMotionSpec.make(
+            clipTimeRange: span,
+            anchor: trackInfos[index].kenBurnsAnchor ?? .center,
+            photoSequenceIndex: staticPhotoIndex
+          )
+        )
+        staticPhotoIndex += 1
+      } else {
+        clipKenBurnsSpecs.append(nil)
+      }
+    }
+
     // Build contiguous pass-through and transition video instructions + audio crossfades.
     var videoInstructions: [AVVideoCompositionInstruction] = []
     var blurredFillInstructions: [BlurredFillVideoCompositionInstruction] = []
@@ -2139,7 +2192,8 @@ public actor VideoMergeEngine {
         naturalSize: trackInfos[index].naturalSize,
         preferredTransform: trackInfos[index].preferredTransform,
         needsBackgroundFill: clipNeedsBackgroundFill[index],
-        stamp: clipStamps[index]
+        stamp: clipStamps[index],
+        kenBurns: clipKenBurnsSpecs[index]
       )
 
       if CMTimeCompare(passEnd, passStart) > 0 {
@@ -2198,7 +2252,8 @@ public actor VideoMergeEngine {
         naturalSize: trackInfos[index + 1].naturalSize,
         preferredTransform: trackInfos[index + 1].preferredTransform,
         needsBackgroundFill: clipNeedsBackgroundFill[index + 1],
-        stamp: clipStamps[index + 1]
+        stamp: clipStamps[index + 1],
+        kenBurns: clipKenBurnsSpecs[index + 1]
       )
 
       videoInstructions.append(
@@ -3017,6 +3072,7 @@ public actor VideoMergeEngine {
     let creationDate: Date?
     let location: CLLocation?
     let isLivePhoto: Bool
+    let isStaticPhoto: Bool
     let isHighFrameRateVideo: Bool
     private let resourceFilenamesProvider: @Sendable () -> [String]
 
@@ -3028,6 +3084,7 @@ public actor VideoMergeEngine {
       creationDate: Date?,
       location: CLLocation?,
       isLivePhoto: Bool = false,
+      isStaticPhoto: Bool = false,
       isHighFrameRateVideo: Bool = false,
       resourceFilenamesProvider: @escaping @Sendable () -> [String]
     ) {
@@ -3038,6 +3095,7 @@ public actor VideoMergeEngine {
       self.creationDate = creationDate
       self.location = location
       self.isLivePhoto = isLivePhoto
+      self.isStaticPhoto = isStaticPhoto
       self.isHighFrameRateVideo = isHighFrameRateVideo
       self.resourceFilenamesProvider = resourceFilenamesProvider
     }
@@ -3098,13 +3156,29 @@ public actor VideoMergeEngine {
         format: "mediaType == %d",
         PHAssetMediaType.video.rawValue
       )
-      let livePhotoPredicate = NSPredicate(
-        format: "mediaType == %d AND ((mediaSubtype & %d) != 0)",
-        PHAssetMediaType.image.rawValue,
-        PHAssetMediaSubtype.photoLive.rawValue
-      )
+      let hasUnresolvedStaticPhoto = unresolvedClips.contains { clip in
+        return clip.isStaticPhoto
+      }
+      var mediaSubpredicates: [NSPredicate] = [videoPredicate]
+      if hasUnresolvedStaticPhoto {
+        mediaSubpredicates.append(
+          NSPredicate(
+            format: "mediaType == %d",
+            PHAssetMediaType.image.rawValue
+          )
+        )
+      } else {
+        mediaSubpredicates.append(
+          NSPredicate(
+            format: "mediaType == %d AND ((mediaSubtype & %d) != 0)",
+            PHAssetMediaType.image.rawValue,
+            PHAssetMediaSubtype.photoLive.rawValue
+          )
+        )
+      }
+
       let mediaPredicate = NSCompoundPredicate(
-        orPredicateWithSubpredicates: [videoPredicate, livePhotoPredicate]
+        orPredicateWithSubpredicates: mediaSubpredicates
       )
       let compoundDatePredicate = NSCompoundPredicate(orPredicateWithSubpredicates: datePredicates)
       fetchOptions.predicate = NSCompoundPredicate(
@@ -3138,6 +3212,7 @@ public actor VideoMergeEngine {
       try Task.checkCancellation()
 
       guard
+        !clip.isStaticPhoto,
         clip.scaledSegments == nil,
         !clip.hasAttemptedSloMoEnrichment,
         clip.hasResolvedPhotoAsset,
@@ -3177,6 +3252,7 @@ public actor VideoMergeEngine {
     let compatibility = resourceCompatibility
     let assetBox = UncheckedSendableBox(asset)
     let isLivePhoto = asset.mediaType == .image && asset.mediaSubtypes.contains(.photoLive)
+    let isStaticPhoto = asset.mediaType == .image && !asset.mediaSubtypes.contains(.photoLive)
     let isHighFrameRateVideo =
       asset.mediaType == .video && asset.mediaSubtypes.contains(.videoHighFrameRate)
     return PhotoAssetCandidate(
@@ -3187,6 +3263,7 @@ public actor VideoMergeEngine {
       creationDate: asset.creationDate,
       location: asset.location,
       isLivePhoto: isLivePhoto,
+      isStaticPhoto: isStaticPhoto,
       isHighFrameRateVideo: isHighFrameRateVideo
     ) {
       let resources = PHAssetResource.assetResources(for: assetBox.value)
@@ -3221,19 +3298,17 @@ public actor VideoMergeEngine {
     fetchLimit: Int = fallbackCandidateFetchLimit,
     fetcher: (PHFetchOptions) -> [PhotoAssetCandidate]
   ) -> [PhotoAssetCandidate] {
-    guard let videoFetchOptions = makeVideoFallbackFetchOptions(
-      for: unresolvedClips,
-      fetchLimit: fetchLimit
-    ) else {
-      return []
-    }
-
     var candidates: [PhotoAssetCandidate] = []
     var seenIdentifiers: Set<String> = []
 
-    for candidate in fetcher(videoFetchOptions) {
-      if seenIdentifiers.insert(candidate.localIdentifier).inserted {
-        candidates.append(candidate)
+    if let videoFetchOptions = makeVideoFallbackFetchOptions(
+      for: unresolvedClips,
+      fetchLimit: fetchLimit
+    ) {
+      for candidate in fetcher(videoFetchOptions) {
+        if seenIdentifiers.insert(candidate.localIdentifier).inserted {
+          candidates.append(candidate)
+        }
       }
     }
 
@@ -3248,6 +3323,17 @@ public actor VideoMergeEngine {
       }
     }
 
+    if let staticPhotoFetchOptions = makeStaticPhotoFallbackFetchOptions(
+      for: unresolvedClips,
+      fetchLimit: fetchLimit
+    ) {
+      for candidate in fetcher(staticPhotoFetchOptions) {
+        if seenIdentifiers.insert(candidate.localIdentifier).inserted {
+          candidates.append(candidate)
+        }
+      }
+    }
+
     return candidates
   }
 
@@ -3255,7 +3341,14 @@ public actor VideoMergeEngine {
     for unresolvedClips: [ClipItem],
     fetchLimit: Int
   ) -> PHFetchOptions? {
-    guard !unresolvedClips.isEmpty else {
+    let videoClips = unresolvedClips.filter { clip in
+      if clip.isStaticPhoto {
+        return false
+      } else {
+        return true
+      }
+    }
+    guard !videoClips.isEmpty else {
       return nil
     }
 
@@ -3263,7 +3356,7 @@ public actor VideoMergeEngine {
     fetchOptions.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
     fetchOptions.fetchLimit = max(1, fetchLimit)
 
-    let durationPredicates = unresolvedClips.map { clip in
+    let durationPredicates = videoClips.map { clip in
       NSPredicate(
         format: "duration >= %f AND duration <= %f",
         max(0, clip.duration - 0.6),
@@ -3283,7 +3376,7 @@ public actor VideoMergeEngine {
       ),
     ]
 
-    let highFrameRateClips = unresolvedClips.filter { clip in
+    let highFrameRateClips = videoClips.filter { clip in
       return clip.isHighFrameRateSource && clip.duration > 0
     }
 
@@ -3324,6 +3417,10 @@ public actor VideoMergeEngine {
     fetchLimit: Int
   ) -> PHFetchOptions? {
     let hasShortLivePhotoSizedClip = unresolvedClips.contains { clip in
+      if clip.isStaticPhoto {
+        return false
+      }
+
       return clip.duration > 0 && clip.duration <= 6.0
     }
     guard hasShortLivePhotoSizedClip else {
@@ -3335,6 +3432,28 @@ public actor VideoMergeEngine {
     fetchOptions.fetchLimit = max(1, fetchLimit)
     fetchOptions.predicate = NSPredicate(
       format: "mediaType == %d AND ((mediaSubtype & %d) != 0)",
+      PHAssetMediaType.image.rawValue,
+      PHAssetMediaSubtype.photoLive.rawValue
+    )
+    return fetchOptions
+  }
+
+  private nonisolated static func makeStaticPhotoFallbackFetchOptions(
+    for unresolvedClips: [ClipItem],
+    fetchLimit: Int
+  ) -> PHFetchOptions? {
+    let hasStaticPhotoClip = unresolvedClips.contains { clip in
+      return clip.isStaticPhoto
+    }
+    guard hasStaticPhotoClip else {
+      return nil
+    }
+
+    let fetchOptions = PHFetchOptions()
+    fetchOptions.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+    fetchOptions.fetchLimit = max(1, fetchLimit)
+    fetchOptions.predicate = NSPredicate(
+      format: "mediaType == %d AND ((mediaSubtype & %d) == 0)",
       PHAssetMediaType.image.rawValue,
       PHAssetMediaSubtype.photoLive.rawValue
     )
@@ -3663,9 +3782,15 @@ public actor VideoMergeEngine {
       return nil
     }
 
+    if clip.isStaticPhoto != candidate.isStaticPhoto {
+      return nil
+    }
+
     let durationDelta = abs(candidate.duration - clip.duration)
     var isUnbakedSloMoCandidate = false
-    if candidate.isLivePhoto {
+    if candidate.isStaticPhoto {
+      // Static photos have synthetic slide durations rather than camera durations.
+    } else if candidate.isLivePhoto {
       guard clip.duration > 0, clip.duration <= 6.0 else {
         return nil
       }
@@ -3708,7 +3833,7 @@ public actor VideoMergeEngine {
     }
 
     // Duration closeness bonus.
-    if candidate.isLivePhoto {
+    if candidate.isLivePhoto || candidate.isStaticPhoto {
       score += 20
     } else if isUnbakedSloMoCandidate {
       score += 15
@@ -3741,7 +3866,7 @@ public actor VideoMergeEngine {
     }
 
     let matchesDims: Bool
-    if candidate.isLivePhoto, hasValidDimensions {
+    if (candidate.isLivePhoto || candidate.isStaticPhoto), hasValidDimensions {
       if aspectRatioDelta <= 0.05 {
         matchesDims = true
       } else {
@@ -3799,7 +3924,9 @@ public actor VideoMergeEngine {
       }
 
       let closeDuration: Bool
-      if candidate.isLivePhoto {
+      if candidate.isStaticPhoto {
+        closeDuration = true
+      } else if candidate.isLivePhoto {
         if candidate.duration > 0 {
           closeDuration = durationDelta <= 0.15
         } else {
@@ -3825,7 +3952,7 @@ public actor VideoMergeEngine {
     }
 
     let comparableDurationDelta: TimeInterval
-    if candidate.isLivePhoto, candidate.duration <= 0 {
+    if candidate.isStaticPhoto || (candidate.isLivePhoto && candidate.duration <= 0) {
       comparableDurationDelta = .greatestFiniteMagnitude
     } else {
       comparableDurationDelta = sanitizedMatchDelta(durationDelta)
@@ -3902,10 +4029,14 @@ public actor VideoMergeEngine {
       return true
     }
 
-    return livePhotoExtractor.isLivePhotoProvider(provider)
+    if livePhotoExtractor.isLivePhotoProvider(provider) {
+      return true
+    }
+
+    return staticPhotoExtractor.isStaticPhotoProvider(provider)
   }
 
-  private func extractSupportedMediaProviders(
+  private func extractAllMediaProviders(
     from extensionItems: [NSExtensionItem]
   ) -> [NSItemProvider] {
     var providers: [NSItemProvider] = []
@@ -3959,6 +4090,49 @@ public actor VideoMergeEngine {
       )
       copiedURL = extracted.copiedURL
       originalFilename = extracted.originalFilename
+    } else if staticPhotoExtractor.isStaticPhotoProvider(provider) {
+      guard
+        let extracted = try await staticPhotoExtractor.extractStaticPhoto(
+          from: provider,
+          index: index,
+          destinationDirectory: destinationDirectory
+        )
+      else {
+        return nil
+      }
+
+      let slideDuration = CMTime(
+        seconds: ClipItem.defaultStaticPhotoDuration,
+        preferredTimescale: Self.compositionTimescale
+      )
+      let resolvedFilename: String?
+      if let meaningfulSuggestedName = Self.meaningfulClipFilename(provider.suggestedName) {
+        resolvedFilename = meaningfulSuggestedName
+      } else if let meaningfulOriginalFilename = Self.meaningfulClipFilename(
+        extracted.originalFilename
+      ) {
+        resolvedFilename = meaningfulOriginalFilename
+      } else {
+        resolvedFilename = nil
+      }
+
+      return ClipItem(
+        fileURL: extracted.videoFileURL,
+        assetLocalIdentifier: assetLocalIdentifier,
+        duration: ClipItem.defaultStaticPhotoDuration,
+        mediaDuration: slideDuration,
+        sourceVideoTimeRange: CMTimeRange(start: .zero, duration: slideDuration),
+        thumbnail: extracted.thumbnail,
+        naturalSize: extracted.carrierSize,
+        preferredTransform: .identity,
+        creationDate: extracted.creationDate,
+        location: extracted.location,
+        filename: resolvedFilename,
+        nominalFrameRate: 1.0,
+        isMuted: false,
+        isStaticPhoto: true,
+        kenBurnsAnchor: extracted.kenBurnsAnchor
+      )
     } else {
       return nil
     }

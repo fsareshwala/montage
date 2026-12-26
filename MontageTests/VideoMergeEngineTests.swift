@@ -3480,8 +3480,17 @@ extension MediaPipelineTests.VideoMergeEngineTests {
       return nil
     }
 
-    let staticImageProvider = NSItemProvider()
-    staticImageProvider.registerDataRepresentation(
+    let textAttachmentProvider = NSItemProvider()
+    textAttachmentProvider.registerDataRepresentation(
+      forTypeIdentifier: UTType.plainText.identifier,
+      visibility: .all
+    ) { completion in
+      completion(Data("not a video".utf8), nil)
+      return nil
+    }
+
+    let corruptImageProvider = NSItemProvider()
+    corruptImageProvider.registerDataRepresentation(
       forTypeIdentifier: UTType.jpeg.identifier,
       visibility: .all
     ) { completion in
@@ -3523,7 +3532,7 @@ extension MediaPipelineTests.VideoMergeEngineTests {
       livePhotoExtractor: liveExtractor
     )
     let loaded = try await engine.loadClips(
-      from: [staticImageProvider, livePhotoProvider, movieProvider]
+      from: [textAttachmentProvider, corruptImageProvider, livePhotoProvider, movieProvider]
     )
     defer {
       engine.cleanupTemporaryFiles(for: loaded)
@@ -3536,12 +3545,13 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     #expect(abs(loaded[0].duration - 2.2) < 0.25)
     #expect(abs(loaded[1].duration - 3.0) < 0.25)
 
-    // Enforcing maxCount filters unsupported static images before capping supported items,
-    // preserving valid trailing videos while stopping strictly at maxCount across mixed batches.
+    // Enforcing maxCount filters unsupported attachments and corrupt images before capping
+    // supported items, preserving valid trailing videos while stopping strictly at maxCount.
     let extraMovieProvider = makeMovieItemProvider(url: videoURL, suggestedName: "IMG_5003.MOV")
     let mixedExtensionItem = NSExtensionItem()
     mixedExtensionItem.attachments = [
-      staticImageProvider,
+      textAttachmentProvider,
+      corruptImageProvider,
       livePhotoProvider,
       movieProvider,
       extraMovieProvider,
@@ -3554,6 +3564,258 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     #expect(cappedMixed.count == 2)
     #expect(abs(cappedMixed[0].duration - 2.2) < 0.25)
     #expect(abs(cappedMixed[1].duration - 3.0) < 0.25)
+
+    let loadedClips = try await engine.loadClips(
+      from: [textAttachmentProvider, livePhotoProvider, movieProvider]
+    )
+    defer {
+      engine.cleanupTemporaryFiles(for: loadedClips)
+    }
+
+    #expect(loadedClips.count == 2)
+  }
+
+  @Test("Static photos extract EXIF metadata, preserve upright framing, render alternating Ken Burns motion across 4s slides, and match static PhotoKit assets separately")
+  func staticPhotoKenBurnsEndToEnd() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    // Build a split-color JPEG (top half red, bottom half blue) with EXIF date, GPS, and orientation.
+    let jpegURL = dir.appendingPathComponent("IMG_7001.JPG")
+    let sourceSize = CGSize(width: 320, height: 240)
+    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+    let cgContext = try #require(
+      CGContext(
+        data: nil,
+        width: Int(sourceSize.width),
+        height: Int(sourceSize.height),
+        bitsPerComponent: 8,
+        bytesPerRow: 0,
+        space: colorSpace,
+        bitmapInfo: bitmapInfo
+      )
+    )
+    // CoreGraphics bottom-left origin: bottom blue, top red.
+    cgContext.setFillColor(red: 0.1, green: 0.2, blue: 0.9, alpha: 1.0)
+    cgContext.fill(CGRect(x: 0, y: 0, width: sourceSize.width, height: sourceSize.height / 2))
+    cgContext.setFillColor(red: 0.9, green: 0.1, blue: 0.1, alpha: 1.0)
+    cgContext.fill(
+      CGRect(
+        x: 0,
+        y: sourceSize.height / 2,
+        width: sourceSize.width,
+        height: sourceSize.height / 2
+      )
+    )
+    // Draw a bright contrasting square on the far-left to make zoom/pan pixel differences obvious.
+    cgContext.setFillColor(red: 0.95, green: 0.95, blue: 0.1, alpha: 1.0)
+    cgContext.fill(CGRect(x: 16, y: 90, width: 48, height: 60))
+    let splitCGImage = try #require(cgContext.makeImage())
+
+    let destination = try #require(
+      CGImageDestinationCreateWithURL(
+        jpegURL as CFURL,
+        UTType.jpeg.identifier as CFString,
+        1,
+        nil
+      )
+    )
+    let imageProperties: [CFString: Any] = [
+      kCGImagePropertyExifDictionary: [
+        kCGImagePropertyExifDateTimeOriginal: "2026:07:04 15:30:00",
+        kCGImagePropertyExifOffsetTimeOriginal: "+00:00",
+      ],
+      kCGImagePropertyGPSDictionary: [
+        kCGImagePropertyGPSLatitude: 37.7749,
+        kCGImagePropertyGPSLatitudeRef: "N",
+        kCGImagePropertyGPSLongitude: 122.4194,
+        kCGImagePropertyGPSLongitudeRef: "W",
+      ],
+    ]
+    CGImageDestinationAddImage(destination, splitCGImage, imageProperties as CFDictionary)
+    #expect(CGImageDestinationFinalize(destination) == true)
+
+    let photoProvider = NSItemProvider()
+    photoProvider.suggestedName = "IMG_7001.JPG"
+    photoProvider.registerFileRepresentation(
+      forTypeIdentifier: UTType.jpeg.identifier,
+      fileOptions: [],
+      visibility: .all
+    ) { completion in
+      completion(jpegURL, false, nil)
+      return nil
+    }
+
+    let videoURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "IMG_7002.MOV",
+      size: CGSize(width: 320, height: 240),
+      duration: 2.0,
+      color: .green
+    )
+    let movieProvider = makeMovieItemProvider(url: videoURL, suggestedName: "IMG_7002.MOV")
+
+    let expectedDate = ISO8601DateFormatter().date(from: "2026-07-04T15:30:00Z")
+    let copiedExportURL = dir.appendingPathComponent("saved_photo_montage.mov")
+    let staticCandidate = VideoMergeEngine.PhotoAssetCandidate(
+      localIdentifier: "STATIC-PHOTO-ASSET-1",
+      duration: 0.0,
+      pixelWidth: 4032,
+      pixelHeight: 3024,
+      creationDate: expectedDate,
+      location: CLLocation(latitude: 37.7749, longitude: -122.4194),
+      isStaticPhoto: true
+    ) {
+      ["IMG_7001.JPG"]
+    }
+    let wrongVideoCandidate = VideoMergeEngine.PhotoAssetCandidate(
+      localIdentifier: "WRONG-VIDEO-ID",
+      duration: 4.0,
+      pixelWidth: 320,
+      pixelHeight: 240,
+      creationDate: expectedDate,
+      location: nil,
+      isStaticPhoto: false
+    ) {
+      ["IMG_7001.MOV"]
+    }
+
+    let photoLibrary = MockPhotoLibraryController(
+      initialStatus: .authorized,
+      promptResult: .authorized,
+      resolver: { clips in
+        return VideoMergeEngine.matchClipsToCandidates(
+          clips: clips,
+          directCandidatesByID: [:],
+          timestampedCandidates: [wrongVideoCandidate, staticCandidate],
+          fallbackCandidatesLoader: { _ in
+            return [wrongVideoCandidate, staticCandidate]
+          }
+        )
+      },
+      saveCopyDestination: copiedExportURL
+    )
+    let engine = VideoMergeEngine(photoLibrary: photoLibrary)
+    let loadedClips = try await engine.loadClips(
+      from: [photoProvider, movieProvider]
+    )
+    defer {
+      engine.cleanupTemporaryFiles(for: loadedClips)
+    }
+
+    #expect(loadedClips.count == 2)
+    let photoClip = loadedClips[0]
+    let videoClip = loadedClips[1]
+    #expect(photoClip.isStaticPhoto == true)
+    #expect(photoClip.canManualTrim == false)
+    #expect(photoClip.isHighFrameRateSource == false)
+    #expect(abs(photoClip.duration - ClipItem.defaultStaticPhotoDuration) < 0.01)
+    #expect(photoClip.creationDate == expectedDate)
+    #expect(photoClip.assetLocalIdentifier == "STATIC-PHOTO-ASSET-1")
+    #expect(photoClip.thumbnail != nil)
+    #expect(photoClip.kenBurnsAnchor != nil)
+
+    // Verify KenBurnsMotionSpec alternates zoomIn / zoomOut and stays within bounds.
+    let span = CMTimeRange(
+      start: .zero,
+      duration: CMTime(seconds: 4.0, preferredTimescale: 600)
+    )
+    let firstSpec = KenBurnsMotionSpec.make(
+      clipTimeRange: span,
+      anchor: KenBurnsAnchor(x: 0.25, y: 0.4),
+      photoSequenceIndex: 0
+    )
+    let secondSpec = KenBurnsMotionSpec.make(
+      clipTimeRange: span,
+      anchor: KenBurnsAnchor(x: 0.25, y: 0.4),
+      photoSequenceIndex: 1
+    )
+    #expect(firstSpec.startScale < firstSpec.endScale)
+    #expect(secondSpec.startScale > secondSpec.endScale)
+
+    let tinyContext = try #require(
+      CGContext(
+        data: nil,
+        width: 4,
+        height: 4,
+        bitsPerComponent: 8,
+        bytesPerRow: 0,
+        space: colorSpace,
+        bitmapInfo: bitmapInfo
+      )
+    )
+    let tinyImage = try #require(tinyContext.makeImage())
+    #expect(VisionPhotoSubjectAnalyzer.shared.detectFocalAnchor(in: tinyImage) == nil)
+
+    // Verify end-to-end export with photo + video produces exact runtime, non-passthrough,
+    // upright colors, and distinct frames at t=0.15s vs t=3.85s (proving real Ken Burns motion).
+    let mergeConfig = MergeConfiguration(
+      transitionStyle: .none,
+      blurredBackgroundFillEnabled: true,
+      dateAndLocationStampsEnabled: false
+    )
+    let mergeResult = try await engine.mergeAndSave(
+      clips: [photoClip, videoClip],
+      configuration: mergeConfig
+    )
+    #expect(mergeResult.wasPassthroughEligible == false)
+    #expect(abs(mergeResult.outputDuration - 6.0) < 0.2)
+
+    let savedURL = copiedExportURL
+    #expect(FileManager.default.fileExists(atPath: savedURL.path) == true)
+    let savedAsset = AVURLAsset(url: savedURL)
+    let generator = AVAssetImageGenerator(asset: savedAsset)
+    generator.appliesPreferredTrackTransform = true
+    generator.requestedTimeToleranceBefore = .zero
+    generator.requestedTimeToleranceAfter = .zero
+
+    let earlyFrame = try await generator.image(
+      at: CMTime(seconds: 0.15, preferredTimescale: 600)
+    ).image
+    let lateFrame = try await generator.image(
+      at: CMTime(seconds: 3.85, preferredTimescale: 600)
+    ).image
+
+    func sampleRGB(_ image: CGImage, x: Int, y: Int) -> (r: Int, g: Int, b: Int) {
+      let w = image.width
+      let h = image.height
+      var pixels = [UInt8](repeating: 0, count: w * h * 4)
+      let ctx = CGContext(
+        data: &pixels,
+        width: w,
+        height: h,
+        bitsPerComponent: 8,
+        bytesPerRow: w * 4,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+      )!
+      ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+      let clampedX = max(0, min(w - 1, x))
+      let clampedY = max(0, min(h - 1, y))
+      let offset = ((clampedY * w) + clampedX) * 4
+      return (Int(pixels[offset]), Int(pixels[offset + 1]), Int(pixels[offset + 2]))
+    }
+
+    // Top-right stays red and bottom-right stays blue (upright orientation preserved).
+    let topRight = sampleRGB(earlyFrame, x: earlyFrame.width - 20, y: 20)
+    let bottomRight = sampleRGB(earlyFrame, x: earlyFrame.width - 20, y: earlyFrame.height - 20)
+    #expect(topRight.r > 150 && topRight.b < 90)
+    #expect(bottomRight.b > 150 && bottomRight.r < 90)
+
+    // Compare pixels near the yellow marker across the left edge between t=0.15s and t=3.85s.
+    var totalChannelDelta = 0
+    for sampleX in stride(from: 8, to: earlyFrame.width / 2, by: 8) {
+      for sampleY in stride(from: 40, to: earlyFrame.height - 40, by: 8) {
+        let p0 = sampleRGB(earlyFrame, x: sampleX, y: sampleY)
+        let p1 = sampleRGB(lateFrame, x: sampleX, y: sampleY)
+        totalChannelDelta += abs(p0.r - p1.r) + abs(p0.g - p1.g) + abs(p0.b - p1.b)
+      }
+    }
+
+    #expect(totalChannelDelta > 200)
   }
 
   @Test("loadClips and mergeAndSave resolve PhotoKit PHAsset metadata and cleanup eligibility when Live Photo resource filename is empty or nil without suggestedName")
@@ -6666,6 +6928,7 @@ private nonisolated final class MockPhotoLibraryController: PhotoLibraryControll
   private let deleteHandler: (@Sendable ([String]) -> SourceCleanupExecutionResult)?
   private let sloMoSegmentsByIdentifier: [String: [TimeScaledSegment]]
   private let sloMoLoader: (@Sendable (String) async -> [TimeScaledSegment]?)?
+  private let saveCopyDestination: URL?
   private var recordedResolveCalls = 0
   private var savedFileURL: URL?
   private var savedDate: Date?
@@ -6677,7 +6940,8 @@ private nonisolated final class MockPhotoLibraryController: PhotoLibraryControll
     resolver: @escaping @Sendable ([ClipItem]) -> [ClipItem],
     deleteHandler: (@Sendable ([String]) -> SourceCleanupExecutionResult)? = nil,
     sloMoSegmentsByIdentifier: [String: [TimeScaledSegment]] = [:],
-    sloMoLoader: (@Sendable (String) async -> [TimeScaledSegment]?)? = nil
+    sloMoLoader: (@Sendable (String) async -> [TimeScaledSegment]?)? = nil,
+    saveCopyDestination: URL? = nil
   ) {
     self.currentStatus = initialStatus
     self.promptResult = promptResult
@@ -6685,6 +6949,7 @@ private nonisolated final class MockPhotoLibraryController: PhotoLibraryControll
     self.deleteHandler = deleteHandler
     self.sloMoSegmentsByIdentifier = sloMoSegmentsByIdentifier
     self.sloMoLoader = sloMoLoader
+    self.saveCopyDestination = saveCopyDestination
   }
 
   var resolveCallCount: Int {
@@ -6729,6 +6994,11 @@ private nonisolated final class MockPhotoLibraryController: PhotoLibraryControll
     creationDate: Date?,
     location: CLLocation?
   ) async throws -> String? {
+    if let saveCopyDestination {
+      try? FileManager.default.removeItem(at: saveCopyDestination)
+      try FileManager.default.copyItem(at: fileURL, to: saveCopyDestination)
+    }
+
     lock.withLock {
       savedFileURL = fileURL
       savedDate = creationDate

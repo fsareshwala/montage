@@ -3,11 +3,13 @@ import CoreGraphics
 import CoreLocation
 import CoreMedia
 import Foundation
+import ImageIO
 import MapKit
 import Photos
 import UICompatibility
 import UIKit
 import UniformTypeIdentifiers
+import Vision
 
 // MARK: - Video Asset Exporter Compatibility
 
@@ -1710,11 +1712,16 @@ public nonisolated final class PhotoAssetResourceCompatibility: Sendable {
   ]
 
   private static let knownStillImageSiblingExtensions: Set<String> = [
+    "dng",
+    "gif",
     "heic",
     "heif",
     "jpeg",
     "jpg",
     "png",
+    "tif",
+    "tiff",
+    "webp",
   ]
 
   /// Returns `true` when `candidate` is a 1–16 character ASCII alphanumeric extension recognized
@@ -2256,5 +2263,958 @@ nonisolated final class CancellableRequestIDBox<RequestID: Sendable>: @unchecked
     if let idToCancel {
       cancelHandler(idToCancel)
     }
+  }
+}
+
+// MARK: - Static Photo Vision Framing & Carrier Video Extraction
+
+/// Detects a normalized focal anchor inside an upright still image to guide Ken Burns framing.
+public nonisolated protocol PhotoSubjectAnalyzing: Sendable {
+  func detectFocalAnchor(in uprightImage: CGImage) -> KenBurnsAnchor?
+}
+
+/// On-device Apple `Vision` analyzer prioritizing faces (`VNDetectFaceRectanglesRequest`),
+/// falling back to attention-based saliency (`VNGenerateAttentionBasedSaliencyImageRequest`),
+/// and returning `nil` when no confident subject region is found.
+public nonisolated struct VisionPhotoSubjectAnalyzer: PhotoSubjectAnalyzing {
+  public static let shared = VisionPhotoSubjectAnalyzer()
+
+  public init() {}
+
+  public func detectFocalAnchor(in uprightImage: CGImage) -> KenBurnsAnchor? {
+    guard uprightImage.width >= 8, uprightImage.height >= 8 else {
+      return nil
+    }
+
+    if let faceAnchor = detectFaceAnchor(in: uprightImage) {
+      return faceAnchor
+    }
+
+    return detectAttentionSaliencyAnchor(in: uprightImage)
+  }
+
+  private func detectFaceAnchor(in uprightImage: CGImage) -> KenBurnsAnchor? {
+    let request = VNDetectFaceRectanglesRequest()
+    let handler = VNImageRequestHandler(cgImage: uprightImage, orientation: .up, options: [:])
+    do {
+      try handler.perform([request])
+    } catch {
+      return nil
+    }
+
+    guard let results = request.results, !results.isEmpty else {
+      return nil
+    }
+
+    var weightedX: CGFloat = 0
+    var weightedY: CGFloat = 0
+    var totalWeight: CGFloat = 0
+
+    for observation in results {
+      let area = observation.boundingBox.width * observation.boundingBox.height
+      guard observation.confidence >= 0.3, area > 0.001 else {
+        continue
+      }
+
+      weightedX += observation.boundingBox.midX * area
+      weightedY += (1.0 - observation.boundingBox.midY) * area
+      totalWeight += area
+    }
+
+    guard totalWeight > 0 else {
+      return nil
+    }
+
+    let clampedX = max(0.15, min(0.85, weightedX / totalWeight))
+    let clampedY = max(0.15, min(0.85, weightedY / totalWeight))
+    return KenBurnsAnchor(x: clampedX, y: clampedY)
+  }
+
+  private func detectAttentionSaliencyAnchor(in uprightImage: CGImage) -> KenBurnsAnchor? {
+    let request = VNGenerateAttentionBasedSaliencyImageRequest()
+    let handler = VNImageRequestHandler(cgImage: uprightImage, orientation: .up, options: [:])
+    do {
+      try handler.perform([request])
+    } catch {
+      return nil
+    }
+
+    guard
+      let observation = request.results?.first,
+      let salientObjects = observation.salientObjects,
+      !salientObjects.isEmpty
+    else {
+      return nil
+    }
+
+    var weightedX: CGFloat = 0
+    var weightedY: CGFloat = 0
+    var totalWeight: CGFloat = 0
+
+    for salientObject in salientObjects {
+      let area = salientObject.boundingBox.width * salientObject.boundingBox.height
+      guard salientObject.confidence >= 0.2, area > 0.001 else {
+        continue
+      }
+
+      weightedX += salientObject.boundingBox.midX * area
+      weightedY += (1.0 - salientObject.boundingBox.midY) * area
+      totalWeight += area
+    }
+
+    guard totalWeight > 0 else {
+      return nil
+    }
+
+    let clampedX = max(0.18, min(0.82, weightedX / totalWeight))
+    let clampedY = max(0.18, min(0.82, weightedY / totalWeight))
+    return KenBurnsAnchor(x: clampedX, y: clampedY)
+  }
+}
+
+/// Extracted silent carrier `.mov`, metadata, thumbnail, and Vision focal anchor for a static photo.
+public nonisolated struct StaticPhotoExtractedSource: Sendable {
+  public let videoFileURL: URL
+  public let originalFilename: String
+  public let carrierSize: CGSize
+  public let creationDate: Date?
+  public let location: CLLocation?
+  public let kenBurnsAnchor: KenBurnsAnchor
+  public let thumbnail: UIImage?
+
+  public init(
+    videoFileURL: URL,
+    originalFilename: String,
+    carrierSize: CGSize,
+    creationDate: Date?,
+    location: CLLocation?,
+    kenBurnsAnchor: KenBurnsAnchor,
+    thumbnail: UIImage?
+  ) {
+    self.videoFileURL = videoFileURL
+    self.originalFilename = originalFilename
+    self.carrierSize = carrierSize
+    self.creationDate = creationDate
+    self.location = location
+    self.kenBurnsAnchor = kenBurnsAnchor
+    self.thumbnail = thumbnail
+  }
+}
+
+/// Converts static photo `NSItemProvider` attachments into low-memory carrier video files.
+public nonisolated protocol StaticPhotoVideoExtracting: Sendable {
+  func isStaticPhotoProvider(_ provider: NSItemProvider) -> Bool
+  func extractStaticPhoto(
+    from provider: NSItemProvider,
+    index: Int,
+    destinationDirectory: URL
+  ) async throws -> StaticPhotoExtractedSource?
+}
+
+/// Default `StaticPhotoVideoExtracting` implementation using ImageIO downsampling, EXIF/GPS
+/// parsing, Apple `Vision` subject framing, and a compact 4-frame silent H.264 `.mov` carrier so
+/// peak heap memory remains well inside the Share Extension ceiling.
+public nonisolated final class StaticPhotoVideoExtractor: StaticPhotoVideoExtracting {
+  public static let shared = StaticPhotoVideoExtractor()
+
+  public static let maxCarrierLongEdge: CGFloat = 1920
+  public static let minCarrierShortEdge: CGFloat = 128
+  public static let maxAnalysisLongEdge: Int = 512
+  public static let maxThumbnailLongEdge: Int = 240
+
+  private static let knownImageExtensions: Set<String> = [
+    "dng",
+    "gif",
+    "heic",
+    "heif",
+    "jpeg",
+    "jpg",
+    "png",
+    "tif",
+    "tiff",
+    "webp",
+  ]
+
+  private let subjectAnalyzer: any PhotoSubjectAnalyzing
+  private let slideDurationSeconds: TimeInterval
+
+  public init(
+    subjectAnalyzer: any PhotoSubjectAnalyzing = VisionPhotoSubjectAnalyzer.shared,
+    slideDurationSeconds: TimeInterval = ClipItem.defaultStaticPhotoDuration
+  ) {
+    self.subjectAnalyzer = subjectAnalyzer
+    self.slideDurationSeconds = max(1.0, slideDurationSeconds)
+  }
+
+  public func isStaticPhotoProvider(_ provider: NSItemProvider) -> Bool {
+    if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
+      return false
+    }
+
+    if provider.hasItemConformingToTypeIdentifier(UTType.video.identifier) {
+      return false
+    }
+
+    if provider.hasItemConformingToTypeIdentifier(UTType.livePhoto.identifier) {
+      return false
+    }
+
+    if provider.canLoadObject(ofClass: PHLivePhoto.self) {
+      return false
+    }
+
+    if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  public func extractStaticPhoto(
+    from provider: NSItemProvider,
+    index: Int,
+    destinationDirectory: URL
+  ) async throws -> StaticPhotoExtractedSource? {
+    try Task.checkCancellation()
+
+    let tempSourceURL = destinationDirectory.appendingPathComponent(
+      ".photo-src-\(UUID().uuidString)"
+    )
+    defer {
+      try? FileManager.default.removeItem(at: tempSourceURL)
+    }
+
+    let originalFilename: String
+    do {
+      let copied = try await copyImageFileRepresentation(
+        from: provider,
+        to: tempSourceURL
+      )
+      originalFilename = copied
+    } catch is CancellationError {
+      throw CancellationError()
+    } catch {
+      let loadedData = try await loadImageDataRepresentation(from: provider)
+      try Task.checkCancellation()
+      try loadedData.write(to: tempSourceURL, options: .atomic)
+      originalFilename = PhotoAssetResourceCompatibility.sanitizedFilename(provider.suggestedName) ?? ""
+    }
+
+    try Task.checkCancellation()
+
+    return try await encodeCarrierVideo(
+      fromImageFileURL: tempSourceURL,
+      originalFilename: originalFilename,
+      index: index,
+      destinationDirectory: destinationDirectory
+    )
+  }
+
+  func encodeCarrierVideo(
+    fromImageFileURL imageFileURL: URL,
+    originalFilename: String,
+    index: Int,
+    destinationDirectory: URL
+  ) async throws -> StaticPhotoExtractedSource? {
+    try Task.checkCancellation()
+
+    let sourceOptions: [CFString: Any] = [
+      kCGImageSourceShouldCache: false,
+    ]
+    guard
+      let imageSource = CGImageSourceCreateWithURL(
+        imageFileURL as CFURL,
+        sourceOptions as CFDictionary
+      ),
+      CGImageSourceGetCount(imageSource) >= 1
+    else {
+      return nil
+    }
+
+    let properties =
+      (CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any]) ?? [:]
+    let creationDate = Self.parseEXIFCreationDate(from: properties)
+    let location = Self.parseEXIFLocation(from: properties)
+
+    var decodedCarrierImage: CGImage?
+    var uiThumbnail: UIImage?
+    var focalAnchor: KenBurnsAnchor = .center
+
+    autoreleasepool {
+      decodedCarrierImage = Self.makeUprightThumbnail(
+        from: imageSource,
+        maxPixelSize: Int(Self.maxCarrierLongEdge)
+      )
+      guard decodedCarrierImage != nil else {
+        return
+      }
+
+      if let thumbCG = Self.makeUprightThumbnail(
+        from: imageSource,
+        maxPixelSize: Self.maxThumbnailLongEdge
+      ) {
+        uiThumbnail = UIImage(cgImage: thumbCG)
+      }
+
+      if let analysisCG = Self.makeUprightThumbnail(
+        from: imageSource,
+        maxPixelSize: Self.maxAnalysisLongEdge
+      ) {
+        focalAnchor = subjectAnalyzer.detectFocalAnchor(in: analysisCG) ?? .center
+      }
+    }
+
+    guard let carrierImage = decodedCarrierImage, carrierImage.width >= 1, carrierImage.height >= 1
+    else {
+      return nil
+    }
+
+    try Task.checkCancellation()
+
+    let carrierSize = Self.evenCarrierSize(
+      forWidth: carrierImage.width,
+      height: carrierImage.height
+    )
+    let pixelBuffer = try Self.makePixelBuffer(from: carrierImage, targetSize: carrierSize)
+
+    let sanitizedName = PhotoAssetResourceCompatibility.sanitizedFilename(originalFilename)
+    let stemForStaging = Self.strippingKnownImageExtension(from: sanitizedName)
+    let stagedComponents = PhotoAssetResourceCompatibility.stagedFileComponents(
+      for: stemForStaging,
+      fallbackBaseName: "Photo",
+      defaultExtension: "mov"
+    )
+    let destinationFilename = String(
+      format: "%02d_%@.%@",
+      index,
+      stagedComponents.baseName,
+      stagedComponents.fileExtension
+    )
+    let destinationURL = destinationDirectory.appendingPathComponent(destinationFilename)
+    let stagingURL = destinationDirectory.appendingPathComponent(
+      ".photo-carrier-tmp-\(UUID().uuidString).mov"
+    )
+    try? FileManager.default.removeItem(at: stagingURL)
+
+    do {
+      try await Self.writeSilentCarrierVideo(
+        pixelBuffer: pixelBuffer,
+        size: carrierSize,
+        durationSeconds: slideDurationSeconds,
+        to: stagingURL
+      )
+      try Task.checkCancellation()
+
+      if FileManager.default.fileExists(atPath: destinationURL.path) {
+        _ = try FileManager.default.replaceItemAt(destinationURL, withItemAt: stagingURL)
+      } else {
+        try FileManager.default.moveItem(at: stagingURL, to: destinationURL)
+      }
+    } catch {
+      try? FileManager.default.removeItem(at: stagingURL)
+      try? FileManager.default.removeItem(at: destinationURL)
+      throw error
+    }
+
+    return StaticPhotoExtractedSource(
+      videoFileURL: destinationURL,
+      originalFilename: originalFilename,
+      carrierSize: carrierSize,
+      creationDate: creationDate,
+      location: location,
+      kenBurnsAnchor: focalAnchor,
+      thumbnail: uiThumbnail
+    )
+  }
+
+  static func evenCarrierSize(forWidth width: Int, height: Int) -> CGSize {
+    let rawWidth = max(1.0, CGFloat(width))
+    let rawHeight = max(1.0, CGFloat(height))
+    let longEdge = max(rawWidth, rawHeight)
+    let shortEdge = min(rawWidth, rawHeight)
+
+    var scale: CGFloat = 1.0
+    if longEdge > maxCarrierLongEdge {
+      scale = maxCarrierLongEdge / longEdge
+    } else if shortEdge < minCarrierShortEdge {
+      let upscale = minCarrierShortEdge / shortEdge
+      let maxAllowedUpscale = maxCarrierLongEdge / longEdge
+      scale = min(upscale, maxAllowedUpscale)
+    }
+
+    let scaledWidth = max(64, Int((rawWidth * scale).rounded()) & ~1)
+    let scaledHeight = max(64, Int((rawHeight * scale).rounded()) & ~1)
+    return CGSize(width: scaledWidth, height: scaledHeight)
+  }
+
+  static func parseEXIFCreationDate(from properties: [CFString: Any]) -> Date? {
+    let exifDict = properties[kCGImagePropertyExifDictionary] as? [CFString: Any]
+    let tiffDict = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+
+    let rawDateString: String?
+    let rawOffsetString: String?
+    if let original = exifDict?[kCGImagePropertyExifDateTimeOriginal] as? String,
+      !original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    {
+      rawDateString = original.trimmingCharacters(in: .whitespacesAndNewlines)
+      rawOffsetString = exifDict?[kCGImagePropertyExifOffsetTimeOriginal] as? String
+    } else if let digitized = exifDict?[kCGImagePropertyExifDateTimeDigitized] as? String,
+      !digitized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    {
+      rawDateString = digitized.trimmingCharacters(in: .whitespacesAndNewlines)
+      rawOffsetString = exifDict?[kCGImagePropertyExifOffsetTimeDigitized] as? String
+    } else if let tiffDate = tiffDict?[kCGImagePropertyTIFFDateTime] as? String,
+      !tiffDate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    {
+      rawDateString = tiffDate.trimmingCharacters(in: .whitespacesAndNewlines)
+      rawOffsetString = nil
+    } else {
+      rawDateString = nil
+      rawOffsetString = nil
+    }
+
+    guard let rawDateString else {
+      return nil
+    }
+
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.calendar = Calendar(identifier: .gregorian)
+    if let offset = rawOffsetString?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !offset.isEmpty,
+      let parsedZone = parseEXIFTimeZone(offset)
+    {
+      formatter.timeZone = parsedZone
+    } else {
+      formatter.timeZone = .current
+    }
+
+    formatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
+    return formatter.date(from: rawDateString)
+  }
+
+  static func parseEXIFLocation(from properties: [CFString: Any]) -> CLLocation? {
+    guard
+      let gpsDict = properties[kCGImagePropertyGPSDictionary] as? [CFString: Any],
+      let rawLat = numericValue(gpsDict[kCGImagePropertyGPSLatitude]),
+      let rawLon = numericValue(gpsDict[kCGImagePropertyGPSLongitude]),
+      rawLat.isFinite,
+      rawLon.isFinite
+    else {
+      return nil
+    }
+
+    var latitude = abs(rawLat)
+    if let latRef = gpsDict[kCGImagePropertyGPSLatitudeRef] as? String,
+      latRef.uppercased().hasPrefix("S")
+    {
+      latitude = -latitude
+    }
+
+    var longitude = abs(rawLon)
+    if let lonRef = gpsDict[kCGImagePropertyGPSLongitudeRef] as? String,
+      lonRef.uppercased().hasPrefix("W")
+    {
+      longitude = -longitude
+    }
+
+    guard abs(latitude) <= 90.0, abs(longitude) <= 180.0 else {
+      return nil
+    }
+
+    let coordinate = CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    guard CLLocationCoordinate2DIsValid(coordinate) else {
+      return nil
+    }
+
+    if let rawAltitude = numericValue(gpsDict[kCGImagePropertyGPSAltitude]), rawAltitude.isFinite {
+      var altitude = abs(rawAltitude)
+      if let altRef = numericValue(gpsDict[kCGImagePropertyGPSAltitudeRef]), Int(altRef) == 1 {
+        altitude = -altitude
+      }
+
+      return CLLocation(
+        coordinate: coordinate,
+        altitude: altitude,
+        horizontalAccuracy: kCLLocationAccuracyBest,
+        verticalAccuracy: kCLLocationAccuracyBest,
+        timestamp: Date()
+      )
+    }
+
+    return CLLocation(latitude: latitude, longitude: longitude)
+  }
+
+  private static func parseEXIFTimeZone(_ rawOffset: String) -> TimeZone? {
+    if rawOffset.uppercased() == "Z" {
+      return TimeZone(secondsFromGMT: 0)
+    }
+
+    let cleaned = rawOffset.replacingOccurrences(of: ":", with: "")
+    guard cleaned.count == 5 else {
+      return nil
+    }
+
+    let sign: Int
+    if cleaned.hasPrefix("-") {
+      sign = -1
+    } else if cleaned.hasPrefix("+") {
+      sign = 1
+    } else {
+      return nil
+    }
+
+    let digits = cleaned.dropFirst()
+    guard
+      let hours = Int(digits.prefix(2)),
+      let minutes = Int(digits.suffix(2)),
+      hours <= 18,
+      minutes < 60
+    else {
+      return nil
+    }
+
+    return TimeZone(secondsFromGMT: sign * ((hours * 3600) + (minutes * 60)))
+  }
+
+  private static func numericValue(_ rawValue: Any?) -> Double? {
+    if let number = rawValue as? NSNumber {
+      return number.doubleValue
+    }
+
+    if let string = rawValue as? String {
+      return Double(string.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    return nil
+  }
+
+  private static func strippingKnownImageExtension(from sanitizedFilename: String?) -> String? {
+    guard let sanitizedFilename else {
+      return nil
+    }
+
+    let nsName = sanitizedFilename as NSString
+    let ext = nsName.pathExtension.lowercased()
+    if !ext.isEmpty, knownImageExtensions.contains(ext) {
+      let stripped = nsName.deletingPathExtension.trimmingCharacters(in: .whitespacesAndNewlines)
+      if stripped.isEmpty {
+        return nil
+      } else {
+        return stripped
+      }
+    }
+
+    return sanitizedFilename
+  }
+
+  private static func makeUprightThumbnail(
+    from imageSource: CGImageSource,
+    maxPixelSize: Int
+  ) -> CGImage? {
+    let options: [CFString: Any] = [
+      kCGImageSourceCreateThumbnailFromImageAlways: true,
+      kCGImageSourceCreateThumbnailWithTransform: true,
+      kCGImageSourceShouldCacheImmediately: true,
+      kCGImageSourceThumbnailMaxPixelSize: max(16, maxPixelSize),
+    ]
+    return CGImageSourceCreateThumbnailAtIndex(imageSource, 0, options as CFDictionary)
+  }
+
+  private static func makePixelBuffer(
+    from image: CGImage,
+    targetSize: CGSize
+  ) throws -> CVPixelBuffer {
+    let width = Int(targetSize.width)
+    let height = Int(targetSize.height)
+    var bufferOut: CVPixelBuffer?
+    let attrs: [String: Any] = [
+      kCVPixelBufferCGImageCompatibilityKey as String: true,
+      kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
+      kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
+    ]
+    let status = CVPixelBufferCreate(
+      kCFAllocatorDefault,
+      width,
+      height,
+      kCVPixelFormatType_32BGRA,
+      attrs as CFDictionary,
+      &bufferOut
+    )
+    guard status == kCVReturnSuccess, let pixelBuffer = bufferOut else {
+      throw VideoMergeError.unreadableVideo
+    }
+
+    CVPixelBufferLockBaseAddress(pixelBuffer, [])
+    defer {
+      CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
+    }
+
+    guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else {
+      throw VideoMergeError.unreadableVideo
+    }
+
+    let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    let bitmapInfo =
+      CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+    guard
+      let context = CGContext(
+        data: baseAddress,
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bytesPerRow: bytesPerRow,
+        space: colorSpace,
+        bitmapInfo: bitmapInfo
+      )
+    else {
+      throw VideoMergeError.unreadableVideo
+    }
+
+    let fullRect = CGRect(x: 0, y: 0, width: width, height: height)
+    context.setFillColor(red: 0, green: 0, blue: 0, alpha: 1)
+    context.fill(fullRect)
+    context.interpolationQuality = .high
+    context.draw(image, in: fullRect)
+    return pixelBuffer
+  }
+
+  private static func writeSilentCarrierVideo(
+    pixelBuffer: CVPixelBuffer,
+    size: CGSize,
+    durationSeconds: TimeInterval,
+    to outputURL: URL
+  ) async throws {
+    let width = Int(size.width)
+    let height = Int(size.height)
+    let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
+    let averageBitRate = max(4_000_000, width * height * 4)
+    let videoSettings: [String: Any] = [
+      AVVideoCodecKey: AVVideoCodecType.h264,
+      AVVideoWidthKey: width,
+      AVVideoHeightKey: height,
+      AVVideoCompressionPropertiesKey: [
+        AVVideoAllowFrameReorderingKey: false,
+        AVVideoAverageBitRateKey: averageBitRate,
+      ],
+    ]
+    let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+    videoInput.expectsMediaDataInRealTime = false
+
+    let sourceAttrs: [String: Any] = [
+      kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA),
+      kCVPixelBufferWidthKey as String: width,
+      kCVPixelBufferHeightKey as String: height,
+      kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
+    ]
+    let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+      assetWriterInput: videoInput,
+      sourcePixelBufferAttributes: sourceAttrs
+    )
+    guard writer.canAdd(videoInput) else {
+      throw VideoMergeError.compositionFailed("Unable to configure static photo encoder.")
+    }
+
+    writer.add(videoInput)
+    guard writer.startWriting() else {
+      throw writer.error ?? VideoMergeError.compositionFailed("Unable to encode static photo.")
+    }
+
+    writer.startSession(atSourceTime: .zero)
+    let totalFrames = max(2, Int(durationSeconds.rounded()))
+    let coordinator = StaticPhotoCarrierWriterCoordinator(
+      writer: writer,
+      videoInput: videoInput,
+      adaptor: adaptor,
+      pixelBuffer: pixelBuffer,
+      totalFrames: totalFrames,
+      durationSeconds: durationSeconds
+    )
+
+    try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation {
+        (continuation: CheckedContinuation<Void, any Error>) in
+        coordinator.start(with: continuation)
+      }
+    } onCancel: {
+      coordinator.cancel()
+    }
+  }
+
+  private func copyImageFileRepresentation(
+    from provider: NSItemProvider,
+    to destinationURL: URL
+  ) async throws -> String {
+    try Task.checkCancellation()
+    let progressBox = CancellableProgressBox()
+    let continuationBox = LockedValue<OnceThrowingContinuation<String>?>(nil)
+
+    return try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        let once = OnceThrowingContinuation(continuation)
+        continuationBox.value = once
+        if progressBox.hasCancelled || Task.isCancelled {
+          once.resume(throwing: CancellationError())
+          return
+        }
+
+        let fallbackSuggestedName = PhotoAssetResourceCompatibility.sanitizedFilename(
+          provider.suggestedName
+        )
+        let progress = provider.loadFileRepresentation(
+          forTypeIdentifier: UTType.image.identifier
+        ) { sourceURL, error in
+          if progressBox.hasCancelled {
+            once.resume(throwing: CancellationError())
+            return
+          }
+
+          if let error {
+            let nsError = error as NSError
+            if nsError.domain == NSCocoaErrorDomain, nsError.code == NSUserCancelledError {
+              once.resume(throwing: CancellationError())
+            } else {
+              once.resume(throwing: error)
+            }
+
+            return
+          }
+
+          guard let sourceURL else {
+            once.resume(throwing: VideoMergeError.unreadableVideo)
+            return
+          }
+
+          do {
+            if FileManager.default.fileExists(atPath: destinationURL.path) {
+              try FileManager.default.removeItem(at: destinationURL)
+            }
+
+            try FileManager.default.copyItem(at: sourceURL, to: destinationURL)
+            if progressBox.hasCancelled {
+              try? FileManager.default.removeItem(at: destinationURL)
+              once.resume(throwing: CancellationError())
+              return
+            }
+
+            let sanitized =
+              PhotoAssetResourceCompatibility.sanitizedFilename(sourceURL.lastPathComponent)
+              ?? fallbackSuggestedName
+              ?? ""
+            once.resume(returning: sanitized)
+          } catch {
+            once.resume(throwing: error)
+          }
+        }
+        progressBox.bind(progress)
+      }
+    } onCancel: {
+      progressBox.cancel()
+      continuationBox.value?.resume(throwing: CancellationError())
+    }
+  }
+
+  private func loadImageDataRepresentation(from provider: NSItemProvider) async throws -> Data {
+    try Task.checkCancellation()
+    let progressBox = CancellableProgressBox()
+    let continuationBox = LockedValue<OnceThrowingContinuation<Data>?>(nil)
+
+    return try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        let once = OnceThrowingContinuation(continuation)
+        continuationBox.value = once
+        if progressBox.hasCancelled || Task.isCancelled {
+          once.resume(throwing: CancellationError())
+          return
+        }
+
+        let progress = provider.loadDataRepresentation(
+          forTypeIdentifier: UTType.image.identifier
+        ) { data, error in
+          if progressBox.hasCancelled {
+            once.resume(throwing: CancellationError())
+            return
+          }
+
+          if let error {
+            let nsError = error as NSError
+            if nsError.domain == NSCocoaErrorDomain, nsError.code == NSUserCancelledError {
+              once.resume(throwing: CancellationError())
+            } else {
+              once.resume(throwing: error)
+            }
+
+            return
+          }
+
+          guard let data, !data.isEmpty else {
+            once.resume(throwing: VideoMergeError.unreadableVideo)
+            return
+          }
+
+          once.resume(returning: data)
+        }
+        progressBox.bind(progress)
+      }
+    } onCancel: {
+      progressBox.cancel()
+      continuationBox.value?.resume(throwing: CancellationError())
+    }
+  }
+}
+
+/// Serial-queue coordinator writing a compact 1 fps silent carrier `.mov` for a static photo slide.
+private nonisolated final class StaticPhotoCarrierWriterCoordinator: @unchecked Sendable {
+  private let writer: AVAssetWriter
+  private let videoInput: AVAssetWriterInput
+  private let adaptor: AVAssetWriterInputPixelBufferAdaptor
+  private let pixelBuffer: CVPixelBuffer
+  private let totalFrames: Int
+  private let durationSeconds: TimeInterval
+  private let queue = DispatchQueue(label: "com.sareshwala.faraaz.montage.photo-carrier-writer")
+  private let lock = NSLock()
+
+  private var continuation: CheckedContinuation<Void, any Error>?
+  private var hasFinished = false
+  private var isCancelled = false
+  private var frameIndex = 0
+  private var pollTimer: DispatchSourceTimer?
+
+  init(
+    writer: AVAssetWriter,
+    videoInput: AVAssetWriterInput,
+    adaptor: AVAssetWriterInputPixelBufferAdaptor,
+    pixelBuffer: CVPixelBuffer,
+    totalFrames: Int,
+    durationSeconds: TimeInterval
+  ) {
+    self.writer = writer
+    self.videoInput = videoInput
+    self.adaptor = adaptor
+    self.pixelBuffer = pixelBuffer
+    self.totalFrames = totalFrames
+    self.durationSeconds = durationSeconds
+  }
+
+  func start(with continuation: CheckedContinuation<Void, any Error>) {
+    let shouldCancel = lock.withLock { () -> Bool in
+      self.continuation = continuation
+      return isCancelled
+    }
+    if shouldCancel {
+      finish(with: .failure(CancellationError()))
+      return
+    }
+
+    videoInput.requestMediaDataWhenReady(on: queue) { [weak self] in
+      self?.pumpFramesOnQueue()
+    }
+
+    let timer = DispatchSource.makeTimerSource(queue: queue)
+    timer.schedule(deadline: .now() + .milliseconds(15), repeating: .milliseconds(15))
+    timer.setEventHandler { [weak self] in
+      self?.pumpFramesOnQueue()
+    }
+    lock.withLock {
+      pollTimer = timer
+    }
+    timer.resume()
+  }
+
+  func cancel() {
+    let wasFinished = lock.withLock { () -> Bool in
+      isCancelled = true
+      return hasFinished
+    }
+    if wasFinished {
+      return
+    }
+
+    queue.async { [weak self] in
+      guard let self else {
+        return
+      }
+
+      self.writer.cancelWriting()
+      self.finish(with: .failure(CancellationError()))
+    }
+  }
+
+  private func pumpFramesOnQueue() {
+    let alreadyDone = lock.withLock {
+      return hasFinished
+    }
+    if alreadyDone {
+      return
+    }
+
+    let cancelled = lock.withLock {
+      return isCancelled
+    }
+    if cancelled {
+      writer.cancelWriting()
+      finish(with: .failure(CancellationError()))
+      return
+    }
+
+    while videoInput.isReadyForMoreMediaData && frameIndex < totalFrames {
+      let pts = CMTime(value: CMTimeValue(frameIndex), timescale: 1)
+      if !adaptor.append(pixelBuffer, withPresentationTime: pts) {
+        let error = writer.error ?? VideoMergeError.compositionFailed("Failed to append photo frame.")
+        writer.cancelWriting()
+        finish(with: .failure(error))
+        return
+      }
+
+      frameIndex += 1
+    }
+
+    if frameIndex >= totalFrames {
+      stopTimerLocked()
+      videoInput.markAsFinished()
+      let endTime = CMTime(
+        seconds: durationSeconds,
+        preferredTimescale: MergeConfiguration.compositionTimescale
+      )
+      writer.endSession(atSourceTime: endTime)
+      writer.finishWriting { [weak self] in
+        guard let self else {
+          return
+        }
+
+        if self.writer.status == .completed {
+          self.finish(with: .success(()))
+        } else {
+          let error =
+            self.writer.error ?? VideoMergeError.compositionFailed("Failed to finalize photo carrier.")
+          self.finish(with: .failure(error))
+        }
+      }
+    }
+  }
+
+  private func stopTimerLocked() {
+    let timer = lock.withLock { () -> DispatchSourceTimer? in
+      let active = pollTimer
+      pollTimer = nil
+      return active
+    }
+    timer?.cancel()
+  }
+
+  private func finish(with result: Result<Void, any Error>) {
+    stopTimerLocked()
+    let pending = lock.withLock { () -> CheckedContinuation<Void, any Error>? in
+      if hasFinished {
+        return nil
+      }
+
+      hasFinished = true
+      let stored = continuation
+      continuation = nil
+      return stored
+    }
+    pending?.resume(with: result)
   }
 }

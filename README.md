@@ -2,8 +2,8 @@
 
 [![iOS](https://img.shields.io/badge/iOS-15.0+-blue.svg)](https://developer.apple.com/ios/)
 
-**Join video clips and Live Photos into one video from the iOS Photos Share Sheet or inside the
-Montage app.**
+**Join video clips, Live Photos, and photos into one video from the iOS Photos Share Sheet or inside
+the Montage app.**
 
 Montage is a small iOS utility and Share Sheet extension for combining short clips without opening a
 timeline editor. Pick up to 30 videos or Live Photos in Apple Photos (or tap **Select Videos to
@@ -66,11 +66,11 @@ you save). Trimming a single clip lets you save right away even when Auto-Trim i
 summary pill at the top to preview the full montage before saving, without waiting on a temporary
 export.
 
-### Live Photos, Slo-Mo, and HDR
+### Live Photos, Photos, Slo-Mo, and HDR
 
-Selecting Live Photos extracts their video portion and skips any static photos in the batch. Slo-Mo
-speed ramps stay in sync with audio, and mixed HDR (HLG/PQ) and SDR clips are handled without
-washing out colors.
+Slo-Mo speed ramps stay in sync with audio, and mixed HDR (HLG/PQ) and SDR clips are handled without
+washing out colors. Selecting Live Photos extracts their video portion automatically, and static
+photos become 4-second slides with subtle on-device Vision Ken Burns pan and zoom motion.
 
 ### Original Date and GPS
 
@@ -167,11 +167,11 @@ settings.
 
 ## Privacy
 
-Your videos and Live Photos stay on your device. Montage processes media locally using Apple's
-AVFoundation and PhotoKit frameworks, stages temporary working files in an App Group folder excluded
-from iCloud backups, and deletes those temporary files automatically when a save finishes or the
-sheet closes. Selecting clips uses Apple's system `PHPickerViewController`, so Montage only asks for
-Photo Library permission when saving.
+Your videos, Live Photos, and photos stay on your device. Montage processes media locally using
+Apple's AVFoundation, PhotoKit, and Vision frameworks, stages temporary working files in an App Group
+folder excluded from iCloud backups, and deletes those temporary files automatically when a save
+finishes or the sheet closes. Selecting clips uses Apple's system `PHPickerViewController`, so
+Montage only asks for Photo Library permission when saving.
 
 Montage has no user accounts, developer servers, ads, or advertising identifiers, and it never
 collects your videos, Live Photos, audio, thumbnails, filenames, capture timestamps, or GPS

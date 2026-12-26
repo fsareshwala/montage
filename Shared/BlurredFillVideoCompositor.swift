@@ -230,26 +230,130 @@ nonisolated enum ClipStampRenderer {
   }
 }
 
-/// Per-track geometry and optional corner stamp metadata consumed by `BlurredFillVideoCompositor`.
+/// Direction of subtle Ken Burns pan/zoom motion applied across a static photo slide.
+nonisolated enum KenBurnsDirection: Sendable, Equatable {
+  case zoomIn
+  case zoomOut
+}
+
+/// Time-interpolated Ken Burns framing transform applied inside `BlurredFillVideoCompositor`
+/// so static photo slides glide gently toward detected faces/subjects without black edges.
+nonisolated struct KenBurnsMotionSpec: Sendable, Equatable {
+  let clipTimeRange: CMTimeRange
+  let startScale: CGFloat
+  let endScale: CGFloat
+  let startFocus: CGPoint
+  let endFocus: CGPoint
+
+  static func make(
+    clipTimeRange: CMTimeRange,
+    anchor: KenBurnsAnchor,
+    photoSequenceIndex: Int
+  ) -> KenBurnsMotionSpec {
+    let direction: KenBurnsDirection
+    if photoSequenceIndex % 2 == 0 {
+      direction = .zoomIn
+    } else {
+      direction = .zoomOut
+    }
+
+    let startScale: CGFloat
+    let endScale: CGFloat
+    if direction == .zoomIn {
+      startScale = 1.01
+      endScale = 1.09
+    } else {
+      startScale = 1.09
+      endScale = 1.01
+    }
+
+    let dx = anchor.x - 0.5
+    let dy = anchor.y - 0.5
+    let startFocus: CGPoint
+    let endFocus: CGPoint
+    if hypot(dx, dy) >= 0.04 {
+      let nearCenter = CGPoint(x: 0.5 + (dx * 0.35), y: 0.5 + (dy * 0.35))
+      let subject = CGPoint(x: anchor.x, y: anchor.y)
+      if direction == .zoomIn {
+        startFocus = nearCenter
+        endFocus = subject
+      } else {
+        startFocus = subject
+        endFocus = nearCenter
+      }
+    } else {
+      let sign: CGFloat
+      if (photoSequenceIndex / 2) % 2 == 0 {
+        sign = 1.0
+      } else {
+        sign = -1.0
+      }
+
+      let driftX: CGFloat = 0.06 * sign
+      let driftY: CGFloat = -0.03
+      startFocus = CGPoint(x: 0.5 - driftX, y: 0.5 - driftY)
+      endFocus = CGPoint(x: 0.5 + driftX, y: 0.5 + driftY)
+    }
+
+    return KenBurnsMotionSpec(
+      clipTimeRange: clipTimeRange,
+      startScale: startScale,
+      endScale: endScale,
+      startFocus: startFocus,
+      endFocus: endFocus
+    )
+  }
+
+  /// Returns a Core Image bottom-left transform zooming and panning within `foregroundBounds`.
+  func transform(in foregroundBounds: CGRect, at compositionTime: CMTime) -> CGAffineTransform {
+    let rawProgress: CGFloat
+    let durationSeconds = clipTimeRange.duration.seconds
+    if durationSeconds > 0 {
+      let elapsedSeconds = CMTimeSubtract(compositionTime, clipTimeRange.start).seconds
+      rawProgress = CGFloat(max(0.0, min(1.0, elapsedSeconds / durationSeconds)))
+    } else {
+      rawProgress = 0.0
+    }
+
+    let smooth = rawProgress * rawProgress * (3.0 - (2.0 * rawProgress))
+    let u = (0.65 * rawProgress) + (0.35 * smooth)
+    let scale = startScale + ((endScale - startScale) * u)
+    let focusX = max(0.0, min(1.0, startFocus.x + ((endFocus.x - startFocus.x) * u)))
+    let focusY = max(0.0, min(1.0, startFocus.y + ((endFocus.y - startFocus.y) * u)))
+
+    let pivotX = foregroundBounds.minX + (focusX * foregroundBounds.width)
+    let pivotY = foregroundBounds.minY + ((1.0 - focusY) * foregroundBounds.height)
+
+    return CGAffineTransform(translationX: -pivotX, y: -pivotY)
+      .concatenating(CGAffineTransform(scaleX: scale, y: scale))
+      .concatenating(CGAffineTransform(translationX: pivotX, y: pivotY))
+  }
+}
+
+/// Per-track geometry and optional corner stamp or Ken Burns metadata consumed by
+/// `BlurredFillVideoCompositor`.
 nonisolated struct BlurredFillLayerSpec: Sendable, Equatable {
   let trackID: CMPersistentTrackID
   let naturalSize: CGSize
   let preferredTransform: CGAffineTransform
   let needsBackgroundFill: Bool
   let stamp: ClipStampContent?
+  let kenBurns: KenBurnsMotionSpec?
 
   init(
     trackID: CMPersistentTrackID,
     naturalSize: CGSize,
     preferredTransform: CGAffineTransform,
     needsBackgroundFill: Bool,
-    stamp: ClipStampContent? = nil
+    stamp: ClipStampContent? = nil,
+    kenBurns: KenBurnsMotionSpec? = nil
   ) {
     self.trackID = trackID
     self.naturalSize = naturalSize
     self.preferredTransform = preferredTransform
     self.needsBackgroundFill = needsBackgroundFill
     self.stamp = stamp
+    self.kenBurns = kenBurns
   }
 }
 
@@ -290,7 +394,12 @@ nonisolated final class BlurredFillVideoCompositionInstruction: NSObject,
     let trackIDs: [CMPersistentTrackID]
     switch effect {
     case .single(let layer):
-      self.containsTweening = false
+      if layer.kenBurns != nil {
+        self.containsTweening = true
+      } else {
+        self.containsTweening = false
+      }
+
       trackIDs = [layer.trackID]
 
     case .dipToBlack(let layer, _, _):
@@ -597,7 +706,21 @@ nonisolated final class BlurredFillVideoCompositor: NSObject,
       foregroundBounds = rawForegroundBounds
     }
 
-    let foreground = clampedSource.transformed(by: foregroundCI).cropped(to: foregroundBounds)
+    let fittedForeground = clampedSource.transformed(by: foregroundCI).cropped(to: foregroundBounds)
+    let foreground: CIImage
+    if let kenBurns = layer.kenBurns {
+      let kbTransform = kenBurns.transform(
+        in: foregroundBounds,
+        at: request.compositionTime
+      )
+      foreground = fittedForeground
+        .clampedToExtent()
+        .samplingLinear()
+        .transformed(by: kbTransform)
+        .cropped(to: foregroundBounds)
+    } else {
+      foreground = fittedForeground
+    }
 
     let baseCard: CIImage
     if !layer.needsBackgroundFill {

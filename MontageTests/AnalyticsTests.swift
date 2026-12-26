@@ -949,6 +949,7 @@ struct AnalyticsTests {
     let events = recorder.eventsSnapshot()
     #expect(events[1].typedParameters["blurred_fill_enabled"] == .bool(true))
     #expect(events[1].typedParameters["stamps_enabled"] == .bool(false))
+    #expect(events[1].typedParameters["static_photo_count"] == .int(0))
     #expect(events[10].typedParameters["blurred_fill_enabled"] == .bool(true))
     #expect(events[10].typedParameters["stamps_enabled"] == .bool(false))
 

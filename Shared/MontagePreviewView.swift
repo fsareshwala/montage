@@ -20,6 +20,8 @@ nonisolated struct PreviewClipInput: Equatable, Sendable {
   let preferredTransform: CGAffineTransform
   let nominalFrameRate: Float?
   let isMuted: Bool
+  let isStaticPhoto: Bool
+  let kenBurnsAnchor: KenBurnsAnchor?
   let scaledSegments: [TimeScaledSegment]?
   let creationDate: Date?
   let locationLatitude: Double?
@@ -36,6 +38,8 @@ nonisolated struct PreviewClipInput: Equatable, Sendable {
     self.preferredTransform = clip.preferredTransform
     self.nominalFrameRate = clip.nominalFrameRate
     self.isMuted = clip.isMuted
+    self.isStaticPhoto = clip.isStaticPhoto
+    self.kenBurnsAnchor = clip.kenBurnsAnchor
     self.scaledSegments = clip.scaledSegments
     self.creationDate = clip.creationDate
     self.locationLatitude = clip.location?.coordinate.latitude
@@ -80,6 +84,14 @@ nonisolated struct PreviewClipInput: Equatable, Sendable {
     }
 
     if lhs.isMuted != rhs.isMuted {
+      return false
+    }
+
+    if lhs.isStaticPhoto != rhs.isStaticPhoto {
+      return false
+    }
+
+    if lhs.kenBurnsAnchor != rhs.kenBurnsAnchor {
       return false
     }
 

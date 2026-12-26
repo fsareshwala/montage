@@ -13,12 +13,12 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   overrides and clearing stale photo-access-denied banners) so preview matches Save, disables
   mutations/Save during picker, preview, clip-add, or merge/completion phases, and blocks
   pull-to-dismiss while merging/saving.
-- Accepts 1–30 videos and **Live Photos** (`NSExtensionActivationSupportsMovieWithMaxCount` /
+- Accepts 1–30 videos, **Live Photos**, and **static photos** (`§11`;
+  `NSExtensionActivationSupportsMovieWithMaxCount` /
   `NSExtensionActivationSupportsImageWithMaxCount` = `30`;
-  `PHPickerFilter.any(of: [.videos, .livePhotos])`), extracting `PHLivePhoto` paired `.mov`
-  resources (`.fullSizePairedVideo` / `.pairedVideo`), skipping static images, and enforcing the
-  30-clip cap post-filter so skipped photos never consume capacity and mixed picks never stage >30
-  clips.
+  `PHPickerFilter.any(of: [.videos, .livePhotos, .images])`), extracting `PHLivePhoto` paired
+  `.mov` resources (`.fullSizePairedVideo` / `.pairedVideo`), turning static images into
+  `4.0`-second Ken Burns slides (`§11`), and enforcing the 30-clip cap post-filter.
 - Inset-grouped `UICollectionView` under **Video Clips** (no list footer; **Selected Clip** without
   drag handles for 1 clip) with `UICellAccessory.reorder(displayed: .always)` (2+ clips), trailing
   **+ Add** header button (`44x44pt` `MinimumHitAreaButton` under 30 clips, plus inline
@@ -288,7 +288,7 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   merge starts/outcomes (preset tiers `passthrough` / `highest_quality` / `1080p`, passthrough
   eligibility/fallback, latency, trimmed duration, blurred-fill state, stamps state, manually
   trimmed clip count, date/location booleans without timestamps/GPS), source cleanup, and sanitized
-  error categories.
+  error categories (`share_sheet_opened` also logs `static_photo_count`).
 - `Shared/PrivacyInfo.xcprivacy` declares unlinked analytics (`ProductInteraction`,
   `CoarseLocation`, `DeviceID`, `PerformanceData`, `OtherDiagnosticData`) and Required Reason APIs
   (`UserDefaults`, `FileTimestamp`, `SystemBootTime`), mirrored in `PRIVACY.md`,
@@ -314,3 +314,27 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   `ShareExtensionViewModel.swift`, `AnalyticsService.swift`), `MontageTests/`
   (`AppSettingsTests.swift`, `AnalyticsTests.swift`, `ShareExtensionViewModelTests.swift`),
   `MontageUITests/HostAppUITests.swift`.
+
+### 11. Static Photos with Ken Burns Motion
+
+- Every user can mix static photos into montages (`VideoLibraryPickerView` always configures
+  `.any(of: [.videos, .livePhotos, .images])`; fixed `4.0`-second slide duration, no extra
+  Settings toggle).
+- `StaticPhotoVideoExtractor` downsamples via ImageIO inside `autoreleasepool` (`<= 240px`
+  thumbnail, `<= 512px` Vision analysis image, `<= 1920px` carrier frame), extracts EXIF/GPS
+  capture metadata, runs on-device `VisionPhotoSubjectAnalyzer` (`VNDetectFaceRectanglesRequest` ->
+  `VNGenerateAttentionBasedSaliencyImageRequest` -> center fallback), and writes a compact silent
+  4-frame H.264 `.mov` carrier so peak memory stays well below the extension ceiling.
+- `KenBurnsMotionSpec` drives smooth alternating zoom-in / zoom-out framing inside
+  `BlurredFillVideoCompositor` (`containsTweening = true`) across exports, transitions, Blurred
+  Background Fill or black bars, Date and Location Stamps, and press-and-hold/full-montage
+  previews. Photo rows show a `Photo` badge and omit manual Trim/Mute actions while keeping
+  preview, reorder, and Remove.
+- **Rationale:** Lets parents mix still photos alongside video clips without manual keyframes or
+  leaving the Share Sheet.
+- **Files:** `Shared/` (`VideoLibraryPickerView.swift`, `ClipItem.swift`,
+  `MediaCompatibility.swift`, `BlurredFillVideoCompositor.swift`, `ClipPreviewViewController.swift`,
+  `MontagePreviewView.swift`, `ClipListRowViews.swift`, `VideoMergeEngine.swift`,
+  `ShareExtensionViewModel.swift`, `AnalyticsService.swift`), `PRIVACY.md`, `README.md`,
+  `Montage/PrivacyPolicyView.swift`, `MontageTests/` (`CompatibilityLayerTests.swift`,
+  `VideoMergeEngineTests.swift`, `ShareExtensionViewModelTests.swift`, `AnalyticsTests.swift`).

@@ -212,6 +212,8 @@ struct ClipListSnapshotState: Equatable {
         && leftClip.isMuted == rightClip.isMuted
         && leftClip.creationDate == rightClip.creationDate
         && leftClip.hasTimeScaling == rightClip.hasTimeScaling
+        && leftClip.isStaticPhoto == rightClip.isStaticPhoto
+        && leftClip.kenBurnsAnchor == rightClip.kenBurnsAnchor
       if !matches {
         return false
       }
@@ -304,6 +306,8 @@ struct ClipRowContentConfiguration: UIContentConfiguration, Equatable {
       && lhs.clip.manualTrimRange == rhs.clip.manualTrimRange
       && lhs.clip.creationDate == rhs.clip.creationDate
       && lhs.clip.hasTimeScaling == rhs.clip.hasTimeScaling
+      && lhs.clip.isStaticPhoto == rhs.clip.isStaticPhoto
+      && lhs.clip.kenBurnsAnchor == rhs.clip.kenBurnsAnchor
       && lhs.isOrientationMismatched == rhs.isOrientationMismatched
       && lhs.showsReferenceOrientation == rhs.showsReferenceOrientation
       && lhs.trimImpact == rhs.trimImpact
@@ -334,6 +338,9 @@ final class ClipRowContentView: UIView, UIContentView {
   let placeholderIconView = UIImageView()
   private let durationLabel = UILabel()
   let captureTimeLabel = UILabel()
+  let photoStack = UIStackView()
+  private let photoIconView = UIImageView()
+  private let photoLabel = UILabel()
   let orientationStack = UIStackView()
   private let orientationIconView = UIImageView()
   private let orientationLabel = UILabel()
@@ -472,9 +479,31 @@ final class ClipRowContentView: UIView, UIContentView {
     trimStack.addArrangedSubview(trimIconView)
     trimStack.addArrangedSubview(trimLabel)
 
+    photoIconView.contentMode = .scaleAspectFit
+    photoIconView.setContentHuggingPriority(.required, for: .horizontal)
+    photoIconView.requireVerticalSizing()
+    photoIconView.image = UIImage(
+      systemName: "photo",
+      withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption2)
+    )
+    photoIconView.tintColor = .secondaryLabel
+
+    photoLabel.font = .preferredFont(forTextStyle: .caption1)
+    photoLabel.adjustsFontForContentSizeCategory = true
+    photoLabel.textColor = .secondaryLabel
+    photoLabel.text = "Photo"
+    photoLabel.requireVerticalSizing()
+
+    photoStack.axis = .horizontal
+    photoStack.alignment = .center
+    photoStack.spacing = 4
+    photoStack.addArrangedSubview(photoIconView)
+    photoStack.addArrangedSubview(photoLabel)
+
     let textStack = UIStackView(arrangedSubviews: [
       durationLabel,
       captureTimeLabel,
+      photoStack,
       orientationStack,
       manualTrimStack,
       mutedStack,
@@ -529,6 +558,17 @@ final class ClipRowContentView: UIView, UIContentView {
       thumbnailImageView.setHiddenIfNeeded(false)
       placeholderIconView.setHiddenIfNeeded(true)
     } else {
+      let placeholderSymbol: String
+      if config.clip.isStaticPhoto {
+        placeholderSymbol = "photo.fill"
+      } else {
+        placeholderSymbol = "video.fill"
+      }
+
+      placeholderIconView.image = UIImage(
+        systemName: placeholderSymbol,
+        withConfiguration: UIImage.SymbolConfiguration(textStyle: .subheadline)
+      )
       thumbnailImageView.image = nil
       thumbnailImageView.setHiddenIfNeeded(true)
       placeholderIconView.setHiddenIfNeeded(false)
@@ -550,6 +590,12 @@ final class ClipRowContentView: UIView, UIContentView {
     } else {
       captureTimeLabel.text = nil
       captureTimeLabel.setHiddenIfNeeded(true)
+    }
+
+    if config.clip.isStaticPhoto {
+      photoStack.setHiddenIfNeeded(false)
+    } else {
+      photoStack.setHiddenIfNeeded(true)
     }
 
     if config.isOrientationMismatched, let orientation = config.clip.orientation {
@@ -632,6 +678,10 @@ final class ClipRowContentView: UIView, UIContentView {
       "Clip \(config.orderIndex)",
       "duration \(config.clip.formattedDuration)",
     ]
+
+    if config.clip.isStaticPhoto {
+      parts.append("photo")
+    }
 
     if let captureTime = config.clip.formattedCaptureTime {
       parts.append("recorded at \(captureTime)")

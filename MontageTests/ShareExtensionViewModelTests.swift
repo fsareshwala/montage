@@ -2704,6 +2704,26 @@ struct ClipListSnapshotStateTests {
     #expect(viewModel.clipState.clips[0].isManuallyTrimmed == false)
     #expect(viewModel.canSave == false)
   }
+
+  @Test("Picker accepts videos, Live Photos, and images unconditionally and single static photo shows add-more notice")
+  func livePhotosAndStaticPhotosAvailableWithoutGating() async {
+    #expect(
+      VideoLibraryPickerView.makePickerFilter() == .any(of: [.videos, .livePhotos, .images])
+    )
+
+    // Single static photo shows clean notice without trim instructions.
+    let singlePhoto = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/single_photo.mov"),
+      duration: ClipItem.defaultStaticPhotoDuration,
+      naturalSize: CGSize(width: 1080, height: 1440),
+      isStaticPhoto: true,
+      kenBurnsAnchor: .center
+    )
+    let singlePhotoState = ShareClipListState(clips: [singlePhoto])
+    let singlePhotoNotice = singlePhotoState.noticeMessage(for: MergeConfiguration())
+    #expect(singlePhotoNotice?.contains("Select at least 2 items to merge") == true)
+    expectValidUserFacingCopy(singlePhotoNotice ?? "")
+  }
 }
 
 // MARK: - Deterministic Mock Engine

@@ -3777,6 +3777,35 @@ extension MediaPipelineTests.CompatibilityLayerTests {
       }
     }
   }
+
+  @Test("Static photo rows display Photo badge and context menu omits Trim and Mute actions")
+  @MainActor
+  func staticPhotoRowBadgeAndContextMenu() {
+    let photoClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/photo_row.mov"),
+      duration: ClipItem.defaultStaticPhotoDuration,
+      naturalSize: CGSize(width: 1080, height: 1440),
+      isStaticPhoto: true,
+      kenBurnsAnchor: KenBurnsAnchor(x: 0.4, y: 0.3)
+    )
+    let config = ClipRowContentConfiguration(
+      orderIndex: 1,
+      clip: photoClip,
+      isOrientationMismatched: false,
+      showsReferenceOrientation: false,
+      trimImpact: nil
+    )
+    let rowView = config.makeContentView() as? ClipRowContentView
+    #expect(rowView != nil)
+    #expect(rowView?.photoStack.isHidden == false)
+    #expect(rowView?.accessibilityLabel?.contains("photo") == true)
+
+    let controller = ClipListCollectionViewController()
+    controller.loadViewIfNeeded()
+    let menu = controller.makeContextMenu(for: photoClip)
+    #expect(menu.children.count == 1)
+    #expect(menu.children.first?.title == "Remove Clip")
+  }
 }
 
 private actor PreviewRebuildTestEngine: VideoMerging {

@@ -540,6 +540,7 @@ final class ShareExtensionViewModel: ObservableObject {
       let currentConfig = configuration
       let orientationAudit = clipState.orientationAudit
       let totalInputDuration = orderedClips.reduce(0.0) { $0 + $1.duration }
+      let staticPhotoClipCount = orderedClips.filter(\.isStaticPhoto).count
 
       analytics.log(
         .shareSheetOpened(
@@ -554,7 +555,8 @@ final class ShareExtensionViewModel: ObservableObject {
             hasSingleClipTrimWarning: clipState.singleClipTrimPlan(for: currentConfig) != nil,
             configuration: currentConfig,
             loadDurationMilliseconds: elapsedMilliseconds,
-            origin: sessionOrigin
+            origin: sessionOrigin,
+            staticPhotoClipCount: staticPhotoClipCount
           )
         )
       )

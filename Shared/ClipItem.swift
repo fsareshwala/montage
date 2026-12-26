@@ -419,7 +419,7 @@ public nonisolated struct ClipTrimAudit: Sendable, Equatable {
   }
 }
 
-/// Non-blocking amber warning banner displayed above the clip list in the Share Extension.
+/// Non-blocking warning or info banner displayed above the clip list in the Share Extension.
 public nonisolated struct ShareSheetWarningBanner: Sendable, Equatable, Identifiable {
   public enum Kind: String, Hashable, Sendable {
     case orientation
@@ -489,6 +489,10 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
     } else {
       return "Video Clips"
     }
+  }
+
+  public var emptyStateSymbolName: String {
+    return SystemSymbolCompatibility.shared.videoStack
   }
 
   public var emptyStateTitle: String {
@@ -632,8 +636,16 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
     }
 
     if !configuration.autoTrimEnabled {
-      return
-        "Select at least 2 videos to merge, press and hold the clip to trim it, or turn on Auto-Trim below to trim a single clip."
+      if clips[0].isStaticPhoto {
+        return "Select at least 2 items to merge, or tap Add Video below to include another photo or video clip."
+      } else {
+        return
+          "Select at least 2 videos to merge, press and hold the clip to trim it, or turn on Auto-Trim below to trim a single clip."
+      }
+    }
+
+    if clips[0].isStaticPhoto {
+      return "Select at least 2 items to merge, or tap Add Video below to include another photo or video clip."
     }
 
     if clips[0].duration + MergeConfiguration.autoTrimTolerance
@@ -873,8 +885,34 @@ public nonisolated struct ClipTrimRange: Sendable, Equatable {
   }
 }
 
-/// Lightweight representation of a video clip selected for merging.
+/// Normalized focal point in upright top-left image coordinates (`0.0...1.0`) guiding subtle
+/// Ken Burns motion on static photo slides.
+public nonisolated struct KenBurnsAnchor: Sendable, Equatable {
+  public let x: CGFloat
+  public let y: CGFloat
+
+  public static let center = KenBurnsAnchor(x: 0.5, y: 0.5)
+
+  public init(x: CGFloat, y: CGFloat) {
+    if x.isFinite {
+      self.x = max(0.0, min(1.0, x))
+    } else {
+      self.x = 0.5
+    }
+
+    if y.isFinite {
+      self.y = max(0.0, min(1.0, y))
+    } else {
+      self.y = 0.5
+    }
+  }
+}
+
+/// Lightweight representation of a video clip or static photo slide selected for merging.
 public nonisolated struct ClipItem: Identifiable, Sendable {
+  /// Default playback duration applied to every static photo slide with Ken Burns motion.
+  public static let defaultStaticPhotoDuration: TimeInterval = 4.0
+
   public let id: UUID
   public let fileURL: URL
   public let assetLocalIdentifier: String?
@@ -894,6 +932,8 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
   public let nominalFrameRate: Float?
   public let isMuted: Bool
   public let scaledSegments: [TimeScaledSegment]?
+  public let isStaticPhoto: Bool
+  public let kenBurnsAnchor: KenBurnsAnchor?
   let hasAttemptedSloMoEnrichment: Bool
 
   public init(
@@ -913,7 +953,9 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     nominalFrameRate: Float? = nil,
     isMuted: Bool = false,
     scaledSegments: [TimeScaledSegment]? = nil,
-    manualTrimRange: ClipTrimRange? = nil
+    manualTrimRange: ClipTrimRange? = nil,
+    isStaticPhoto: Bool = false,
+    kenBurnsAnchor: KenBurnsAnchor? = nil
   ) {
     self.init(
       id: id,
@@ -933,6 +975,8 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       isMuted: isMuted,
       scaledSegments: scaledSegments,
       manualTrimRange: manualTrimRange,
+      isStaticPhoto: isStaticPhoto,
+      kenBurnsAnchor: kenBurnsAnchor,
       hasAttemptedSloMoEnrichment: scaledSegments != nil
     )
   }
@@ -955,6 +999,8 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     isMuted: Bool = false,
     scaledSegments: [TimeScaledSegment]? = nil,
     manualTrimRange: ClipTrimRange? = nil,
+    isStaticPhoto: Bool = false,
+    kenBurnsAnchor: KenBurnsAnchor? = nil,
     hasAttemptedSloMoEnrichment: Bool
   ) {
     self.id = id
@@ -1047,6 +1093,8 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     self.filename = filename
     self.nominalFrameRate = nominalFrameRate
     self.isMuted = isMuted
+    self.isStaticPhoto = isStaticPhoto
+    self.kenBurnsAnchor = kenBurnsAnchor
     self.hasAttemptedSloMoEnrichment = hasAttemptedSloMoEnrichment
   }
 
@@ -1105,6 +1153,10 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
   /// Indicates whether the clip's underlying video track was captured at a high frame rate
   /// (`>= 90` fps, such as 120 fps or 240 fps iPhone Slo-Mo recordings).
   public var isHighFrameRateSource: Bool {
+    if isStaticPhoto {
+      return false
+    }
+
     guard let nominalFrameRate else {
       return false
     }
@@ -1123,6 +1175,10 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
 
   /// Indicates whether the clip is long enough to support manual trimming (`> 1.0s`).
   public var canManualTrim: Bool {
+    if isStaticPhoto {
+      return false
+    }
+
     return untrimmedDuration > ClipTrimRange.minimumDuration + ClipTrimRange.boundaryTolerance
   }
 
@@ -1161,6 +1217,8 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       isMuted: isMuted,
       scaledSegments: scaledSegments,
       manualTrimRange: manualTrimRange,
+      isStaticPhoto: isStaticPhoto,
+      kenBurnsAnchor: kenBurnsAnchor,
       hasAttemptedSloMoEnrichment: hasAttemptedSloMoEnrichment
     )
   }
@@ -1185,6 +1243,8 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       isMuted: muted,
       scaledSegments: scaledSegments,
       manualTrimRange: manualTrimRange,
+      isStaticPhoto: isStaticPhoto,
+      kenBurnsAnchor: kenBurnsAnchor,
       hasAttemptedSloMoEnrichment: hasAttemptedSloMoEnrichment
     )
   }
@@ -1210,6 +1270,8 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       isMuted: isMuted,
       scaledSegments: scaledSegments,
       manualTrimRange: trimRange,
+      isStaticPhoto: isStaticPhoto,
+      kenBurnsAnchor: kenBurnsAnchor,
       hasAttemptedSloMoEnrichment: hasAttemptedSloMoEnrichment
     )
   }
@@ -1275,6 +1337,8 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       isMuted: isMuted,
       scaledSegments: clamped,
       manualTrimRange: resolvedManualTrim,
+      isStaticPhoto: isStaticPhoto,
+      kenBurnsAnchor: kenBurnsAnchor,
       hasAttemptedSloMoEnrichment: true
     )
   }
@@ -1302,6 +1366,8 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       isMuted: isMuted,
       scaledSegments: scaledSegments,
       manualTrimRange: manualTrimRange,
+      isStaticPhoto: isStaticPhoto,
+      kenBurnsAnchor: kenBurnsAnchor,
       hasAttemptedSloMoEnrichment: true
     )
   }
