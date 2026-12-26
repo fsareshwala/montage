@@ -22,7 +22,7 @@
       "kind": "remote",
       "repository": "https://github.com/fsareshwala/ios-shared.git",
       "version": {
-        "version": "1.2.0",
+        "version": "1.2.1",
       },
     },
   ],
