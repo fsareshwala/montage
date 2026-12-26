@@ -259,10 +259,6 @@ struct ShareExtensionView: View {
               Divider()
             }
 
-            if !viewModel.activeOptionChips.isEmpty {
-              activeOptionChipsStrip
-            }
-
             HStack(spacing: 10) {
               mergeOptionsMenuButton
               mergeActionButton
@@ -274,10 +270,6 @@ struct ShareExtensionView: View {
       .padding(.top, 12)
       .padding(.bottom, 12)
       .animation(AnimationCompatibility.shared.snappy(duration: 0.25), value: viewModel.mergePhase)
-      .animation(
-        AnimationCompatibility.shared.snappy(duration: 0.2),
-        value: viewModel.activeOptionChips
-      )
     }
     .frame(maxWidth: .infinity)
     .background(
@@ -365,48 +357,6 @@ struct ShareExtensionView: View {
       .accessibilityLabel("Preset, \(viewModel.selectedPreset?.name ?? "None")")
     }
     .frame(minHeight: 44)
-  }
-
-  private var activeOptionChipsStrip: some View {
-    ScrollView(.horizontal, showsIndicators: false) {
-      HStack(spacing: 8) {
-        ForEach(viewModel.activeOptionChips) { chip in
-          Button {
-            viewModel.clearOptionChip(chip.kind)
-          } label: {
-            HStack(spacing: 6) {
-              if chip.isLoading {
-                ProgressView()
-                  .controlSize(.mini)
-              } else {
-                Image(systemName: chip.symbolName)
-                  .font(.caption2.weight(.semibold))
-              }
-
-              Text(chip.title)
-                .font(.caption.weight(.semibold))
-                .monospacedDigit()
-                .lineLimit(1)
-
-              Image(systemName: "xmark")
-                .font(.system(size: 10, weight: .bold))
-            }
-            .foregroundStyle(Color.accentColor)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .frame(minHeight: 32)
-            .background(Color.accentColor.opacity(0.14), in: Capsule())
-            .overlay(
-              Capsule()
-                .strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 1)
-            )
-          }
-          .buttonStyle(.plain)
-          .disabled(!viewModel.canInteractWithOptionChips)
-          .accessibilityLabel(chip.accessibilityRemoveLabel)
-        }
-      }
-    }
   }
 
   private var backgroundMusicMenuLabel: String {

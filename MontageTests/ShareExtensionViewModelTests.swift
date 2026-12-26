@@ -3009,9 +3009,9 @@ struct ClipListSnapshotStateTests {
     #expect(FileManager.default.fileExists(atPath: presetAudioFile.path))
   }
 
-  @Test("Active option badge count and removable chips reflect overrides, avoid duplicating selected preset values, and clear cleanly")
-  func activeOptionsBadgeAndRemovableChips() async {
-    let suiteName = "com.sareshwala.faraaz.montage.tests.option-chips.\(UUID().uuidString)"
+  @Test("Active option badge count reflects per-merge options and selected preset values")
+  func activeOptionsBadgeReflectsActiveOptionsAndPresets() async {
+    let suiteName = "com.sareshwala.faraaz.montage.tests.merge-options.\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: suiteName)!
     defaults.removePersistentDomain(forName: suiteName)
     defer {
@@ -3043,39 +3043,27 @@ struct ClipListSnapshotStateTests {
     await vm.loadSharedClips()
 
     #expect(vm.activeOptionsBadgeCount == 0)
-    #expect(vm.activeOptionChips.isEmpty)
 
     await vm.setHighlightModeForMerge(.threeSeconds)?.value
     vm.setBackgroundMusicForMerge(.builtIn(.gentlePiano))
     vm.setAutoTrimForMerge(true)
 
     #expect(vm.activeOptionsBadgeCount == 3)
-    #expect(vm.activeOptionChips.map(\.kind) == [.highlightMode, .backgroundMusic, .autoTrim])
 
-    vm.clearOptionChip(.backgroundMusic)
+    vm.setBackgroundMusicForMerge(.none)
     #expect(vm.activeOptionsBadgeCount == 2)
-    #expect(vm.backgroundMusicForMerge == .none)
-    #expect(vm.activeOptionChips.map(\.kind) == [.highlightMode, .autoTrim])
 
-    vm.clearOptionChip(.autoTrim)
-    #expect(vm.isAutoTrimEnabledForMerge == false)
+    vm.setAutoTrimForMerge(false)
     #expect(vm.activeOptionsBadgeCount == 1)
 
-    vm.clearOptionChip(.highlightMode)
-    #expect(vm.highlightModeForMerge == .off)
+    await vm.setHighlightModeForMerge(.off)?.value
     #expect(vm.activeOptionsBadgeCount == 0)
-    #expect(vm.activeOptionChips.isEmpty)
 
-    // Selecting a saved preset counts its active features on the Options badge without showing
-    // duplicate chips until an option is overridden on top of the preset.
     await vm.selectPreset(withID: preset.id)?.value
     #expect(vm.activeOptionsBadgeCount == 3)
-    #expect(vm.activeOptionChips.isEmpty)
 
-    vm.setBackgroundMusicForMerge(.builtIn(.sunnyUpbeat))
-    #expect(vm.activeOptionsBadgeCount == 3)
-    #expect(vm.activeOptionChips.map(\.kind) == [.backgroundMusic])
-    #expect(vm.activeOptionChips.first?.title == "Sunny Upbeat")
+    await vm.selectPreset(withID: nil)?.value
+    #expect(vm.activeOptionsBadgeCount == 0)
   }
 }
 

@@ -26,8 +26,7 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   **Add Video** pill on single-clip minimum-count notices), thumbnails, durations, tappable summary
   pill (`▶ N clips · 0:XX`), and a minimal docked non-floating footer pairing a compact
   **Merge Options** (`slider.horizontal.3`) pull-down menu button (housing **Highlight Mode**,
-  **Background Music**, and per-merge **Auto-Trim**, with a numeric badge for active options and a
-  removable summary chip strip above the action row when non-preset overrides are active) inline
+  **Background Music**, and per-merge **Auto-Trim**, with a numeric badge for active options) inline
   beside **Merge and Save** (2+ clips) or **Trim and Save** (eligible 1 clip, `§6`), with a single
   **Preset** picker row rendered above the button row only when saved presets exist.
 - **Removal:** Partial-swipe **Remove**, full-swipe, or VoiceOver **Remove** deletes the staged file
@@ -221,7 +220,7 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   (`§1`) or Highlight Mode cut (`§11`), which enables **Trim and Save** directly.
 - **Per-merge toggle:** The **Auto-Trim** toggle inside the docked **Merge Options** menu (`§1`,
   showing the configured interval) initializes from `AppSettings` and overrides it per merge without
-  persisting (showing a removable active chip above the action row when enabled outside a preset).
+  persisting.
 - **Rationale:** Produces uniform clip lengths without silent tail cuts or mental math while keeping
   warning banners free of duplicate action pills.
 - **Files:** `Shared/` (`AppSettings.swift`, `ClipItem.swift`, `ClipListRowViews.swift`,
@@ -370,8 +369,7 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   preview, reorder, and Remove.
 - **Smart Highlight Mode (`HighlightMode`: `Off` [Default], `3 seconds`, `5 seconds`, `10 seconds`):**
   - Persistent default in Host App **Settings** and per-merge submenu inside the docked
-    **Merge Options** menu (`§1`, showing a removable active chip above the action row when enabled
-    outside a preset).
+    **Merge Options** menu (`§1`).
   - `SmartHighlightAnalyzer` runs sequentially per clip inside the ~120 MB extension memory
     budget: samples up to `24` `160x160` frames inside `autoreleasepool` for Vision face capture
     quality / rectangles / attention saliency + luminance and `VNTranslationalImageRegistrationRequest`
@@ -387,8 +385,8 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
     tinted `sparkles` `0:XX–0:YY` badge, bypass passthrough, update live previews/trim sheets, and
     enable **Trim and Save** on single clips.
 - **Background Music Bed with Auto-Ducking (`BackgroundMusicSelection`: `None` [Default], 4 built-in moods, or custom audio file):**
-  - Per-merge submenu inside the docked **Merge Options** menu (`§1`, no persistent Host App default;
-    showing a removable active chip above the action row when enabled outside a preset). Users can pick
+  - Per-merge submenu inside the docked **Merge Options** menu (`§1`, no persistent Host App
+    default). Users can pick
     `None`, one of 4 royalty-free ambient moods (*Warm Acoustic*, *Sunny Upbeat*, *Gentle Piano*,
     *Calm Ambient*), or **Choose Audio File…** via `AudioFilePickerView` (`UIDocumentPickerViewController`
     for `UTType.audio`, copied safely into `MontageInput/Music-<UUID>/` with active session heartbeat

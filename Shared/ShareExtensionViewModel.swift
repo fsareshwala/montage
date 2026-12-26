@@ -5,26 +5,6 @@ import Photos
 import PhotosUI
 import UICompatibility
 
-/// Identifies an active or loading per-merge override chip shown above the Share Sheet action row.
-enum ActiveMergeOptionChipKind: String, Hashable, Sendable {
-  case highlightMode
-  case backgroundMusic
-  case autoTrim
-}
-
-/// Chip representation for an active or in-progress per-merge override in `ShareExtensionView`.
-struct ActiveMergeOptionChip: Identifiable, Equatable, Sendable {
-  let kind: ActiveMergeOptionChipKind
-  let symbolName: String
-  let title: String
-  let isLoading: Bool
-  let accessibilityRemoveLabel: String
-
-  var id: ActiveMergeOptionChipKind {
-    return kind
-  }
-}
-
 /// Protocol abstracting `VideoMergeEngine` for `ShareExtensionViewModel` so Share Sheet
 /// orchestration, progress gating, and cleanup can be unit tested deterministically.
 public protocol VideoMerging: Actor {
@@ -502,21 +482,6 @@ final class ShareExtensionViewModel: ObservableObject {
     return clipState.canSave(with: configuration)
   }
 
-  var canInteractWithOptionChips: Bool {
-    if isMerging
-      || isCompleted
-      || isAddingClips
-      || isShowingVideoPicker
-      || isShowingAudioFilePicker
-      || isShowingMontagePreview
-      || trimmingClip != nil
-    {
-      return false
-    } else {
-      return true
-    }
-  }
-
   var activeOptionsBadgeCount: Int {
     var count = 0
 
@@ -533,110 +498,6 @@ final class ShareExtensionViewModel: ObservableObject {
     }
 
     return count
-  }
-
-  var activeOptionChips: [ActiveMergeOptionChip] {
-    var chips: [ActiveMergeOptionChip] = []
-    let activePreset = selectedPreset
-    let presetMusic = activePreset?.backgroundMusic.resolvedSelection(
-      in: settings.presetAudioDirectoryURL
-    )
-
-    if isAnalyzingHighlights {
-      let loadingTitle: String
-      if let seconds = highlightModeForMerge.targetDurationSeconds {
-        loadingTitle = "Finding \(Int(seconds))s highlights…"
-      } else {
-        loadingTitle = "Finding highlights…"
-      }
-
-      chips.append(
-        ActiveMergeOptionChip(
-          kind: .highlightMode,
-          symbolName: "bolt.fill",
-          title: loadingTitle,
-          isLoading: true,
-          accessibilityRemoveLabel: "Turn off Highlight Mode"
-        )
-      )
-    } else if let seconds = highlightModeForMerge.targetDurationSeconds {
-      if activePreset == nil || activePreset?.highlightMode != highlightModeForMerge {
-        chips.append(
-          ActiveMergeOptionChip(
-            kind: .highlightMode,
-            symbolName: "bolt.fill",
-            title: "Highlight \(Int(seconds))s",
-            isLoading: false,
-            accessibilityRemoveLabel: "Turn off Highlight Mode"
-          )
-        )
-      }
-    }
-
-    if isImportingAudioFile {
-      chips.append(
-        ActiveMergeOptionChip(
-          kind: .backgroundMusic,
-          symbolName: "music.note",
-          title: "Loading audio…",
-          isLoading: true,
-          accessibilityRemoveLabel: "Cancel audio import"
-        )
-      )
-    } else if backgroundMusicForMerge.isEnabled {
-      if activePreset == nil || presetMusic != backgroundMusicForMerge {
-        let displayName = backgroundMusicForMerge.displayName
-        chips.append(
-          ActiveMergeOptionChip(
-            kind: .backgroundMusic,
-            symbolName: "music.note",
-            title: displayName,
-            isLoading: false,
-            accessibilityRemoveLabel: "Remove Background Music, \(displayName)"
-          )
-        )
-      }
-    }
-
-    if isAutoTrimEnabledForMerge {
-      if activePreset == nil || activePreset?.autoTrimEnabled != true {
-        chips.append(
-          ActiveMergeOptionChip(
-            kind: .autoTrim,
-            symbolName: "scissors",
-            title: "Auto-Trim \(autoTrimInterval.rawValue)s",
-            isLoading: false,
-            accessibilityRemoveLabel: "Turn off Auto-Trim"
-          )
-        )
-      }
-    }
-
-    return chips
-  }
-
-  func clearOptionChip(_ kind: ActiveMergeOptionChipKind) {
-    guard canInteractWithOptionChips, !hasFinalizedSession else {
-      return
-    }
-
-    switch kind {
-    case .highlightMode:
-      _ = setHighlightModeForMerge(.off)
-
-    case .backgroundMusic:
-      if isImportingAudioFile {
-        cancelAudioImport()
-        refreshSessionHeartbeat()
-        selectionFeedbackTrigger += 1
-        return
-      }
-
-      setBackgroundMusicForMerge(.none)
-
-    case .autoTrim:
-      setAutoTrimForMerge(false)
-    }
   }
 
   // MARK: - Lifecycle Actions
