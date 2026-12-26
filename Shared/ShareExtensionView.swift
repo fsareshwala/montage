@@ -253,18 +253,20 @@ struct ShareExtensionView: View {
         } else if let mergePhase = viewModel.mergePhase {
           mergingProgressContent(phase: mergePhase)
         } else {
-          VStack(spacing: 8) {
+          VStack(spacing: 10) {
             if viewModel.showsPresetRow {
               presetRow
               Divider()
             }
 
-            highlightModeRow
-            Divider()
-            backgroundMusicRow
-            Divider()
-            autoTrimToggleRow
-            mergeActionButton
+            if !viewModel.activeOptionChips.isEmpty {
+              activeOptionChipsStrip
+            }
+
+            HStack(spacing: 10) {
+              mergeOptionsMenuButton
+              mergeActionButton
+            }
           }
         }
       }
@@ -272,12 +274,24 @@ struct ShareExtensionView: View {
       .padding(.top, 12)
       .padding(.bottom, 12)
       .animation(AnimationCompatibility.shared.snappy(duration: 0.25), value: viewModel.mergePhase)
+      .animation(
+        AnimationCompatibility.shared.snappy(duration: 0.2),
+        value: viewModel.activeOptionChips
+      )
     }
     .frame(maxWidth: .infinity)
     .background(
       Color(.secondarySystemGroupedBackground)
         .ignoresSafeArea(edges: [.bottom, .horizontal])
     )
+  }
+
+  private var presetRowSymbolName: String {
+    if viewModel.selectedPreset != nil {
+      return "bookmark.fill"
+    } else {
+      return "bookmark"
+    }
   }
 
   private var presetRowSubtitle: String {
@@ -290,7 +304,7 @@ struct ShareExtensionView: View {
 
   private var presetRow: some View {
     HStack(alignment: .center, spacing: 10) {
-      Image(systemName: "slider.horizontal.3")
+      Image(systemName: presetRowSymbolName)
         .font(.body.weight(.semibold))
         .foregroundStyle(Color.accentColor)
         .frame(width: 24, height: 24)
@@ -353,95 +367,78 @@ struct ShareExtensionView: View {
     .frame(minHeight: 44)
   }
 
-  private var highlightModeSubtitle: String {
-    if viewModel.isAnalyzingHighlights {
-      return "Finding best moments…"
-    } else if let seconds = viewModel.highlightModeForMerge.targetDurationSeconds {
-      return "Best \(Int(seconds))s from each clip"
-    } else {
-      return "Full clip lengths"
+  private var activeOptionChipsStrip: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 8) {
+        ForEach(viewModel.activeOptionChips) { chip in
+          Button {
+            viewModel.clearOptionChip(chip.kind)
+          } label: {
+            HStack(spacing: 6) {
+              if chip.isLoading {
+                ProgressView()
+                  .controlSize(.mini)
+              } else {
+                Image(systemName: chip.symbolName)
+                  .font(.caption2.weight(.semibold))
+              }
+
+              Text(chip.title)
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+                .lineLimit(1)
+
+              Image(systemName: "xmark")
+                .font(.system(size: 10, weight: .bold))
+            }
+            .foregroundStyle(Color.accentColor)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .frame(minHeight: 32)
+            .background(Color.accentColor.opacity(0.14), in: Capsule())
+            .overlay(
+              Capsule()
+                .strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 1)
+            )
+          }
+          .buttonStyle(.plain)
+          .disabled(!viewModel.canInteractWithOptionChips)
+          .accessibilityLabel(chip.accessibilityRemoveLabel)
+        }
+      }
     }
   }
 
-  private var highlightModeRow: some View {
-    HStack(alignment: .center, spacing: 10) {
-      Image(systemName: "bolt.fill")
-        .font(.body.weight(.semibold))
-        .foregroundStyle(Color.accentColor)
-        .frame(width: 24, height: 24)
-        .accessibilityHidden(true)
+  private var backgroundMusicMenuLabel: String {
+    if viewModel.backgroundMusicForMerge.isEnabled {
+      return "Music: \(viewModel.backgroundMusicForMerge.displayName)"
+    } else {
+      return "Background Music"
+    }
+  }
 
-      VStack(alignment: .leading, spacing: 1) {
-        HStack(spacing: 6) {
-          Text("Highlight Mode")
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.primary)
+  private var mergeOptionsAccessibilityLabel: String {
+    let activeCount = viewModel.activeOptionsBadgeCount
+    if activeCount == 0 {
+      return "Merge Options"
+    } else if activeCount == 1 {
+      return "Merge Options, 1 active"
+    } else {
+      return "Merge Options, \(activeCount) active"
+    }
+  }
 
-          if viewModel.isAnalyzingHighlights {
-            ProgressView()
-              .controlSize(.mini)
-          }
-        }
-
-        Text(highlightModeSubtitle)
-          .font(.caption)
-          .monospacedDigit()
-          .foregroundStyle(.secondary)
-      }
-
-      Spacer(minLength: 8)
-
-      Picker("Highlight Mode", selection: highlightModeBinding) {
+  private var mergeOptionsMenuButton: some View {
+    Menu {
+      Picker(selection: highlightModeBinding) {
         ForEach(HighlightMode.allCases) { mode in
           Text(mode.displayName)
             .monospacedDigit()
             .tag(mode)
         }
+      } label: {
+        Label("Highlight Mode", systemImage: "bolt.fill")
       }
-      .pickerStyle(.menu)
-      .labelsHidden()
-      .tint(.accentColor)
-      .disabled(viewModel.isInteractionDisabled)
-    }
-    .frame(minHeight: 44)
-  }
-
-  private var backgroundMusicSubtitle: String {
-    if viewModel.isImportingAudioFile {
-      return "Loading audio file…"
-    } else if viewModel.backgroundMusicForMerge.isEnabled {
-      return "Auto-ducks under voices"
-    } else {
-      return "Off"
-    }
-  }
-
-  private var backgroundMusicRow: some View {
-    HStack(alignment: .center, spacing: 10) {
-      Image(systemName: "music.note")
-        .font(.body.weight(.semibold))
-        .foregroundStyle(Color.accentColor)
-        .frame(width: 24, height: 24)
-        .accessibilityHidden(true)
-
-      VStack(alignment: .leading, spacing: 1) {
-        HStack(spacing: 6) {
-          Text("Background Music")
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.primary)
-
-          if viewModel.isImportingAudioFile {
-            ProgressView()
-              .controlSize(.mini)
-          }
-        }
-
-        Text(backgroundMusicSubtitle)
-          .font(.caption)
-          .foregroundStyle(.secondary)
-      }
-
-      Spacer(minLength: 8)
 
       Menu {
         Button {
@@ -480,49 +477,38 @@ struct ShareExtensionView: View {
           }
         }
       } label: {
-        HStack(spacing: 4) {
-          Text(viewModel.backgroundMusicForMerge.displayName)
-            .font(.subheadline)
-            .lineLimit(1)
-            .truncationMode(.middle)
-
-          Image(systemName: "chevron.up.chevron.down")
-            .font(.caption2.weight(.semibold))
-        }
-        .foregroundStyle(Color.accentColor)
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
+        Label(backgroundMusicMenuLabel, systemImage: "music.note")
       }
-      .disabled(viewModel.isInteractionDisabled)
-      .accessibilityLabel("Background Music, \(viewModel.backgroundMusicForMerge.displayName)")
-    }
-    .frame(minHeight: 44)
-  }
-
-  private var autoTrimToggleRow: some View {
-    HStack(alignment: .center, spacing: 10) {
-      Image(systemName: "scissors")
-        .font(.body.weight(.semibold))
-        .foregroundStyle(Color.accentColor)
-        .frame(width: 24, height: 24)
-        .accessibilityHidden(true)
 
       Toggle(isOn: autoTrimBinding) {
-        VStack(alignment: .leading, spacing: 1) {
-          Text("Auto-Trim")
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.primary)
-
-          Text("Nearest \(viewModel.autoTrimInterval.markLabel) interval")
-            .font(.caption)
-            .monospacedDigit()
-            .foregroundStyle(.secondary)
-        }
+        Label(
+          "Auto-Trim (\(viewModel.autoTrimInterval.markLabel))",
+          systemImage: "scissors"
+        )
       }
-      .tint(.accentColor)
-      .disabled(viewModel.isInteractionDisabled)
+    } label: {
+      Image(systemName: "slider.horizontal.3")
+        .font(.headline)
+        .frame(minWidth: 26, minHeight: 50)
     }
-    .frame(minHeight: 44)
+    .compatibleButtonStyle(.standard)
+    .overlay(alignment: .topTrailing) {
+      if viewModel.activeOptionsBadgeCount > 0 {
+        Text("\(viewModel.activeOptionsBadgeCount)")
+          .font(.caption2.weight(.bold))
+          .monospacedDigit()
+          .foregroundStyle(.white)
+          .frame(minWidth: 20, minHeight: 20)
+          .padding(.horizontal, 4)
+          .background(Color.accentColor, in: Capsule())
+          .offset(x: 4, y: -4)
+          .allowsHitTesting(false)
+          .accessibilityHidden(true)
+      }
+    }
+    .disabled(viewModel.isInteractionDisabled)
+    .accessibilityLabel(mergeOptionsAccessibilityLabel)
+    .accessibilityIdentifier("footer.mergeOptionsButton")
   }
 
   private var mergeActionButton: some View {

@@ -372,7 +372,7 @@ public nonisolated struct ClipTrimAudit: Sendable, Equatable {
     }
 
     return
-      "\(leadIn), shortening the video from \(formattedFull) to \(formattedTarget). Add at least \(formattedNeeded) of video to reach \(formattedNext), or turn off Auto-Trim below."
+      "\(leadIn), shortening the video from \(formattedFull) to \(formattedTarget). Add at least \(formattedNeeded) of video to reach \(formattedNext), or turn off Auto-Trim in Options below."
   }
 
   public init?(clips: [ClipItem], configuration: MergeConfiguration) {
@@ -648,7 +648,7 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
         return "Select at least 2 items to merge, or tap Add Video below to include another photo or video clip."
       } else {
         return
-          "Select at least 2 videos to merge, press and hold the clip to trim it, or turn on Auto-Trim below to trim a single clip."
+          "Select at least 2 videos to merge, press and hold the clip to trim it, or turn on Auto-Trim in Options below to trim a single clip."
       }
     }
 

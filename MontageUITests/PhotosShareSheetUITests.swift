@@ -62,15 +62,31 @@ final class PhotosShareSheetUITests: XCTestCase {
     )
     XCTAssertTrue(mergeButton.isEnabled, "'Merge and Save' should be enabled for 2 loaded clips.")
 
-    let autoTrimToggle = toggleSwitch(titled: "Auto-Trim", in: photos)
-    XCTAssertTrue(
-      autoTrimToggle.waitForExistence(timeout: 5),
-      "Docked 'Auto-Trim' toggle should appear above 'Merge and Save'."
+    let mergeOptionsByID = photos.buttons["footer.mergeOptionsButton"].firstMatch
+    let mergeOptionsByLabel = photos.buttons.matching(
+      NSPredicate(format: "label BEGINSWITH 'Merge Options'")
+    ).firstMatch
+    let mergeOptionsButton: XCUIElement
+    if mergeOptionsByID.waitForExistence(timeout: 5) {
+      mergeOptionsButton = mergeOptionsByID
+    } else {
+      XCTAssertTrue(
+        mergeOptionsByLabel.waitForExistence(timeout: 5),
+        "Docked 'Merge Options' button should appear beside 'Merge and Save'."
+      )
+      mergeOptionsButton = mergeOptionsByLabel
+    }
+
+    XCTAssertTrue(mergeOptionsButton.isEnabled, "'Merge Options' button should be enabled.")
+    XCTAssertLessThanOrEqual(
+      abs(mergeOptionsButton.frame.midY - mergeButton.frame.midY),
+      12,
+      "'Merge Options' button should sit inline beside 'Merge and Save'."
     )
     XCTAssertLessThanOrEqual(
-      autoTrimToggle.frame.maxY,
-      mergeButton.frame.minY + 1,
-      "'Auto-Trim' toggle should sit above 'Merge and Save' in the docked bottom bar."
+      mergeOptionsButton.frame.maxX,
+      mergeButton.frame.minX + 4,
+      "'Merge Options' button should sit to the left of 'Merge and Save'."
     )
 
     let cancelButton = mergeTitle.buttons["Cancel"].firstMatch

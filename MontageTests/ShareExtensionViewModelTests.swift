@@ -3008,6 +3008,75 @@ struct ClipListSnapshotStateTests {
     let presetAudioFile = presetAudioDir.appendingPathComponent(imported.relativeFilename)
     #expect(FileManager.default.fileExists(atPath: presetAudioFile.path))
   }
+
+  @Test("Active option badge count and removable chips reflect overrides, avoid duplicating selected preset values, and clear cleanly")
+  func activeOptionsBadgeAndRemovableChips() async {
+    let suiteName = "com.sareshwala.faraaz.montage.tests.option-chips.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defaults.removePersistentDomain(forName: suiteName)
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let settings = AppSettings(defaults: defaults)
+    let preset = MergePreset(
+      name: "Family",
+      highlightMode: .threeSeconds,
+      backgroundMusic: .builtIn(.warmAcoustic),
+      autoTrimEnabled: true
+    )
+    #expect(settings.savePreset(preset) == true)
+
+    let clip1 = makeClip(name: "clip1", duration: 10.0, size: CGSize(width: 1080, height: 1920))
+    let clip2 = makeClip(name: "clip2", duration: 10.0, size: CGSize(width: 1080, height: 1920))
+    let stubAnalyzer = StubHighlightAnalyzer(profilesByClipID: [:])
+
+    let vm = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: MockVideoMergeEngine(initialClips: [clip1, clip2]),
+      highlightAnalyzer: stubAnalyzer,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+    await vm.loadSharedClips()
+
+    #expect(vm.activeOptionsBadgeCount == 0)
+    #expect(vm.activeOptionChips.isEmpty)
+
+    await vm.setHighlightModeForMerge(.threeSeconds)?.value
+    vm.setBackgroundMusicForMerge(.builtIn(.gentlePiano))
+    vm.setAutoTrimForMerge(true)
+
+    #expect(vm.activeOptionsBadgeCount == 3)
+    #expect(vm.activeOptionChips.map(\.kind) == [.highlightMode, .backgroundMusic, .autoTrim])
+
+    vm.clearOptionChip(.backgroundMusic)
+    #expect(vm.activeOptionsBadgeCount == 2)
+    #expect(vm.backgroundMusicForMerge == .none)
+    #expect(vm.activeOptionChips.map(\.kind) == [.highlightMode, .autoTrim])
+
+    vm.clearOptionChip(.autoTrim)
+    #expect(vm.isAutoTrimEnabledForMerge == false)
+    #expect(vm.activeOptionsBadgeCount == 1)
+
+    vm.clearOptionChip(.highlightMode)
+    #expect(vm.highlightModeForMerge == .off)
+    #expect(vm.activeOptionsBadgeCount == 0)
+    #expect(vm.activeOptionChips.isEmpty)
+
+    // Selecting a saved preset counts its active features on the Options badge without showing
+    // duplicate chips until an option is overridden on top of the preset.
+    await vm.selectPreset(withID: preset.id)?.value
+    #expect(vm.activeOptionsBadgeCount == 3)
+    #expect(vm.activeOptionChips.isEmpty)
+
+    vm.setBackgroundMusicForMerge(.builtIn(.sunnyUpbeat))
+    #expect(vm.activeOptionsBadgeCount == 3)
+    #expect(vm.activeOptionChips.map(\.kind) == [.backgroundMusic])
+    #expect(vm.activeOptionChips.first?.title == "Sunny Upbeat")
+  }
 }
 
 private nonisolated final class StubAudioFileImporter: AudioFileImporting, @unchecked Sendable {

@@ -23,8 +23,12 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   drag handles for 1 clip) with `UICellAccessory.reorder(displayed: .always)` (2+ clips), trailing
   **+ Add** header button (`44x44pt` `MinimumHitAreaButton` under 30 clips, plus inline
   **Add Video** pill on single-clip minimum-count notices), thumbnails, durations, tappable summary
-  pill (`▶ N clips · 0:XX`), and a docked non-floating footer pairing per-merge **Auto-Trim** (`§6`)
-  with **Merge and Save** (2+ clips) or **Trim and Save** (eligible 1 clip, `§6`).
+  pill (`▶ N clips · 0:XX`), and a minimal docked non-floating footer pairing a compact
+  **Merge Options** (`slider.horizontal.3`) pull-down menu button (housing **Highlight Mode**,
+  **Background Music**, and per-merge **Auto-Trim**, with a numeric badge for active options and a
+  removable summary chip strip above the action row when non-preset overrides are active) inline
+  beside **Merge and Save** (2+ clips) or **Trim and Save** (eligible 1 clip, `§6`), with a single
+  **Preset** picker row rendered above the button row only when saved presets exist.
 - **Removal:** Partial-swipe **Remove**, full-swipe, or VoiceOver **Remove** deletes the staged file
   immediately, updates `§2`/`§6` warnings live, and shows **No Clips Remaining** + **Close** when
   empty.
@@ -200,8 +204,9 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   newly granted mid-session photo access) whose potential Slo-Mo stretch reaches the interval
   (`§2`)—showing **Single Clip Trim** (trimmed + before/after lengths once resolved); otherwise
   disables Save with an explanatory notice.
-- **Per-merge toggle:** Docked **Auto-Trim** toggle (`§1`, showing configured interval) initializes
-  from `AppSettings` and overrides it per merge without persisting.
+- **Per-merge toggle:** The **Auto-Trim** toggle inside the docked **Merge Options** menu (`§1`,
+  showing the configured interval) initializes from `AppSettings` and overrides it per merge without
+  persisting (showing a removable active chip above the action row when enabled outside a preset).
 - **Rationale:** Produces uniform clip lengths without silent tail cuts or mental math while keeping
   warning banners free of duplicate action pills.
 - **Files:** `Shared/` (`AppSettings.swift`, `ClipItem.swift`, `ClipListRowViews.swift`,
@@ -332,8 +337,9 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
   previews. Photo rows show a `Photo` badge and omit manual Trim/Mute actions while keeping
   preview, reorder, and Remove.
 - **Smart Highlight Mode (`HighlightMode`: `Off` [Default], `3 seconds`, `5 seconds`, `10 seconds`):**
-  - Persistent default in Host App **Settings** and per-merge `.menu` `Picker` in the Share Sheet
-    docked bottom bar above **Auto-Trim**.
+  - Persistent default in Host App **Settings** and per-merge submenu inside the docked
+    **Merge Options** menu (`§1`, showing a removable active chip above the action row when enabled
+    outside a preset).
   - `SmartHighlightAnalyzer` runs sequentially per clip inside the ~120 MB extension memory
     budget: samples up to `24` `160x160` frames inside `autoreleasepool` for Vision face capture
     quality / rectangles / attention saliency + luminance and `VNTranslationalImageRegistrationRequest`
@@ -349,11 +355,11 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
     tinted `sparkles` `0:XX–0:YY` badge, bypass passthrough, update live previews/trim sheets, and
     enable **Trim and Save** on single clips.
 - **Background Music Bed with Auto-Ducking (`BackgroundMusicSelection`: `None` [Default], 4 built-in moods, or custom audio file):**
-  - Per-merge control in the Share Sheet docked bottom bar between **Highlight Mode** and
-    **Auto-Trim** (no persistent Host App default). Users can pick `None`, one of 4 royalty-free
-    ambient moods (*Warm Acoustic*, *Sunny Upbeat*, *Gentle Piano*, *Calm Ambient*), or
-    **Choose Audio File…** via `AudioFilePickerView` (`UIDocumentPickerViewController` for
-    `UTType.audio`, copied safely into `MontageInput/Music-<UUID>/` with active session heartbeat
+  - Per-merge submenu inside the docked **Merge Options** menu (`§1`, no persistent Host App default;
+    showing a removable active chip above the action row when enabled outside a preset). Users can pick
+    `None`, one of 4 royalty-free ambient moods (*Warm Acoustic*, *Sunny Upbeat*, *Gentle Piano*,
+    *Calm Ambient*), or **Choose Audio File…** via `AudioFilePickerView` (`UIDocumentPickerViewController`
+    for `UTType.audio`, copied safely into `MontageInput/Music-<UUID>/` with active session heartbeat
     protection and deleted automatically when replaced, completed, or dismissed).
   - `BackgroundMusicLibrary` procedurally synthesizes 16-second loopable mono 32 kHz PCM16 `.wav`
     beds once on-device into `MontageMusicCache` (excluded from iCloud backups) with 25 ms loop-edge
@@ -373,9 +379,9 @@ Tracks implemented features, defaults, rationale, and repo-root-relative files (
     creating/editing/deleting presets). Custom audio files are copied into backup-excluded
     `MontagePresetAudio/` inside the App Group container using relative filenames (never absolute
     container paths) and pruned automatically when replaced or deleted.
-  - In the Share Sheet, the **Preset** row sits at the top of the docked bottom bar and is
-    **hidden whenever no saved presets exist** to keep the UI minimal. Switching back to **None**
-    resets every per-merge control—including canonical selection order, highlight trims,
+  - In the Share Sheet, the **Preset** row sits directly above the `[Merge Options] + [Save]` row
+    and is **hidden whenever no saved presets exist** to keep the UI minimal. Switching back to
+    **None** resets every per-merge control—including canonical selection order, highlight trims,
     background music, and Auto-Trim—back to the current Host App defaults.
 - **Native Apple Shortcuts (`AppIntents` — `Merge Media`):**
   - Pure input-to-output `MergeMediaIntent` (`iOS 16+`, `MontageShortcutsProvider` on `iOS 17+`
