@@ -80,6 +80,7 @@
       ],
     },
     { "path": "PRIVACY.md", "target-membership": [ "MontageTests/resources" ] },
+    { "path": "relay/functions/relay.js", "target-membership": [ "MontageTests/resources" ] },
   ],
   "targets": [
     {

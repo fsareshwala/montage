@@ -272,9 +272,10 @@ Repo-root-relative feature specs, defaults, rationale, and file maps (`AGENTS.md
   Secret Manager; deployed via `relay/release.sh` enforcing Node tests, Swift/JS schema parity,
   `no-cloud-run-request-logs` excluding `run.googleapis.com%2Frequests`, 1-day Artifact Registry
   cleanup, and `405`/`401` smoke checks). The relay verifies `X-Firebase-AppCheck`, enforces
-  allowlists (29 events, 9 user properties, `[-71h, +5m]` timestamps, `120` events/min per
-  `app_instance_id`), logs no bodies/IDs/tokens/IPs, and truncates IPs in memory (`/24` IPv4, `/48`
-  IPv6) for coarse GA4 country geolocation.
+  allowlists (29 events, 9 user properties—parity-tested against `relay.js` bundled in
+  `MontageTests` for Xcode Cloud runners without source checkouts—plus `[-71h, +5m]` timestamps and
+  `120` events/min per `app_instance_id`), logs no bodies/IDs/tokens/IPs, and truncates IPs in
+  memory (`/24` IPv4, `/48` IPv6) for coarse GA4 country geolocation.
 - Offline, missing/expired credentials, failed/timed-out requests, or expiring extensions fall back
   without duplication to `AppGroupAnalyticsQueue` (`MontageAnalyticsQueue`, 500-record cap) and
   schedule `BGAppRefreshTaskRequest` (`com.sareshwala.faraaz.montage.analytics-flush`) for

@@ -1549,10 +1549,10 @@ struct AnalyticsTests {
 
   @Test("Node.js relay allowlists match Swift AnalyticsEvent and AnalyticsUserProperty definitions")
   func relaySchemaMatchesSwiftAnalyticsDefinitions() throws {
-    let relayFileURL = URL(fileURLWithPath: #filePath)
-      .deletingLastPathComponent()
-      .deletingLastPathComponent()
-      .appendingPathComponent("relay/functions/relay.js")
+    let relayFileURL = try #require(
+      Bundle(for: BundleToken.self).url(forResource: "relay", withExtension: "js"),
+      "relay.js must be bundled as a resource in MontageTests"
+    )
     let source = try String(contentsOf: relayFileURL, encoding: .utf8)
 
     let relayEventNames = try Self.extractJavaScriptSetLiterals(
@@ -2094,3 +2094,5 @@ private nonisolated final class MockRelayTransport: AnalyticsRelayTransport, @un
     return snapshot
   }
 }
+
+private final class BundleToken {}
