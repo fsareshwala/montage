@@ -276,7 +276,6 @@ enum HostAppContent {
 struct ContentView: View {
   @StateObject private var settings: AppSettings
   @State private var photoAuthStatus: PHAuthorizationStatus = Self.initialPhotoAuthStatus()
-  @State private var lastLoggedBannerStatus: PHAuthorizationStatus?
   @State private var activePresetEditorSession: PresetEditorSession?
   @State private var isShowingHostVideoPicker = false
   @State private var pendingPickedResults: [PHPickerResult] = []
@@ -286,24 +285,8 @@ struct ContentView: View {
   @Environment(\.scenePhase) private var scenePhase
   @Environment(\.openURL) private var openURL
 
-  private let analytics: any AnalyticsLogging
-
-  init(
-    settings: AppSettings? = nil,
-    analytics: (any AnalyticsLogging)? = nil
-  ) {
-    let resolvedSettings = settings ?? AppSettings()
-    let resolvedAnalytics: any AnalyticsLogging
-    if let analytics {
-      resolvedAnalytics = analytics
-    } else if AppSettings.isRunningInTests || AppSettings.isRunningInPreviews {
-      resolvedAnalytics = NoOpAnalyticsLogger()
-    } else {
-      resolvedAnalytics = FirebaseAnalyticsLogger.shared
-    }
-
-    _settings = StateObject(wrappedValue: resolvedSettings)
-    self.analytics = resolvedAnalytics
+  init(settings: AppSettings? = nil) {
+    _settings = StateObject(wrappedValue: settings ?? AppSettings())
   }
 
   private static func initialPhotoAuthStatus() -> PHAuthorizationStatus {
@@ -351,11 +334,11 @@ struct ContentView: View {
       .compatibleSensoryFeedback(.selection, trigger: settings.highlightMode)
       .compatibleSensoryFeedback(.selection, trigger: settings.autoTrimInterval)
       .onAppear {
-        refreshState(logScreenView: true)
+        refreshState()
       }
       .compatibleOnChange(of: scenePhase) { newPhase in
         if newPhase == .active {
-          refreshState(logScreenView: false)
+          refreshState()
         }
       }
       .sheet(item: $activePresetEditorSession) { session in
@@ -363,38 +346,11 @@ struct ContentView: View {
           existingPreset: session.existingPreset,
           defaultSettings: settings,
           onSave: { preset in
-            let isUpdate = session.existingPreset != nil
-            if settings.savePreset(preset) {
-              let action: PresetAnalyticsAction
-              if isUpdate {
-                action = .updated
-              } else {
-                action = .created
-              }
-
-              analytics.log(
-                .presetAction(
-                  action: action,
-                  presetCount: settings.savedPresets.count,
-                  hasCustomMusic: preset.backgroundMusic.customRelativeFilename != nil
-                )
-              )
-            }
-
+            _ = settings.savePreset(preset)
             activePresetEditorSession = nil
           },
           onDelete: { presetID in
-            let hadCustomMusic =
-              settings.savedPresets.first(where: { $0.id == presetID })?.backgroundMusic
-                .customRelativeFilename != nil
             settings.deletePreset(withID: presetID)
-            analytics.log(
-              .presetAction(
-                action: .deleted,
-                presetCount: settings.savedPresets.count,
-                hasCustomMusic: hadCustomMusic
-              )
-            )
             activePresetEditorSession = nil
           },
           onCancel: {
@@ -419,7 +375,7 @@ struct ContentView: View {
           let dismissedViewModel = presentedHostMergeViewModel
           presentedHostMergeViewModel = nil
           Self.completeHostMergeSheetDismissal(for: dismissedViewModel) {
-            refreshState(logScreenView: true)
+            refreshState()
           }
         }
       ) { session in
@@ -501,17 +457,11 @@ struct ContentView: View {
         rateButtonTitle: HostAppContent.ratingPromptRateButtonTitle,
         dismissButtonTitle: HostAppContent.ratingPromptDismissButtonTitle,
         onRate: {
-          let reviewURL = Self.handleRatingPromptRateTap(
-            settings: settings,
-            analytics: analytics
-          )
+          let reviewURL = Self.handleRatingPromptRateTap(settings: settings)
           openURL(reviewURL)
         },
         onDismiss: {
-          Self.handleRatingPromptDismiss(
-            settings: settings,
-            analytics: analytics
-          )
+          Self.handleRatingPromptDismiss(settings: settings)
         }
       )
       .listRowInsets(EdgeInsets())
@@ -598,36 +548,14 @@ struct ContentView: View {
           }
 
           Button(role: .destructive) {
-            let hadCustomMusic = preset.backgroundMusic.customRelativeFilename != nil
             settings.deletePreset(withID: preset.id)
-            analytics.log(
-              .presetAction(
-                action: .deleted,
-                presetCount: settings.savedPresets.count,
-                hasCustomMusic: hadCustomMusic
-              )
-            )
           } label: {
             Label("Delete Preset", systemImage: "trash")
           }
         }
       }
       .onDelete { offsets in
-        let hadCustomMusic = offsets.contains { index in
-          if settings.savedPresets.indices.contains(index) {
-            return settings.savedPresets[index].backgroundMusic.customRelativeFilename != nil
-          } else {
-            return false
-          }
-        }
         settings.deletePresets(at: offsets)
-        analytics.log(
-          .presetAction(
-            action: .deleted,
-            presetCount: settings.savedPresets.count,
-            hasCustomMusic: hadCustomMusic
-          )
-        )
       }
 
       Button {
@@ -653,13 +581,13 @@ struct ContentView: View {
       SettingPickerRow(
         title: HostAppContent.defaultClipOrderTitle,
         systemImage: "arrow.up.arrow.down",
-        selection: defaultClipOrderBinding
+        selection: $settings.defaultClipOrder
       )
 
       SettingPickerRow(
         title: HostAppContent.transitionStyleTitle,
         systemImage: "sparkles.rectangle.stack",
-        selection: transitionStyleBinding
+        selection: $settings.transitionStyle
       )
 
       SettingPickerRow(
@@ -667,7 +595,7 @@ struct ContentView: View {
         description: HostAppContent.highlightModeDescription,
         systemImage: "bolt.fill",
         monospacedDigit: true,
-        selection: highlightModeBinding
+        selection: $settings.highlightMode
       )
 
       SettingToggleRow(
@@ -675,7 +603,7 @@ struct ContentView: View {
         description: HostAppContent.dateAndLocationStampsDescription,
         systemImage: "mappin.and.ellipse",
         color: .accentColor,
-        isOn: dateAndLocationStampsBinding
+        isOn: $settings.dateAndLocationStampsEnabled
       )
 
       SettingToggleRow(
@@ -683,7 +611,7 @@ struct ContentView: View {
         description: HostAppContent.blurredBackgroundFillDescription,
         systemImage: "rectangle.inset.filled",
         color: .accentColor,
-        isOn: blurredBackgroundFillBinding
+        isOn: $settings.blurredBackgroundFillEnabled
       )
 
       SettingToggleRow(
@@ -691,7 +619,7 @@ struct ContentView: View {
         description: HostAppContent.autoTrimDescription,
         systemImage: "scissors",
         color: .accentColor,
-        isOn: autoTrimEnabledBinding
+        isOn: $settings.autoTrimEnabled
       )
 
       if settings.autoTrimEnabled {
@@ -699,7 +627,7 @@ struct ContentView: View {
           title: HostAppContent.trimIntervalTitle,
           systemImage: "clock.arrow.2.circlepath",
           monospacedDigit: true,
-          selection: autoTrimIntervalBinding
+          selection: $settings.autoTrimInterval
         )
       }
 
@@ -708,7 +636,7 @@ struct ContentView: View {
         description: HostAppContent.sourceCleanupDescription,
         systemImage: "trash",
         color: .red,
-        isOn: sourceCleanupBinding
+        isOn: $settings.deleteSourceClipsAfterMerge
       )
     } header: {
       Text(HostAppContent.settingsSectionTitle)
@@ -722,7 +650,7 @@ struct ContentView: View {
   private var aboutSection: some View {
     Section(HostAppContent.aboutSectionTitle) {
       NavigationLink {
-        PrivacyPolicyView(analytics: analytics)
+        PrivacyPolicyView()
       } label: {
         SettingActionLabel(
           title: HostAppContent.privacyPolicyTitle,
@@ -731,10 +659,7 @@ struct ContentView: View {
       }
 
       Button {
-        let reviewURL = Self.handleAboutRateAppTap(
-          settings: settings,
-          analytics: analytics
-        )
+        let reviewURL = Self.handleAboutRateAppTap(settings: settings)
         openURL(reviewURL)
       } label: {
         SettingActionLabel(
@@ -752,14 +677,8 @@ struct ContentView: View {
           systemImage: "square.and.arrow.up"
         )
       }
-      .simultaneousGesture(
-        TapGesture().onEnded {
-          analytics.log(.aboutActionTapped(.shareMontage))
-        }
-      )
 
       Button {
-        analytics.log(.aboutActionTapped(.bugsOrFeatureRequests))
         openURL(HostAppContent.issuesURL)
       } label: {
         SettingActionLabel(
@@ -769,7 +688,6 @@ struct ContentView: View {
       }
 
       Button {
-        analytics.log(.aboutActionTapped(.sourceCode))
         openURL(HostAppContent.githubURL)
       } label: {
         Label {
@@ -796,373 +714,43 @@ struct ContentView: View {
 
   private var otherAppsSection: some View {
     Section(HostAppContent.otherAppsSectionTitle) {
-      OtherAppsView { app in
-        analytics.log(.otherAppTapped(appName: app.appName))
-      }
+      OtherAppsView()
     }
   }
 
-  // MARK: - Settings Bindings & Actions
+  // MARK: - Actions
 
-  private var defaultClipOrderBinding: Binding<ClipOrder> {
-    Binding(
-      get: { settings.defaultClipOrder },
-      set: { newValue in
-        Self.applyDefaultClipOrder(newValue, to: settings, analytics: analytics)
-      }
-    )
-  }
-
-  private var transitionStyleBinding: Binding<TransitionStyle> {
-    Binding(
-      get: { settings.transitionStyle },
-      set: { newValue in
-        Self.applyTransitionStyle(newValue, to: settings, analytics: analytics)
-      }
-    )
-  }
-
-  private var blurredBackgroundFillBinding: Binding<Bool> {
-    Binding(
-      get: { settings.blurredBackgroundFillEnabled },
-      set: { newValue in
-        Self.applyBlurredBackgroundFillEnabled(newValue, to: settings, analytics: analytics)
-      }
-    )
-  }
-
-  private var dateAndLocationStampsBinding: Binding<Bool> {
-    Binding(
-      get: { settings.dateAndLocationStampsEnabled },
-      set: { newValue in
-        Self.applyDateAndLocationStampsEnabled(newValue, to: settings, analytics: analytics)
-      }
-    )
-  }
-
-  private var highlightModeBinding: Binding<HighlightMode> {
-    Binding(
-      get: { settings.highlightMode },
-      set: { newValue in
-        Self.applyHighlightMode(newValue, to: settings, analytics: analytics)
-      }
-    )
-  }
-
-  private var autoTrimEnabledBinding: Binding<Bool> {
-    Binding(
-      get: { settings.autoTrimEnabled },
-      set: { newValue in
-        Self.applyAutoTrimEnabled(newValue, to: settings, analytics: analytics)
-      }
-    )
-  }
-
-  private var autoTrimIntervalBinding: Binding<TrimInterval> {
-    Binding(
-      get: { settings.autoTrimInterval },
-      set: { newValue in
-        Self.applyAutoTrimInterval(newValue, to: settings, analytics: analytics)
-      }
-    )
-  }
-
-  private var sourceCleanupBinding: Binding<Bool> {
-    Binding(
-      get: { settings.deleteSourceClipsAfterMerge },
-      set: { newValue in
-        Self.applySourceCleanupEnabled(newValue, to: settings, analytics: analytics)
-      }
-    )
-  }
-
-  static func applyDefaultClipOrder(
-    _ newValue: ClipOrder,
-    to settings: AppSettings,
-    analytics: any AnalyticsLogging
-  ) {
-    let previous = settings.defaultClipOrder
-    guard newValue != previous else {
-      return
-    }
-
-    settings.defaultClipOrder = newValue
-    analytics.setUserProperty(.preferredClipOrder(newValue))
-    analytics.log(
-      .settingChanged(
-        setting: .defaultClipOrder,
-        value: newValue.analyticsValue,
-        previousValue: previous.analyticsValue
-      )
-    )
-  }
-
-  static func applyTransitionStyle(
-    _ newValue: TransitionStyle,
-    to settings: AppSettings,
-    analytics: any AnalyticsLogging
-  ) {
-    let previous = settings.transitionStyle
-    guard newValue != previous else {
-      return
-    }
-
-    settings.transitionStyle = newValue
-    analytics.setUserProperty(.preferredTransitionStyle(newValue))
-    analytics.log(
-      .settingChanged(
-        setting: .transitionStyle,
-        value: newValue.analyticsValue,
-        previousValue: previous.analyticsValue
-      )
-    )
-  }
-
-  static func applyBlurredBackgroundFillEnabled(
-    _ newValue: Bool,
-    to settings: AppSettings,
-    analytics: any AnalyticsLogging
-  ) {
-    let previous = settings.blurredBackgroundFillEnabled
-    guard newValue != previous else {
-      return
-    }
-
-    let previousText: String
-    if previous {
-      previousText = "true"
-    } else {
-      previousText = "false"
-    }
-
-    let newText: String
-    if newValue {
-      newText = "true"
-    } else {
-      newText = "false"
-    }
-
-    settings.blurredBackgroundFillEnabled = newValue
-    analytics.setUserProperty(.preferredBlurredBackgroundFillEnabled(newValue))
-    analytics.log(
-      .settingChanged(
-        setting: .blurredBackgroundFillEnabled,
-        value: newText,
-        previousValue: previousText
-      )
-    )
-  }
-
-  static func applyDateAndLocationStampsEnabled(
-    _ newValue: Bool,
-    to settings: AppSettings,
-    analytics: any AnalyticsLogging
-  ) {
-    let previous = settings.dateAndLocationStampsEnabled
-    guard newValue != previous else {
-      return
-    }
-
-    let previousText: String
-    if previous {
-      previousText = "true"
-    } else {
-      previousText = "false"
-    }
-
-    let newText: String
-    if newValue {
-      newText = "true"
-    } else {
-      newText = "false"
-    }
-
-    settings.dateAndLocationStampsEnabled = newValue
-    analytics.setUserProperty(.preferredDateAndLocationStampsEnabled(newValue))
-    analytics.log(
-      .settingChanged(
-        setting: .dateAndLocationStampsEnabled,
-        value: newText,
-        previousValue: previousText
-      )
-    )
-  }
-
-  static func applyHighlightMode(
-    _ newValue: HighlightMode,
-    to settings: AppSettings,
-    analytics: any AnalyticsLogging
-  ) {
-    let previous = settings.highlightMode
-    guard newValue != previous else {
-      return
-    }
-
-    settings.highlightMode = newValue
-    analytics.setUserProperty(.preferredHighlightMode(newValue))
-    analytics.log(
-      .settingChanged(
-        setting: .highlightMode,
-        value: newValue.analyticsValue,
-        previousValue: previous.analyticsValue
-      )
-    )
-  }
-
-  static func applyAutoTrimEnabled(
-    _ newValue: Bool,
-    to settings: AppSettings,
-    analytics: any AnalyticsLogging
-  ) {
-    let previous = settings.autoTrimEnabled
-    guard newValue != previous else {
-      return
-    }
-
-    let previousText: String
-    if previous {
-      previousText = "true"
-    } else {
-      previousText = "false"
-    }
-
-    let newText: String
-    if newValue {
-      newText = "true"
-    } else {
-      newText = "false"
-    }
-
-    settings.autoTrimEnabled = newValue
-    analytics.setUserProperty(.preferredAutoTrimEnabled(newValue))
-    analytics.log(
-      .settingChanged(
-        setting: .autoTrimEnabled,
-        value: newText,
-        previousValue: previousText
-      )
-    )
-  }
-
-  static func applyAutoTrimInterval(
-    _ newValue: TrimInterval,
-    to settings: AppSettings,
-    analytics: any AnalyticsLogging
-  ) {
-    let previous = settings.autoTrimInterval
-    guard newValue != previous else {
-      return
-    }
-
-    settings.autoTrimInterval = newValue
-    analytics.setUserProperty(.preferredAutoTrimInterval(newValue))
-    analytics.log(
-      .settingChanged(
-        setting: .autoTrimInterval,
-        value: newValue.analyticsValue,
-        previousValue: previous.analyticsValue
-      )
-    )
-  }
-
-  static func applySourceCleanupEnabled(
-    _ newValue: Bool,
-    to settings: AppSettings,
-    analytics: any AnalyticsLogging
-  ) {
-    let previous = settings.deleteSourceClipsAfterMerge
-    guard newValue != previous else {
-      return
-    }
-
-    let previousText: String
-    if previous {
-      previousText = "true"
-    } else {
-      previousText = "false"
-    }
-
-    let newText: String
-    if newValue {
-      newText = "true"
-    } else {
-      newText = "false"
-    }
-
-    settings.deleteSourceClipsAfterMerge = newValue
-    analytics.setUserProperty(.preferredSourceCleanupEnabled(newValue))
-    analytics.log(
-      .settingChanged(
-        setting: .sourceCleanupEnabled,
-        value: newText,
-        previousValue: previousText
-      )
-    )
-  }
-
-  static func handleRatingPromptRateTap(
-    settings: AppSettings,
-    analytics: any AnalyticsLogging
-  ) -> URL {
-    let mergeCount = settings.completedMergeCount
+  static func handleRatingPromptRateTap(settings: AppSettings) -> URL {
     settings.dismissRatingPrompt()
-    analytics.log(.ratingPromptAction(action: .rateTapped, completedMergeCount: mergeCount))
     return HostAppContent.writeReviewURL
   }
 
-  static func handleRatingPromptDismiss(
-    settings: AppSettings,
-    analytics: any AnalyticsLogging
-  ) {
-    let mergeCount = settings.completedMergeCount
+  static func handleRatingPromptDismiss(settings: AppSettings) {
     settings.dismissRatingPrompt()
-    analytics.log(.ratingPromptAction(action: .dismissed, completedMergeCount: mergeCount))
   }
 
-  static func handleAboutRateAppTap(
-    settings: AppSettings,
-    analytics: any AnalyticsLogging
-  ) -> URL {
+  static func handleAboutRateAppTap(settings: AppSettings) -> URL {
     settings.dismissRatingPrompt()
-    analytics.log(.aboutActionTapped(.rateApp))
     return HostAppContent.writeReviewURL
   }
 
-  private func refreshState(logScreenView: Bool) {
+  private func refreshState() {
     settings.reload()
-    if logScreenView {
-      analytics.log(.screenView(screenName: "host_settings", screenClass: "ContentView"))
-    }
-
-    analytics.syncSettingsProperties(from: settings.makeConfiguration())
 
     guard !AppSettings.isRunningInPreviews else {
       return
     }
 
-    let currentStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-    photoAuthStatus = currentStatus
-    analytics.setUserProperty(.photoAuthorizationStatus(currentStatus))
-
-    if PhotoAccessPresentation(status: currentStatus).showsStatusBanner {
-      if lastLoggedBannerStatus != currentStatus {
-        lastLoggedBannerStatus = currentStatus
-        analytics.log(.photoAccessBannerShown(status: currentStatus))
-      }
-    } else {
-      lastLoggedBannerStatus = nil
-    }
+    photoAuthStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
   }
 
   private func openAppSettings() {
-    analytics.log(.openSystemSettingsTapped(status: photoAuthStatus))
     if let settingsURL = URL(string: UIApplication.openSettingsURLString) {
       openURL(settingsURL)
     }
   }
 
   private func startHostMergePicker() {
-    analytics.log(.hostSelectVideosTapped)
     pendingPickedResults = []
     isShowingHostVideoPicker = true
   }
@@ -1179,9 +767,7 @@ struct ContentView: View {
     let viewModel = ShareExtensionViewModel(
       providers: picked.map(\.itemProvider),
       assetIdentifiers: picked.map(\.assetIdentifier),
-      sessionOrigin: .hostApp,
       settings: settings,
-      analytics: analytics,
       maxClipCount: ShareExtensionLimits.defaultMaxClipCount,
       onCancel: {
         dismissHostMergeSession(id: sessionID)

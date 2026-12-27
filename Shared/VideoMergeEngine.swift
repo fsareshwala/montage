@@ -140,6 +140,13 @@ public nonisolated struct PreviewCompositionSpec: @unchecked Sendable {
   }
 }
 
+/// Export preset tier that succeeded during `VideoMergeEngine` composition export.
+public nonisolated enum ExportPresetKind: String, Sendable, Codable, Equatable, CaseIterable {
+  case passthrough = "passthrough"
+  case highestQuality = "highest_quality"
+  case hd1080p = "1080p"
+}
+
 /// Output summary returned after a headless Apple Shortcuts merge finishes exporting.
 public nonisolated struct HeadlessMergeOutput: Sendable {
   public let outputURL: URL

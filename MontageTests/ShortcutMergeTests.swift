@@ -30,13 +30,11 @@ struct ShortcutMergeTests {
       return AppSettings(defaults: defaults)
     }
 
-    let events = ShortcutEventRecorder()
     let spyLibrary = SpyPhotoLibraryController()
     let engine = VideoMergeEngine(photoLibrary: spyLibrary)
     let runner = ShortcutMergeRunner(
       settingsProvider: { return settings },
-      engine: engine,
-      analytics: events
+      engine: engine
     )
 
     let clipA = tempDir.appendingPathComponent("a.mov")
@@ -52,14 +50,6 @@ struct ShortcutMergeTests {
       Issue.record("Expected insufficientMedia error when only 1 untrimmed clip is supplied")
     } catch let error as ShortcutMergeError {
       #expect(error == .insufficientMedia)
-    }
-
-    let failedEvents = events.snapshot()
-    #expect(failedEvents.count == 1)
-    if case .shortcutMergeExecuted(let outcome, _, _, _, _, _) = failedEvents[0] {
-      #expect(outcome == .failed)
-    } else {
-      Issue.record("Expected shortcutMergeExecuted event")
     }
 
     let output = try await runner.execute(
@@ -466,25 +456,6 @@ private nonisolated final class SpyPhotoLibraryController: PhotoLibraryControlli
   func deleteAssetsCalls() -> Int {
     return lock.withLock {
       return deleteCount
-    }
-  }
-}
-
-private nonisolated final class ShortcutEventRecorder: AnalyticsLogging, @unchecked Sendable {
-  private let lock = NSLock()
-  private var recorded: [AnalyticsEvent] = []
-
-  func log(_ event: AnalyticsEvent) {
-    lock.withLock {
-      recorded.append(event)
-    }
-  }
-
-  func setUserProperty(_ property: AnalyticsUserProperty) {}
-
-  func snapshot() -> [AnalyticsEvent] {
-    return lock.withLock {
-      return recorded
     }
   }
 }

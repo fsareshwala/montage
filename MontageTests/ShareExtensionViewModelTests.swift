@@ -100,16 +100,11 @@ struct ShareExtensionViewModelTests {
     let clip2 = makeClip(name: "clip2", duration: 8.0)
     let addedClip = makeClip(name: "clip3", duration: 5.0)
     let mockEngine = MockVideoMergeEngine(initialClips: [clip1, clip2], addedClips: [addedClip])
-    let analyticsRecorder = LockedRecorder<AnalyticsEvent>()
-    let analytics = ClosureAnalyticsLogger { event in
-      analyticsRecorder.record(event)
-    }
 
     let viewModel = ShareExtensionViewModel(
       extensionItems: [NSExtensionItem()],
       settings: settings,
       engine: mockEngine,
-      analytics: analytics,
       completionDismissDelayMilliseconds: 0,
       onCancel: {},
       onComplete: {}
@@ -120,15 +115,12 @@ struct ShareExtensionViewModelTests {
     await viewModel.addClips(from: [NSItemProvider()], assetIdentifiers: ["ASSET-3"])?.value
     viewModel.reorderClips(orderedIDs: [addedClip.id, clip2.id])
 
-    let eventsBeforeReappear = analyticsRecorder.snapshot().count
-
     // Simulate SwiftUI `.task` re-firing after an adaptive full-screen picker presentation dismisses.
     await viewModel.loadSharedClips()
 
     #expect(viewModel.isLoadingClips == false)
     #expect(viewModel.clipState.clips.map(\.id) == [addedClip.id, clip2.id])
     #expect(viewModel.clipState.allLoadedClips.map(\.id) == [clip1.id, clip2.id, addedClip.id])
-    #expect(analyticsRecorder.snapshot().count == eventsBeforeReappear)
   }
 
   @Test("loadSharedClips surfaces errors and exits cleanly on cancellation")
@@ -555,17 +547,11 @@ struct ShareExtensionViewModelTests {
     let mockEngine = MockVideoMergeEngine(initialClips: [lateClip1, lateClip2])
     await mockEngine.setSuspendInitialLoad(true)
 
-    let analyticsRecorder = LockedRecorder<AnalyticsEvent>()
-    let analytics = ClosureAnalyticsLogger { event in
-      analyticsRecorder.record(event)
-    }
-
     var didCancel = false
     let viewModel = ShareExtensionViewModel(
       extensionItems: [NSExtensionItem()],
       settings: settings,
       engine: mockEngine,
-      analytics: analytics,
       completionDismissDelayMilliseconds: 0,
       onCancel: {
         didCancel = true
@@ -585,11 +571,9 @@ struct ShareExtensionViewModelTests {
     await mockEngine.resumeSuspendedInitialLoad()
     await loadTask.value
 
-    // Late-loaded clips must be deleted immediately and must not populate clipState or emit share_sheet_opened.
+    // Late-loaded clips must be deleted immediately and must not populate clipState.
     #expect(viewModel.clipState.clips.isEmpty)
     #expect(mockEngine.cleanedAllClipIDs == [lateClip1.id, lateClip2.id])
-    let eventNames = analyticsRecorder.snapshot().map(\.name)
-    #expect(eventNames == ["screen_view", "share_dismissed"])
   }
 
   @Test("startMerge completes, deletes source assets when enabled, cleans temp files, and ignores late phase updates")
@@ -643,7 +627,7 @@ struct ShareExtensionViewModelTests {
     #expect(viewModel.mergePhase == .completed)
   }
 
-  @Test("Cancelling during source cleanup or completion delay suppresses onComplete and duplicate telemetry")
+  @Test("Cancelling during source cleanup or completion delay suppresses onComplete")
   func cancelDuringCleanupOrCompletionDelaySuppressesCompletion() async {
     let (settings, cleanup) = makeIsolatedSettings(deleteSourceClipsAfterMerge: true)
     defer {
@@ -655,18 +639,12 @@ struct ShareExtensionViewModelTests {
     let mockEngine = MockVideoMergeEngine(initialClips: [clip1, clip2])
     await mockEngine.setSuspendSourceDelete(true)
 
-    let analyticsRecorder = LockedRecorder<AnalyticsEvent>()
-    let analytics = ClosureAnalyticsLogger { event in
-      analyticsRecorder.record(event)
-    }
-
     var cancelCount = 0
     var completeCount = 0
     let viewModel = ShareExtensionViewModel(
       extensionItems: [],
       settings: settings,
       engine: mockEngine,
-      analytics: analytics,
       completionDismissDelayMilliseconds: 0,
       onCancel: {
         cancelCount += 1
@@ -689,10 +667,6 @@ struct ShareExtensionViewModelTests {
     #expect(cancelCount == 1)
     #expect(completeCount == 0)
     #expect(viewModel.mergePhase == nil)
-    let eventNames = analyticsRecorder.snapshot().map(\.name)
-    #expect(eventNames.contains("share_dismissed"))
-    #expect(!eventNames.contains("source_cleanup_prompted"))
-    #expect(!eventNames.contains("merge_completed"))
 
     // Also verify cancelling active tasks during the completion dismiss delay suppresses onComplete.
     let (delaySettings, delayCleanup) = makeIsolatedSettings(deleteSourceClipsAfterMerge: false)
@@ -797,7 +771,7 @@ struct ShareExtensionViewModelTests {
     #expect(viewModel.mergePhase == nil)
   }
 
-  @Test("Swipe-down disappearance cleans staged files, emits share_dismissed once, and blocks mid-merge pull-down")
+  @Test("Swipe-down disappearance cleans staged files once and blocks mid-merge pull-down")
   func swipeDownDisappearanceAndInteractiveDismissProtection() async {
     let (settings, cleanup) = makeIsolatedSettings()
     defer { cleanup() }
@@ -805,17 +779,12 @@ struct ShareExtensionViewModelTests {
     let clip1 = makeClip(name: "c1", duration: 5.0)
     let clip2 = makeClip(name: "c2", duration: 7.0)
     let mockEngine = MockVideoMergeEngine(initialClips: [clip1, clip2])
-    let analyticsRecorder = LockedRecorder<AnalyticsEvent>()
-    let analytics = ClosureAnalyticsLogger { event in
-      analyticsRecorder.record(event)
-    }
 
     var cancelCount = 0
     let viewModel = ShareExtensionViewModel(
       extensionItems: [],
       settings: settings,
       engine: mockEngine,
-      analytics: analytics,
       completionDismissDelayMilliseconds: 0,
       onCancel: {
         cancelCount += 1
@@ -832,7 +801,6 @@ struct ShareExtensionViewModelTests {
     viewModel.handleExtensionDisappear()
     #expect(cancelCount == 0)
     #expect(mockEngine.cleanedAllClipIDs.isEmpty)
-    #expect(!analyticsRecorder.snapshot().contains(where: { $0.name == "share_dismissed" }))
     viewModel.handlePickedVideos([])
 
     // Interactive pull-to-dismiss is blocked while merging or completed.
@@ -843,23 +811,15 @@ struct ShareExtensionViewModelTests {
     viewModel.mergePhase = nil
     #expect(viewModel.blocksInteractiveDismissal == false)
 
-    // Swipe-down dismissal cancels the extension request, cleans up staged files, and logs share_dismissed once.
+    // Swipe-down dismissal cancels the extension request and cleans up staged files once.
     viewModel.handleExtensionDisappear()
     #expect(cancelCount == 1)
     #expect(mockEngine.cleanedAllClipIDs == [clip1.id, clip2.id])
-    let dismissEventsAfterDisappear = analyticsRecorder.snapshot().filter {
-      return $0.name == "share_dismissed"
-    }
-    #expect(dismissEventsAfterDisappear.count == 1)
 
-    // Subsequent cancelAndDismiss or repeated disappear must not double-cancel or double-log share_dismissed.
+    // Subsequent cancelAndDismiss or repeated disappear must not double-cancel.
     viewModel.cancelAndDismiss()
     viewModel.handleExtensionDisappear()
     #expect(cancelCount == 1)
-    let dismissEventsAfterCancel = analyticsRecorder.snapshot().filter {
-      return $0.name == "share_dismissed"
-    }
-    #expect(dismissEventsAfterCancel.count == 1)
   }
 
   @Test("Host container dismissal and ViewModel deallocation clean staged files even when picker is open")
@@ -870,17 +830,12 @@ struct ShareExtensionViewModelTests {
     let clip1 = makeClip(name: "picker_open_1", duration: 5.0)
     let clip2 = makeClip(name: "picker_open_2", duration: 6.0)
     let hostDismissEngine = MockVideoMergeEngine(initialClips: [clip1, clip2])
-    let analyticsRecorder = LockedRecorder<AnalyticsEvent>()
-    let analytics = ClosureAnalyticsLogger { event in
-      analyticsRecorder.record(event)
-    }
 
     var cancelCount = 0
     let viewModel = ShareExtensionViewModel(
       extensionItems: [],
       settings: settings,
       engine: hostDismissEngine,
-      analytics: analytics,
       completionDismissDelayMilliseconds: 0,
       onCancel: {
         cancelCount += 1
@@ -893,15 +848,11 @@ struct ShareExtensionViewModelTests {
     #expect(viewModel.isShowingVideoPicker == true)
 
     // Dismissing the outer Share Extension container while PHPicker is open must still finalize,
-    // delete staged files, log share_dismissed once, and invoke onCancel.
+    // delete staged files, and invoke onCancel.
     viewModel.handleHostDismissal()
     #expect(viewModel.isShowingVideoPicker == false)
     #expect(cancelCount == 1)
     #expect(hostDismissEngine.cleanedAllClipIDs == [clip1.id, clip2.id])
-    let dismissEvents = analyticsRecorder.snapshot().filter {
-      return $0.name == "share_dismissed"
-    }
-    #expect(dismissEvents.count == 1)
 
     // Backstop: abrupt controller/process teardown while isShowingVideoPicker == true without
     // viewDidDisappear still cleans staged files once in ShareExtensionViewModel.deinit.
@@ -995,20 +946,14 @@ struct ShareExtensionViewModelTests {
       sourceCleanupOutcome: .skippedNoDeletableAssets
     )
 
-    let recordedEvents = LockedRecorder<AnalyticsEvent>()
-    let analytics = ClosureAnalyticsLogger { event in
-      recordedEvents.record(event)
-    }
     var didCancel = false
     var didComplete = false
 
     let viewModel = ShareExtensionViewModel(
       providers: [NSItemProvider(), NSItemProvider()],
       assetIdentifiers: ["FAV-ASSET-1", "ALBUM-ASSET-2"],
-      sessionOrigin: .hostApp,
       settings: settings,
       engine: mockEngine,
-      analytics: analytics,
       completionDismissDelayMilliseconds: 0,
       onCancel: { didCancel = true },
       onComplete: { didComplete = true }
@@ -1039,34 +984,13 @@ struct ShareExtensionViewModelTests {
     #expect(viewModel.isShowingMontagePreview == false)
     #expect(viewModel.isInteractionDisabled == false)
 
-    // Merge when all source clips are protected (favorited / in albums) skips cleanup prompt telemetry.
+    // Merge when all source clips are protected (favorited / in albums) completes cleanly.
     await viewModel.startMerge()?.value
     #expect(didComplete == true)
-
-    let events = recordedEvents.snapshot()
-    #expect(
-      events.contains(
-        .screenView(screenName: "host_merge_sheet", screenClass: "ShareExtensionView")
-      )
-    )
-    #expect(
-      events.contains(
-        .shareClipMuteToggled(isMuted: true, mutedClipCount: 1, clipCount: 2)
-      )
-    )
-    #expect(
-      events.contains(
-        .sharePreviewOpened(clipCount: 2, estimatedDuration: 14.0)
-      )
-    )
-    #expect(!events.contains(where: { $0.name == "source_cleanup_prompted" }))
-
-    let openedEvent = try #require(events.first(where: { $0.name == "share_sheet_opened" }))
-    #expect(openedEvent.typedParameters["origin"] == .string("host_app"))
   }
 
-  @Test("refreshSettingsFromForeground syncs external settings before save while startMerge preserves previewed configuration and 600 Hz duration telemetry")
-  func foregroundSettingsSyncAndQuantizedMergeStartedDuration() async {
+  @Test("refreshSettingsFromForeground syncs external settings before save while startMerge preserves previewed configuration and 600 Hz duration")
+  func foregroundSettingsSyncAndQuantizedEstimatedDuration() async {
     let suiteName = "com.sareshwala.faraaz.montage.tests.fg-sync.\(UUID().uuidString)"
     let sharedDefaults = UserDefaults(suiteName: suiteName)!
     sharedDefaults.removePersistentDomain(forName: suiteName)
@@ -1077,10 +1001,10 @@ struct ShareExtensionViewModelTests {
     let extensionSettings = AppSettings(defaults: sharedDefaults)
     let hostSettings = AppSettings(defaults: sharedDefaults)
 
-    // Sub-tick mediaDuration clips whose 600 Hz .roundTowardZero quantization crosses the 30s
-    // analytics bucket boundary under a 0.5s cross-dissolve when Auto-Trim is off:
-    // Unquantized: 15.4998 + 15.0014 - 0.5 = 30.0012s ("30_60s").
-    // 600 Hz quantized: 9299/600 + 9000/600 - 300/600 = 17999/600 = 29.9983s ("15_30s").
+    // Sub-tick mediaDuration clips verifying 600 Hz .roundTowardZero quantization under a 0.5s
+    // cross-dissolve when Auto-Trim is off:
+    // Unquantized: 15.4998 + 15.0014 - 0.5 = 30.0012s.
+    // 600 Hz quantized: 9299/600 + 9000/600 - 300/600 = 17999/600 = 29.9983s.
     let clip1 = ClipItem(
       fileURL: URL(fileURLWithPath: "/tmp/MontageInput/fg/c1.mov"),
       duration: 15.4998,
@@ -1094,16 +1018,11 @@ struct ShareExtensionViewModelTests {
       naturalSize: CGSize(width: 1080, height: 1920)
     )
 
-    let analyticsRecorder = LockedRecorder<AnalyticsEvent>()
-    let analytics = ClosureAnalyticsLogger { event in
-      analyticsRecorder.record(event)
-    }
     let mockEngine = MockVideoMergeEngine(initialClips: [clip1, clip2])
     let viewModel = ShareExtensionViewModel(
       extensionItems: [],
       settings: extensionSettings,
       engine: mockEngine,
-      analytics: analytics,
       completionDismissDelayMilliseconds: 0,
       onCancel: {},
       onComplete: {}
@@ -1135,8 +1054,8 @@ struct ShareExtensionViewModelTests {
     #expect(viewModel.configuration.transitionStyle == .crossDissolve)
 
     // 3. Unsynced external mutations occurring without a foreground transition do not ambush
-    // startMerge() with an unpreviewed configuration, and merge_started matches 600 Hz
-    // estimatedOutputDuration (29.9983s "15_30s" rather than unquantized 30.0012s "30_60s").
+    // startMerge() with an unpreviewed configuration, and estimatedOutputDuration uses 600 Hz
+    // quantization (29.9983s rather than unquantized 30.0012s).
     hostSettings.transitionStyle = .none
     hostSettings.autoTrimInterval = .fiveSeconds
     let previewedDuration = viewModel.estimatedOutputDuration
@@ -1148,8 +1067,6 @@ struct ShareExtensionViewModelTests {
     #expect(await mockEngine.lastMergeConfiguration?.autoTrimEnabled == false)
     #expect(await mockEngine.lastMergeConfiguration?.transitionStyle == .crossDissolve)
     #expect(await mockEngine.lastMergeConfiguration?.autoTrimInterval == .fifteenSeconds)
-    let mergeStartedEvent = analyticsRecorder.snapshot().first { $0.name == "merge_started" }
-    #expect(mergeStartedEvent?.typedParameters["duration_bucket"] == .string("15_30s"))
   }
 
   @Test("Unbaked HFR Slo-Mo clips reconcile save-time PhotoKit durations, surface newly triggered Auto-Trim warnings, and unblock single-clip Trim and Save while authorization is .notDetermined")
@@ -1210,17 +1127,11 @@ struct ShareExtensionViewModelTests {
         return (.authorized, enriched)
       }
     )
-    let singleEvents = LockedRecorder<AnalyticsEvent>()
-    let singleAnalytics = ClosureAnalyticsLogger { event in
-      singleEvents.record(event)
-    }
-
     var singleCompleted = 0
     let singleVM = ShareExtensionViewModel(
       extensionItems: [NSExtensionItem()],
       settings: settings,
       engine: singleEngine,
-      analytics: singleAnalytics,
       completionDismissDelayMilliseconds: 0,
       onCancel: {},
       onComplete: {
@@ -1242,14 +1153,11 @@ struct ShareExtensionViewModelTests {
     #expect(abs(singleVM.clipState.clips[0].duration - 18.0) < 0.01)
     let singleWarnings = singleVM.clipState.warningBanners(for: singleVM.configuration)
     #expect(singleWarnings.map(\.kind) == [.singleClipTrim])
-    #expect(singleEvents.snapshot().contains(where: { $0.name == "merge_started" }) == false)
-    #expect(singleEvents.snapshot().contains(where: { $0.name == "share_warning_shown" }) == true)
 
     // Second Save tap confirms the previewed trim and completes the save.
     await singleVM.startMerge()?.value
     #expect(singleCompleted == 1)
     #expect(singleVM.isCompleted == true)
-    #expect(singleEvents.snapshot().contains(where: { $0.name == "merge_completed" }) == true)
 
     // 2. If save-time resolution reveals the HFR clip was left at 1x (5s < 15s interval), Save
     // stops cleanly, disables Trim and Save, and shows the accurate shorter-than-interval notice.
@@ -1896,16 +1804,11 @@ struct ShareExtensionViewModelTests {
       // finalizes the session, whereas XPC remote container disappearance over an open picker sheet
       // (parent == nil, isBeingDismissed == false) immediately cleans staged files and logs once.
       let pickerEngine = MockVideoMergeEngine(initialClips: [clip1, clip2])
-      let pickerEvents = LockedRecorder<AnalyticsEvent>()
-      let pickerAnalytics = ClosureAnalyticsLogger { event in
-        pickerEvents.record(event)
-      }
       var pickerCancelCount = 0
       let pickerVM = ShareExtensionViewModel(
         extensionItems: [NSExtensionItem()],
         settings: settings,
         engine: pickerEngine,
-        analytics: pickerAnalytics,
         completionDismissDelayMilliseconds: 0,
         onCancel: {
           pickerCancelCount += 1
@@ -1957,25 +1860,15 @@ struct ShareExtensionViewModelTests {
       #expect(pickerCancelCount == 1)
       #expect(pickerVM.isShowingVideoPicker == false)
       #expect(pickerEngine.cleanedAllClipIDs == [clip1.id, clip2.id])
-      #expect(
-        pickerEvents.snapshot().filter {
-          return $0.name == "share_dismissed"
-        }.count == 1
-      )
 
       // 2. Tearing down `_UIHostedWindow` (`window.rootViewController = nil`) while
       // `MontagePreviewView` (.pageSheet) is open also finalizes and cleans staged files once.
       let previewEngine = MockVideoMergeEngine(initialClips: [clip1, clip2])
-      let previewEvents = LockedRecorder<AnalyticsEvent>()
-      let previewAnalytics = ClosureAnalyticsLogger { event in
-        previewEvents.record(event)
-      }
       var previewCancelCount = 0
       let previewVM = ShareExtensionViewModel(
         extensionItems: [NSExtensionItem()],
         settings: settings,
         engine: previewEngine,
-        analytics: previewAnalytics,
         completionDismissDelayMilliseconds: 0,
         onCancel: {
           previewCancelCount += 1
@@ -2008,11 +1901,6 @@ struct ShareExtensionViewModelTests {
       #expect(previewCancelCount == 1)
       #expect(previewVM.isShowingMontagePreview == false)
       #expect(previewEngine.cleanedAllClipIDs == [clip1.id, clip2.id])
-      #expect(
-        previewEvents.snapshot().filter {
-          return $0.name == "share_dismissed"
-        }.count == 1
-      )
     }
   }
 
@@ -2072,16 +1960,11 @@ struct ShareExtensionViewModelTests {
       // NOT finalize when a view-removing `.fullScreen` modal detaches the presenter hierarchy,
       // and MUST finalize once when the outer operator container tears down.
       let engine1 = MockVideoMergeEngine(initialClips: [clip1, clip2])
-      let events1 = LockedRecorder<AnalyticsEvent>()
-      let analytics1 = ClosureAnalyticsLogger { event in
-        events1.record(event)
-      }
       var cancelCount1 = 0
       let vm1 = ShareExtensionViewModel(
         extensionItems: [NSExtensionItem()],
         settings: settings,
         engine: engine1,
-        analytics: analytics1,
         completionDismissDelayMilliseconds: 0,
         onCancel: {
           cancelCount1 += 1
@@ -2138,25 +2021,15 @@ struct ShareExtensionViewModelTests {
       #expect(cancelCount1 == 1)
       #expect(vm1.isShowingMontagePreview == false)
       #expect(engine1.cleanedAllClipIDs == [clip1.id, clip2.id])
-      #expect(
-        events1.snapshot().filter {
-          return $0.name == "share_dismissed"
-        }.count == 1
-      )
 
       // 2. Operator removing the child ShareViewController directly (even while a `.fullScreen`
       // modal has already detached the root view from the window) also finalizes once.
       let engine2 = MockVideoMergeEngine(initialClips: [clip1, clip2])
-      let events2 = LockedRecorder<AnalyticsEvent>()
-      let analytics2 = ClosureAnalyticsLogger { event in
-        events2.record(event)
-      }
       var cancelCount2 = 0
       let vm2 = ShareExtensionViewModel(
         extensionItems: [NSExtensionItem()],
         settings: settings,
         engine: engine2,
-        analytics: analytics2,
         completionDismissDelayMilliseconds: 0,
         onCancel: {
           cancelCount2 += 1
@@ -2184,25 +2057,15 @@ struct ShareExtensionViewModelTests {
 
       #expect(cancelCount2 == 1)
       #expect(engine2.cleanedAllClipIDs == [clip1.id, clip2.id])
-      #expect(
-        events2.snapshot().filter {
-          return $0.name == "share_dismissed"
-        }.count == 1
-      )
 
       // 3. XPC remote operator appearance disappearance over an open `.pageSheet` picker also
       // finalizes once when ShareViewController is hosted as an operator child.
       let engine3 = MockVideoMergeEngine(initialClips: [clip1, clip2])
-      let events3 = LockedRecorder<AnalyticsEvent>()
-      let analytics3 = ClosureAnalyticsLogger { event in
-        events3.record(event)
-      }
       var cancelCount3 = 0
       let vm3 = ShareExtensionViewModel(
         extensionItems: [NSExtensionItem()],
         settings: settings,
         engine: engine3,
-        analytics: analytics3,
         completionDismissDelayMilliseconds: 0,
         onCancel: {
           cancelCount3 += 1
@@ -2231,11 +2094,6 @@ struct ShareExtensionViewModelTests {
       #expect(cancelCount3 == 1)
       #expect(vm3.isShowingVideoPicker == false)
       #expect(engine3.cleanedAllClipIDs == [clip1.id, clip2.id])
-      #expect(
-        events3.snapshot().filter {
-          return $0.name == "share_dismissed"
-        }.count == 1
-      )
     }
   }
 
@@ -2288,16 +2146,6 @@ struct ShareExtensionViewModelTests {
       }
     }
   }
-}
-
-private nonisolated struct ClosureAnalyticsLogger: AnalyticsLogging {
-  let onEvent: @Sendable (AnalyticsEvent) -> Void
-
-  func log(_ event: AnalyticsEvent) {
-    onEvent(event)
-  }
-
-  func setUserProperty(_ property: AnalyticsUserProperty) {}
 }
 
 @MainActor

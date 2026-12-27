@@ -253,26 +253,15 @@ nonisolated struct ShortcutMergeRunner: Sendable {
   private let settingsProvider: @MainActor @Sendable () -> AppSettings
   private let engine: VideoMergeEngine
   private let highlightAnalyzer: any HighlightWindowAnalyzing
-  private let analytics: any AnalyticsLogging
 
   init(
     settingsProvider: @escaping @MainActor @Sendable () -> AppSettings = { return AppSettings() },
     engine: VideoMergeEngine = VideoMergeEngine(),
-    highlightAnalyzer: any HighlightWindowAnalyzing = SmartHighlightAnalyzer.shared,
-    analytics: (any AnalyticsLogging)? = nil
+    highlightAnalyzer: any HighlightWindowAnalyzing = SmartHighlightAnalyzer.shared
   ) {
     self.settingsProvider = settingsProvider
     self.engine = engine
     self.highlightAnalyzer = highlightAnalyzer
-    if let analytics {
-      self.analytics = analytics
-    } else if AppSettings.isRunningInTests || AppSettings.isRunningInPreviews {
-      self.analytics = NoOpAnalyticsLogger()
-    } else if FirebaseAnalyticsLogger.isConfigured {
-      self.analytics = FirebaseAnalyticsLogger.shared
-    } else {
-      self.analytics = ExtensionAnalyticsLogger.shared
-    }
   }
 
   /// Resolves the pure-pipeline `MergeConfiguration` for a Shortcuts run, applying an optional
@@ -347,27 +336,12 @@ nonisolated struct ShortcutMergeRunner: Sendable {
       )
     }
 
-    let configuration: MergeConfiguration
-    do {
-      configuration = try Self.resolveConfiguration(
-        parameters: parameters,
-        hostConfiguration: snapshot.hostConfiguration,
-        savedPresets: snapshot.savedPresets,
-        presetAudioDirectoryURL: snapshot.presetAudioDirectoryURL
-      )
-    } catch {
-      analytics.log(
-        .shortcutMergeExecuted(
-          outcome: .failed,
-          clipCount: media.count,
-          usedPreset: parameters.presetID != nil,
-          highlightMode: parameters.highlightMode.overrideValue ?? .off,
-          backgroundMusic: parameters.backgroundMusic.overrideValue?.analyticsValue ?? "none",
-          errorCategory: Self.analyticsErrorCategory(for: error)
-        )
-      )
-      throw error
-    }
+    let configuration: MergeConfiguration = try Self.resolveConfiguration(
+      parameters: parameters,
+      hostConfiguration: snapshot.hostConfiguration,
+      savedPresets: snapshot.savedPresets,
+      presetAudioDirectoryURL: snapshot.presetAudioDirectoryURL
+    )
 
     let tempDataDir = VideoMergeEngine.inputStagingRootURL.appendingPathComponent(
       "ShortcutData-\(UUID().uuidString)",
@@ -431,55 +405,10 @@ nonisolated struct ShortcutMergeRunner: Sendable {
         configuration: configuration,
         highlightAnalyzer: highlightAnalyzer
       )
-      analytics.log(
-        .shortcutMergeExecuted(
-          outcome: .succeeded,
-          clipCount: output.clipCount,
-          usedPreset: parameters.presetID != nil,
-          highlightMode: configuration.highlightMode,
-          backgroundMusic: configuration.backgroundMusic.analyticsValue
-        )
-      )
       return output
     } catch VideoMergeError.insufficientClips {
-      let mappedError = ShortcutMergeError.insufficientMedia
-      analytics.log(
-        .shortcutMergeExecuted(
-          outcome: .failed,
-          clipCount: media.count,
-          usedPreset: parameters.presetID != nil,
-          highlightMode: configuration.highlightMode,
-          backgroundMusic: configuration.backgroundMusic.analyticsValue,
-          errorCategory: Self.analyticsErrorCategory(for: mappedError)
-        )
-      )
-      throw mappedError
-    } catch {
-      analytics.log(
-        .shortcutMergeExecuted(
-          outcome: .failed,
-          clipCount: media.count,
-          usedPreset: parameters.presetID != nil,
-          highlightMode: configuration.highlightMode,
-          backgroundMusic: configuration.backgroundMusic.analyticsValue,
-          errorCategory: Self.analyticsErrorCategory(for: error)
-        )
-      )
-      throw error
+      throw ShortcutMergeError.insufficientMedia
     }
-  }
-
-  private static func analyticsErrorCategory(for error: Error) -> String {
-    if let shortcutError = error as? ShortcutMergeError {
-      switch shortcutError {
-      case .insufficientMedia:
-        return "insufficient_media"
-      case .presetNotFound:
-        return "preset_not_found"
-      }
-    }
-
-    return AnalyticsErrorClassifier.category(for: error)
   }
 }
 

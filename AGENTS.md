@@ -15,16 +15,15 @@ and photos via Photos Share Sheet, host app, or Shortcuts—no timelines, ads, s
 - **App Group:** `group.com.sareshwala.faraaz.montage` (**Signing & Capabilities**).
 - **CI/CD:** `.github/workflows/release.yml` ->
   `fsareshwala/ios-shared/.github/actions/ios-release@master` (`ASC_ISSUER_ID`, `ASC_KEY_ID`,
-  `ASC_PRIVATE_KEY`; `docs/FEATURES.md §8`); `relay/release.sh` (`docs/FEATURES.md §9`).
+  `ASC_PRIVATE_KEY`; `docs/FEATURES.md §8`).
 
 ## 3. Core Architectural Invariants
 
 - **Shared Code & Persistence:** Targets compile `Shared/` + link `ios-shared` (`AppRating`,
-  `UICompatibility`); only `Montage` links `OtherApps`, `FirebaseAnalyticsCore`, `FirebaseAppCheck`.
-  Prefs, `MergePreset`, `RatingPromptStore`, `analyticsRelay.*` use
+  `UICompatibility`); only `Montage` links `OtherApps`.
+  Prefs, `MergePreset`, and `RatingPromptStore` use
   `UserDefaults(suiteName: "group.com.sareshwala.faraaz.montage")`. Backup-excluded folders:
-  `MontageMusicCache/` (`.wav` beds), `MontagePresetAudio/` (relative filenames);
-  `MontageAnalyticsQueue/` is unexcluded.
+  `MontageMusicCache/` (`.wav` beds), `MontagePresetAudio/` (relative filenames).
 - **Strict UI Separation:**
   - **Share Extension & Merge Sheet:** Storyboardless `NSExtensionPrincipalClass`
     (`ShareViewController`, dict `NSExtensionActivationRule` sans
@@ -33,7 +32,7 @@ and photos via Photos Share Sheet, host app, or Shortcuts—no timelines, ads, s
     `ClipTrimView`, warnings, conditional **Preset** (`!savedPresets.isEmpty`), **Merge Options**
     (`slider.horizontal.3` `Menu`: **Highlight Mode**/`Highlight: <mode>`, **Background
     Music**/`Music: <name>`, **Date and Location Stamps**, **Auto-Trim** as
-    `Auto-Trim (<5|15|30>-second)`; `docs/FEATURES.md §1, §2, §6, §11`) beside **Merge and Save** /
+    `Auto-Trim (<5|15|30>-second)`; `docs/FEATURES.md §1, §2, §6, §10`) beside **Merge and Save** /
     **Trim and Save**—no settings, gears, preset editors.
   - **Host App:** Grouped `Form` (`ContentView`), **Merge Presets** (`PresetEditorView`), **Select
     Videos to Merge**, headless **Apple Shortcuts** (`AppIntents`, `Montage/MontageShortcuts.swift`,
@@ -50,7 +49,7 @@ and photos via Photos Share Sheet, host app, or Shortcuts—no timelines, ads, s
   (`MontageInput`/`MontageExports`), delete exports in `defer` post-`PHPhotoLibrary` save, sweep
   >1h orphans on `MontageApp` launch/load via `VideoMergeEngine.cleanupStaleTemporaryFiles(...)`
   (+`temporaryDirectory`, `.montage-session-heartbeat`/active sessions) sparing `MontageMusicCache`,
-  `MontagePresetAudio`, `MontageAnalyticsQueue`.
+  `MontagePresetAudio`.
 - **Design, Copy, & Availability:** Apple HIG, iOS 26+ Liquid Glass (`.glassEffect()`,
   `.ultraThinMaterial` fallback), semantic colors, Dynamic Type, `.monospacedDigit()`, `44x44pt`
   targets; runtime `#available` in `Shared/UICompatibility.swift`/`Shared/MediaCompatibility.swift`,

@@ -172,12 +172,10 @@ final class ShareExtensionViewModel: ObservableObject {
   }
 
   private let initialInputSource: InitialInputSource
-  private let sessionOrigin: MergeSessionOrigin
   private let settings: AppSettings
   private let engine: any VideoMerging
   private let highlightAnalyzer: any HighlightWindowAnalyzing
   private let audioImporter: any AudioFileImporting
-  private let analytics: any AnalyticsLogging
   private let maxClipCount: Int
   private let completionDismissDelayMilliseconds: UInt64
   private let onCancel: () -> Void
@@ -245,13 +243,6 @@ final class ShareExtensionViewModel: ObservableObject {
   private var hasUserOverriddenDateAndLocationStamps = false
   private var hasUserOverriddenHighlightMode = false
 
-  private var initialLoadedClipCount = 0
-  private var reorderActionCount = 0
-  private var removeActionCount = 0
-  private var addedClipsTotalCount = 0
-  private var loggedWarningKinds: Set<ShareSheetWarningBanner.Kind> = []
-  private var everHadOrientationWarning = false
-  private var everHadHeavyTrimWarning = false
   private var hasStartedInitialLoad = false
   private var hasFinalizedSession = false
   private var lastPublishedPreviewInputs: PreviewInputs?
@@ -263,7 +254,6 @@ final class ShareExtensionViewModel: ObservableObject {
     engine: any VideoMerging = VideoMergeEngine(),
     highlightAnalyzer: any HighlightWindowAnalyzing = SmartHighlightAnalyzer.shared,
     audioImporter: any AudioFileImporting = StagedAudioFileImporter.shared,
-    analytics: (any AnalyticsLogging)? = nil,
     maxClipCount: Int? = nil,
     completionDismissDelayMilliseconds: UInt64 = 1100,
     heartbeatIntervalMilliseconds: UInt64? = nil,
@@ -271,7 +261,6 @@ final class ShareExtensionViewModel: ObservableObject {
     onComplete: @escaping () -> Void
   ) {
     self.initialInputSource = .extensionItems(extensionItems)
-    self.sessionOrigin = .shareExtension
     let resolvedSettings = settings ?? AppSettings()
     self.settings = resolvedSettings
     self.isAutoTrimEnabledForMerge = resolvedSettings.autoTrimEnabled
@@ -282,14 +271,6 @@ final class ShareExtensionViewModel: ObservableObject {
     self.highlightAnalyzer = highlightAnalyzer
     self.audioImporter = audioImporter
     self.lastObservedPhotoAuthorizationStatus = engine.photoLibraryAuthorizationStatus()
-    if let analytics {
-      self.analytics = analytics
-    } else if AppSettings.isRunningInTests || AppSettings.isRunningInPreviews {
-      self.analytics = NoOpAnalyticsLogger()
-    } else {
-      self.analytics = ExtensionAnalyticsLogger.shared
-    }
-
     self.maxClipCount = max(1, maxClipCount ?? ShareExtensionLimits.maxClipCount)
     self.completionDismissDelayMilliseconds = completionDismissDelayMilliseconds
     self.heartbeatIntervalMilliseconds =
@@ -302,12 +283,10 @@ final class ShareExtensionViewModel: ObservableObject {
   init(
     providers: [NSItemProvider],
     assetIdentifiers: [String?] = [],
-    sessionOrigin: MergeSessionOrigin = .hostApp,
     settings: AppSettings? = nil,
     engine: any VideoMerging = VideoMergeEngine(),
     highlightAnalyzer: any HighlightWindowAnalyzing = SmartHighlightAnalyzer.shared,
     audioImporter: any AudioFileImporting = StagedAudioFileImporter.shared,
-    analytics: (any AnalyticsLogging)? = nil,
     maxClipCount: Int? = nil,
     completionDismissDelayMilliseconds: UInt64 = 1100,
     heartbeatIntervalMilliseconds: UInt64? = nil,
@@ -318,7 +297,6 @@ final class ShareExtensionViewModel: ObservableObject {
       providers: providers,
       assetIdentifiers: assetIdentifiers
     )
-    self.sessionOrigin = sessionOrigin
     let resolvedSettings = settings ?? AppSettings()
     self.settings = resolvedSettings
     self.isAutoTrimEnabledForMerge = resolvedSettings.autoTrimEnabled
@@ -329,14 +307,6 @@ final class ShareExtensionViewModel: ObservableObject {
     self.highlightAnalyzer = highlightAnalyzer
     self.audioImporter = audioImporter
     self.lastObservedPhotoAuthorizationStatus = engine.photoLibraryAuthorizationStatus()
-    if let analytics {
-      self.analytics = analytics
-    } else if AppSettings.isRunningInTests || AppSettings.isRunningInPreviews {
-      self.analytics = NoOpAnalyticsLogger()
-    } else {
-      self.analytics = ExtensionAnalyticsLogger.shared
-    }
-
     self.maxClipCount = max(1, maxClipCount ?? ShareExtensionLimits.maxClipCount)
     self.completionDismissDelayMilliseconds = completionDismissDelayMilliseconds
     self.heartbeatIntervalMilliseconds =
@@ -566,10 +536,6 @@ final class ShareExtensionViewModel: ObservableObject {
     syncUnresolvedHighFrameRateSingleClipFlag()
     publishPreviewInputsIfNeeded()
     objectWillChange.send()
-    if hasStartedInitialLoad, !isLoadingClips {
-      analytics.syncSettingsProperties(from: settings.makeConfiguration())
-      recordActiveWarningsIfNeeded()
-    }
 
     return resolutionTask
   }
@@ -590,7 +556,6 @@ final class ShareExtensionViewModel: ObservableObject {
     }
 
     hasStartedInitialLoad = true
-    let loadStartTime = ProcessInfo.processInfo.systemUptime
     settings.reload()
     if !hasUserOverriddenAutoTrim {
       isAutoTrimEnabledForMerge = settings.autoTrimEnabled
@@ -610,16 +575,6 @@ final class ShareExtensionViewModel: ObservableObject {
     objectWillChange.send()
     isLoadingClips = true
     errorMessage = nil
-
-    let screenName: String
-    if sessionOrigin == .hostApp {
-      screenName = "host_merge_sheet"
-    } else {
-      screenName = "share_sheet"
-    }
-
-    analytics.log(.screenView(screenName: screenName, screenClass: "ShareExtensionView"))
-    analytics.syncSettingsProperties(from: settings.makeConfiguration())
 
     do {
       let progressHandler: @Sendable (Int, Int) -> Void = { [weak self] current, total in
@@ -681,37 +636,6 @@ final class ShareExtensionViewModel: ObservableObject {
       if highlightModeForMerge.isEnabled {
         _ = scheduleHighlightAnalysisIfNeeded(for: highlightModeForMerge)
       }
-
-      initialLoadedClipCount = orderedClips.count
-
-      let elapsedMilliseconds = max(
-        0,
-        Int(((ProcessInfo.processInfo.systemUptime - loadStartTime) * 1000.0).rounded())
-      )
-      let currentConfig = configuration
-      let orientationAudit = clipState.orientationAudit
-      let totalInputDuration = orderedClips.reduce(0.0) { $0 + $1.duration }
-      let staticPhotoClipCount = orderedClips.filter(\.isStaticPhoto).count
-
-      analytics.log(
-        .shareSheetOpened(
-          ShareSheetOpenedPayload(
-            initialClipCount: orderedClips.count,
-            mode: ShareSessionMode.classify(clipState: clipState, configuration: currentConfig),
-            totalInputDuration: totalInputDuration,
-            referenceOrientation: orientationAudit?.referenceOrientation
-              ?? orderedClips.first?.orientation,
-            orientationMismatchCount: orientationAudit?.mismatchCount ?? 0,
-            hasHeavyTrimWarning: clipState.trimAudit(for: currentConfig) != nil,
-            hasSingleClipTrimWarning: clipState.singleClipTrimPlan(for: currentConfig) != nil,
-            configuration: currentConfig,
-            loadDurationMilliseconds: elapsedMilliseconds,
-            origin: sessionOrigin,
-            staticPhotoClipCount: staticPhotoClipCount
-          )
-        )
-      )
-      recordActiveWarningsIfNeeded()
     } catch is CancellationError {
       return
     } catch {
@@ -720,12 +644,6 @@ final class ShareExtensionViewModel: ObservableObject {
       }
 
       errorMessage = error.localizedDescription
-      analytics.log(
-        .shareLoadFailed(
-          source: .initialShare,
-          errorCategory: AnalyticsErrorClassifier.category(for: error)
-        )
-      )
     }
 
     if activeLoadToken == token, !hasFinalizedSession {
@@ -738,13 +656,6 @@ final class ShareExtensionViewModel: ObservableObject {
       return
     }
 
-    analytics.log(
-      .shareAddVideoTapped(
-        currentClipCount: clipState.clips.count,
-        remainingCapacity: remainingClipCapacity,
-        autoTrimInterval: autoTrimInterval
-      )
-    )
     refreshSessionHeartbeat()
     isShowingVideoPicker = true
   }
@@ -756,12 +667,6 @@ final class ShareExtensionViewModel: ObservableObject {
 
     refreshSessionHeartbeat()
     selectionFeedbackTrigger += 1
-    analytics.log(
-      .sharePreviewOpened(
-        clipCount: clipState.clips.count,
-        estimatedDuration: estimatedOutputDuration
-      )
-    )
     lastPublishedPreviewInputs = previewInputs
     isShowingMontagePreview = true
   }
@@ -794,15 +699,6 @@ final class ShareExtensionViewModel: ObservableObject {
     errorMessage = nil
     refreshSessionHeartbeat()
     selectionFeedbackTrigger += 1
-
-    analytics.log(
-      .shareAutoTrimToggled(
-        isEnabledForMerge: isEnabled,
-        clipCount: clipState.clips.count,
-        autoTrimInterval: autoTrimInterval
-      )
-    )
-    recordActiveWarningsIfNeeded()
   }
 
   func toggleAutoTrimForMerge() {
@@ -847,17 +743,9 @@ final class ShareExtensionViewModel: ObservableObject {
     refreshSessionHeartbeat()
     selectionFeedbackTrigger += 1
 
-    analytics.log(
-      .shareHighlightModeChanged(
-        mode: mode,
-        clipCount: clipState.clips.count
-      )
-    )
-
     guard mode.isEnabled else {
       cancelHighlightAnalysis()
       clipState.clearAllHighlightTrims()
-      recordActiveWarningsIfNeeded()
       return nil
     }
 
@@ -891,13 +779,6 @@ final class ShareExtensionViewModel: ObservableObject {
     errorMessage = nil
     refreshSessionHeartbeat()
     selectionFeedbackTrigger += 1
-
-    analytics.log(
-      .shareBackgroundMusicChanged(
-        selection: selection.analyticsValue,
-        clipCount: clipState.clips.count
-      )
-    )
   }
 
   func presentAudioFilePicker() {
@@ -957,12 +838,6 @@ final class ShareExtensionViewModel: ObservableObject {
         )
         self.refreshSessionHeartbeat()
         self.selectionFeedbackTrigger += 1
-        self.analytics.log(
-          .shareBackgroundMusicChanged(
-            selection: "custom_file",
-            clipCount: self.clipState.clips.count
-          )
-        )
       } catch is CancellationError {
         if let self, self.activeAudioImportToken == token {
           self.audioImportTask = nil
@@ -975,12 +850,6 @@ final class ShareExtensionViewModel: ObservableObject {
           self.audioImportTask = nil
           self.isImportingAudioFile = false
           self.errorMessage = error.localizedDescription
-          self.analytics.log(
-            .shareLoadFailed(
-              source: .audioFilePicker,
-              errorCategory: AnalyticsErrorClassifier.category(for: error)
-            )
-          )
         }
       }
     }
@@ -1023,19 +892,11 @@ final class ShareExtensionViewModel: ObservableObject {
       refreshSessionHeartbeat()
       selectionFeedbackTrigger += 1
 
-      analytics.log(
-        .sharePresetSelected(
-          isNone: true,
-          clipCount: clipState.clips.count
-        )
-      )
-
       if settings.highlightMode.isEnabled {
         return scheduleHighlightAnalysisIfNeeded(for: settings.highlightMode)
       } else {
         cancelHighlightAnalysis()
         clipState.clearAllHighlightTrims()
-        recordActiveWarningsIfNeeded()
         return nil
       }
     }
@@ -1062,19 +923,11 @@ final class ShareExtensionViewModel: ObservableObject {
     refreshSessionHeartbeat()
     selectionFeedbackTrigger += 1
 
-    analytics.log(
-      .sharePresetSelected(
-        isNone: false,
-        clipCount: clipState.clips.count
-      )
-    )
-
     if preset.highlightMode.isEnabled {
       return scheduleHighlightAnalysisIfNeeded(for: preset.highlightMode)
     } else {
       cancelHighlightAnalysis()
       clipState.clearAllHighlightTrims()
-      recordActiveWarningsIfNeeded()
       return nil
     }
   }
@@ -1145,7 +998,6 @@ final class ShareExtensionViewModel: ObservableObject {
         let loaded = self.clampLoadedClips(loadedClips, limit: self.remainingClipCapacity)
 
         if !loaded.isEmpty {
-          let hadHeavyTrimBefore = self.clipState.trimAudit(for: self.configuration) != nil
           self.recordSelectionOrderRanks(for: loaded)
           self.recordCheckedClips(
             loaded,
@@ -1161,19 +1013,7 @@ final class ShareExtensionViewModel: ObservableObject {
             _ = self.scheduleHighlightAnalysisIfNeeded(for: self.highlightModeForMerge)
           }
 
-          self.addedClipsTotalCount += loaded.count
           self.selectionFeedbackTrigger += 1
-
-          let hasHeavyTrimAfter = self.clipState.trimAudit(for: self.configuration) != nil
-          let resolvedHeavyTrim = hadHeavyTrimBefore && !hasHeavyTrimAfter
-          self.analytics.log(
-            .shareVideosAdded(
-              addedClipCount: loaded.count,
-              totalClipCount: self.clipState.clips.count,
-              resolvedHeavyTrim: resolvedHeavyTrim
-            )
-          )
-          self.recordActiveWarningsIfNeeded()
         }
       } catch is CancellationError {
         if let self, self.activeAddClipsToken == token {
@@ -1184,12 +1024,6 @@ final class ShareExtensionViewModel: ObservableObject {
       } catch {
         if let self, !self.hasFinalizedSession, self.activeAddClipsToken == token {
           self.errorMessage = error.localizedDescription
-          self.analytics.log(
-            .shareLoadFailed(
-              source: .addVideoPicker,
-              errorCategory: AnalyticsErrorClassifier.category(for: error)
-            )
-          )
         }
       }
 
@@ -1206,44 +1040,16 @@ final class ShareExtensionViewModel: ObservableObject {
       return
     }
 
-    let previousIDs = clipState.clips.map(\.id)
-    let preConfig = configuration
-    let hadMismatchBefore = clipState.orientationAudit?.hasMismatches ?? false
-    let hadHeavyTrimBefore = clipState.trimAudit(for: preConfig) != nil
-
     clipState.reorder(to: orderedIDs)
     errorMessage = nil
     refreshSessionHeartbeat()
     selectionFeedbackTrigger += 1
-
-    if clipState.clips.map(\.id) != previousIDs {
-      reorderActionCount += 1
-      let postConfig = configuration
-      let hasMismatchAfter = clipState.orientationAudit?.hasMismatches ?? false
-      let hasHeavyTrimAfter = clipState.trimAudit(for: postConfig) != nil
-
-      analytics.log(
-        .shareClipsReordered(
-          clipCount: clipState.clips.count,
-          resolvedOrientationMismatch: hadMismatchBefore && !hasMismatchAfter,
-          resolvedHeavyTrim: hadHeavyTrimBefore && !hasHeavyTrimAfter
-        )
-      )
-      recordActiveWarningsIfNeeded()
-    }
   }
 
   func removeClip(withID id: UUID) {
     guard !isInteractionDisabled, !hasFinalizedSession else {
       return
     }
-
-    let preConfig = configuration
-    let preOrientationAudit = clipState.orientationAudit
-    let hadMismatchBefore = preOrientationAudit?.hasMismatches ?? false
-    let wasOrientationMismatched = preOrientationAudit?.mismatchedClipIDs.contains(id) ?? false
-    let wasHeavilyTrimmed =
-      clipState.trimImpacts(for: preConfig).first(where: { $0.clipID == id })?.isHeavyTrim ?? false
 
     guard let removedClip = clipState.removeClip(withID: id) else {
       return
@@ -1252,22 +1058,10 @@ final class ShareExtensionViewModel: ObservableObject {
     highlightProfilesByClipID.removeValue(forKey: id)
     analyzingHighlightClipIDs.remove(id)
     selectionOrderRankByClipID.removeValue(forKey: id)
-    removeActionCount += 1
     errorMessage = nil
     engine.cleanupTemporaryFile(for: removedClip)
     refreshSessionHeartbeat()
     selectionFeedbackTrigger += 1
-
-    let hasMismatchAfter = clipState.orientationAudit?.hasMismatches ?? false
-    analytics.log(
-      .shareClipRemoved(
-        remainingClipCount: clipState.clips.count,
-        wasOrientationMismatched: wasOrientationMismatched,
-        wasHeavilyTrimmed: wasHeavilyTrimmed,
-        resolvedOrientationMismatch: hadMismatchBefore && !hasMismatchAfter
-      )
-    )
-    recordActiveWarningsIfNeeded()
   }
 
   func toggleMuteClip(withID id: UUID) {
@@ -1275,22 +1069,13 @@ final class ShareExtensionViewModel: ObservableObject {
       return
     }
 
-    guard let isMuted = clipState.toggleMute(forClipWithID: id) else {
+    guard clipState.toggleMute(forClipWithID: id) != nil else {
       return
     }
 
     errorMessage = nil
     refreshSessionHeartbeat()
     selectionFeedbackTrigger += 1
-
-    let mutedCount = clipState.clips.filter(\.isMuted).count
-    analytics.log(
-      .shareClipMuteToggled(
-        isMuted: isMuted,
-        mutedClipCount: mutedCount,
-        clipCount: clipState.clips.count
-      )
-    )
   }
 
   func presentClipTrim(forClipWithID id: UUID) {
@@ -1333,23 +1118,6 @@ final class ShareExtensionViewModel: ObservableObject {
     errorMessage = nil
     refreshSessionHeartbeat()
     selectionFeedbackTrigger += 1
-
-    let isReset: Bool
-    if updatedClip.manualTrimRange == nil {
-      isReset = true
-    } else {
-      isReset = false
-    }
-
-    let trimmedCount = clipState.clips.filter(\.isManuallyTrimmed).count
-    analytics.log(
-      .shareClipTrimmed(
-        isReset: isReset,
-        trimmedClipCount: trimmedCount,
-        clipCount: clipState.clips.count
-      )
-    )
-    recordActiveWarningsIfNeeded()
   }
 
   func resetManualTrim(forClipWithID id: UUID) {
@@ -1378,19 +1146,8 @@ final class ShareExtensionViewModel: ObservableObject {
     let preRemovedClipIDs = Set(
       preTrimAudit?.heavilyTrimmedClips.filter(\.isCompletelyRemoved).map(\.clipID) ?? []
     )
-    let baseAutoTrimEnabled = selectedPreset?.autoTrimEnabled ?? settings.autoTrimEnabled
-    let isAutoTrimSkippedOverride = baseAutoTrimEnabled && !isAutoTrimEnabledForMerge
-
     errorMessage = nil
     mergePhase = .preparing
-
-    if !requiresSaveTimeSloMoPreparation {
-      logMergeStarted(
-        for: initialClips,
-        configuration: config,
-        isAutoTrimSkippedOverride: isAutoTrimSkippedOverride
-      )
-    }
 
     activeMergeToken += 1
     let token = activeMergeToken
@@ -1450,7 +1207,6 @@ final class ShareExtensionViewModel: ObservableObject {
           if !self.clipState.canSave(with: config) {
             self.activeMergeToken += 1
             self.mergePhase = nil
-            self.recordActiveWarningsIfNeeded()
             return
           }
 
@@ -1472,17 +1228,11 @@ final class ShareExtensionViewModel: ObservableObject {
             if surfacedSingleClipWarning || surfacedMultiClipHeavyWarning {
               self.activeMergeToken += 1
               self.mergePhase = nil
-              self.recordActiveWarningsIfNeeded()
               return
             }
           }
 
           mergeClips = self.clipState.clips
-          self.logMergeStarted(
-            for: mergeClips,
-            configuration: config,
-            isAutoTrimSkippedOverride: isAutoTrimSkippedOverride
-          )
         } catch is CancellationError {
           self.clearMergePhaseIfActive(for: token)
           return
@@ -1495,20 +1245,6 @@ final class ShareExtensionViewModel: ObservableObject {
             self.syncUnresolvedHighFrameRateSingleClipFlag()
             self.mergePhase = nil
             self.errorMessage = error.localizedDescription
-            self.logMergeStarted(
-              for: initialClips,
-              configuration: config,
-              isAutoTrimSkippedOverride: isAutoTrimSkippedOverride
-            )
-            let failedMode = MergeAnalyticsMode.classify(clipCount: initialClips.count)
-            self.analytics.log(
-              .mergeFailed(
-                mode: failedMode,
-                clipCount: initialClips.count,
-                configuration: config,
-                errorCategory: AnalyticsErrorClassifier.category(for: error)
-              )
-            )
           }
 
           return
@@ -1516,8 +1252,6 @@ final class ShareExtensionViewModel: ObservableObject {
       }
 
       let allLoadedClips = self.clipState.allLoadedClips
-      let mergeMode = MergeAnalyticsMode.classify(clipCount: mergeClips.count)
-      let hasOrientationMismatch = self.clipState.orientationAudit?.hasMismatches ?? false
 
       do {
         let result = try await self.engine.mergeAndSave(
@@ -1541,7 +1275,7 @@ final class ShareExtensionViewModel: ObservableObject {
         if config.deleteSourceClipsAfterMerge, !result.sourceAssetIdentifiers.isEmpty {
           self.mergePhase = .cleaningUp
           do {
-            let cleanupResult = try await self.engine.performSourceAssetCleanup(
+            _ = try await self.engine.performSourceAssetCleanup(
               localIdentifiers: result.sourceAssetIdentifiers
             )
             guard !Task.isCancelled, !self.hasFinalizedSession else {
@@ -1550,27 +1284,6 @@ final class ShareExtensionViewModel: ObservableObject {
               }
 
               return
-            }
-
-            switch cleanupResult {
-            case .deleted(let deletedCount):
-              self.analytics.log(
-                .sourceCleanupPrompted(
-                  outcome: .confirmed,
-                  sourceClipCount: deletedCount
-                )
-              )
-
-            case .declined(let promptedCount):
-              self.analytics.log(
-                .sourceCleanupPrompted(
-                  outcome: .declined,
-                  sourceClipCount: promptedCount
-                )
-              )
-
-            case .skippedNoDeletableAssets:
-              break
             }
           } catch is CancellationError {
             if self.mergePhase == .cleaningUp {
@@ -1586,44 +1299,12 @@ final class ShareExtensionViewModel: ObservableObject {
 
               return
             }
-
-            self.analytics.log(
-              .sourceCleanupPrompted(
-                outcome: .error,
-                sourceClipCount: result.sourceAssetIdentifiers.count
-              )
-            )
           }
         }
 
         guard !Task.isCancelled, !self.hasFinalizedSession else {
           return
         }
-
-        self.analytics.log(
-          .mergeCompleted(
-            MergeCompletedPayload(
-              mode: mergeMode,
-              clipCount: mergeClips.count,
-              outputDuration: result.outputDuration,
-              trimmedDuration: result.trimmedDuration,
-              configuration: config,
-              isAutoTrimSkippedOverride: isAutoTrimSkippedOverride,
-              exportPreset: result.exportPreset,
-              wasPassthroughEligible: result.wasPassthroughEligible,
-              usedFallbackPreset: result.usedFallbackPreset,
-              exportDurationMilliseconds: result.exportDurationMilliseconds,
-              preservedCreationDate: result.preservedCreationDate,
-              preservedLocation: result.preservedLocation,
-              matchedPhotoAssetsCount: result.sourceAssetIdentifiers.count,
-              hadOrientationMismatch: hasOrientationMismatch,
-              reorderedCount: self.reorderActionCount,
-              removedCount: self.removeActionCount,
-              addedClipsCount: self.addedClipsTotalCount,
-              manuallyTrimmedClipCount: mergeClips.filter(\.isManuallyTrimmed).count
-            )
-          )
-        )
 
         self.settings.recordCompletedMerge()
         self.hasFinalizedSession = true
@@ -1661,14 +1342,6 @@ final class ShareExtensionViewModel: ObservableObject {
           self.activeMergeToken += 1
           self.mergePhase = nil
           self.errorMessage = error.localizedDescription
-          self.analytics.log(
-            .mergeFailed(
-              mode: mergeMode,
-              clipCount: mergeClips.count,
-              configuration: config,
-              errorCategory: AnalyticsErrorClassifier.category(for: error)
-            )
-          )
         }
       }
     }
@@ -1918,7 +1591,6 @@ final class ShareExtensionViewModel: ObservableObject {
         }
 
         self.syncUnresolvedHighFrameRateSingleClipFlag()
-        self.recordActiveWarningsIfNeeded()
       } catch {
         guard let self, self.activeForegroundResolutionToken == token else {
           return
@@ -1990,57 +1662,12 @@ final class ShareExtensionViewModel: ObservableObject {
     }
   }
 
-  private func logMergeStarted(
-    for clips: [ClipItem],
-    configuration: MergeConfiguration,
-    isAutoTrimSkippedOverride: Bool
-  ) {
-    let mergeMode = MergeAnalyticsMode.classify(clipCount: clips.count)
-    let hasOrientationMismatch = clipState.orientationAudit?.hasMismatches ?? false
-    let hasHeavyTrimWarning = clipState.trimAudit(for: configuration) != nil
-    let estimatedDuration = configuration.estimatedOutputDuration(
-      forMediaDurations: clips.map(\.mediaDuration)
-    )
-    analytics.log(
-      .mergeStarted(
-        MergeStartedPayload(
-          mode: mergeMode,
-          clipCount: clips.count,
-          estimatedOutputDuration: estimatedDuration,
-          configuration: configuration,
-          isAutoTrimSkippedOverride: isAutoTrimSkippedOverride,
-          hasOrientationMismatch: hasOrientationMismatch,
-          hasHeavyTrimWarning: hasHeavyTrimWarning,
-          manuallyTrimmedClipCount: clips.filter(\.isManuallyTrimmed).count,
-          usedPreset: selectedPreset != nil
-        )
-      )
-    )
-  }
-
   @discardableResult
   private func finalizeDismissedSessionIfNeeded() -> Bool {
-    let wasMerging = isMerging
-    let currentCanSave = canSave
     var didFinalize = false
     if !hasFinalizedSession, !isCompleted {
       hasFinalizedSession = true
       didFinalize = true
-      analytics.log(
-        .shareDismissed(
-          ShareDismissedPayload(
-            clipCount: clipState.clips.count,
-            initialClipCount: initialLoadedClipCount,
-            wasMerging: wasMerging,
-            canSave: currentCanSave,
-            hadOrientationWarning: everHadOrientationWarning,
-            hadHeavyTrimWarning: everHadHeavyTrimWarning,
-            reorderedCount: reorderActionCount,
-            removedCount: removeActionCount,
-            addedClipsCount: addedClipsTotalCount
-          )
-        )
-      )
     }
 
     cancelActiveTasks()
@@ -2126,7 +1753,6 @@ final class ShareExtensionViewModel: ObservableObject {
 
     if !immediateTrims.isEmpty {
       clipState.applyHighlightTrims(immediateTrims)
-      recordActiveWarningsIfNeeded()
     }
 
     guard !clipsNeedingAnalysis.isEmpty else {
@@ -2179,7 +1805,6 @@ final class ShareExtensionViewModel: ObservableObject {
 
       self.highlightAnalysisTask = nil
       self.isAnalyzingHighlights = false
-      self.recordActiveWarningsIfNeeded()
     }
     highlightAnalysisTask = task
     return task
@@ -2271,33 +1896,5 @@ final class ShareExtensionViewModel: ObservableObject {
 
     activeMergeToken += 1
     mergePhase = nil
-  }
-
-  private func recordActiveWarningsIfNeeded() {
-    let currentConfig = configuration
-    let activeBanners = clipState.warningBanners(for: currentConfig)
-    let mismatchCount = clipState.orientationAudit?.mismatchCount ?? 0
-    let completelyRemovedCount =
-      clipState.trimAudit(for: currentConfig)?.completelyRemovedCount ?? 0
-
-    for banner in activeBanners {
-      if banner.kind == .orientation {
-        everHadOrientationWarning = true
-      } else if banner.kind == .heavyTrim {
-        everHadHeavyTrimWarning = true
-      }
-
-      if !loggedWarningKinds.contains(banner.kind) {
-        loggedWarningKinds.insert(banner.kind)
-        analytics.log(
-          .shareWarningShown(
-            kind: banner.kind,
-            clipCount: clipState.clips.count,
-            mismatchCount: mismatchCount,
-            completelyRemovedCount: completelyRemovedCount
-          )
-        )
-      }
-    }
   }
 }

@@ -200,16 +200,11 @@ audio live in an App Group folder excluded from iCloud backups, and Montage dele
 automatically when a save finishes or the sheet closes. Selecting clips uses Apple's system
 `PHPickerViewController`, so Montage only asks for Photo Library permission when saving.
 
-Montage has no user accounts, account or media servers, ads, or advertising identifiers, and it
-never collects your videos, Live Photos, photos, audio, thumbnails, filenames, capture timestamps,
-or GPS coordinates. It uses Google Analytics for Firebase (`FirebaseAnalyticsCore`, linked without
-IDFA or cross-app tracking) for unlinked usage and diagnostic telemetry such as preference choices,
-clip counts, rounded durations, export preset tier, and sanitized error codes. Share Extension
-events go through the open-source, stateless, App Check-authenticated relay in [`relay/`](relay),
-which truncates IPs to `/24` or `/48`, stores no IP or payload logs, and falls back to a local App
-Group queue if delivery fails. Because the app is open source under the MIT License, you can inspect
-every PhotoKit query, media pipeline step, relay rule, and analytics event in this repository. Read
-the [Privacy Policy](PRIVACY.md) for full details.
+Montage has no user accounts, servers, ads, third-party analytics SDKs, or advertising identifiers,
+and it collects no personal information, usage telemetry, crash reports, videos, Live Photos,
+photos, audio, thumbnails, filenames, capture timestamps, or GPS coordinates. Because the app is
+open source under the MIT License, you can inspect every PhotoKit query and media pipeline step
+directly in this repository. Read the [Privacy Policy](PRIVACY.md) for full details.
 
 ## Contributing
 

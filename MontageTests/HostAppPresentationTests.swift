@@ -139,17 +139,17 @@ struct HostAppPresentationTests {
     }
   }
 
-  @Test("PrivacyPolicyView describes local processing, anonymous analytics, and links to source repository")
+  @Test("PrivacyPolicyView describes local processing, no data collection, and links to source repository")
   func privacyPolicyContentIsComplete() {
     let text = PrivacyPolicyView.policyText
     #expect(!text.isEmpty)
     #expect(text.contains("Local Processing and On-Device Storage"))
     #expect(text.contains("Photo Library Access"))
     #expect(text.contains("PHPickerViewController"))
-    #expect(text.contains("Anonymous Usage Analytics"))
-    #expect(text.contains("Google Analytics for Firebase"))
-    #expect(text.contains("app-instance identifier"))
-    #expect(text.contains("https://policies.google.com/privacy"))
+    #expect(text.contains("No Data Collection or Third-Party Tracking"))
+    #expect(text.contains("External Links"))
+    #expect(!text.contains("Google Analytics"))
+    #expect(!text.contains("Firebase"))
     #expect(text.contains(HostAppContent.githubURL.absoluteString))
     #expect(text.contains(HostAppContent.issuesURL.absoluteString))
   }
@@ -244,9 +244,9 @@ struct HostAppPresentationTests {
     )
   }
 
-  @Test("Rating prompt card and About Rate on the App Store actions dismiss prompt, log analytics, and return write-review URL")
+  @Test("Rating prompt card and About Rate on the App Store actions dismiss prompt and return write-review URL")
   @MainActor
-  func ratingActionsDismissPromptAndLogAnalytics() {
+  func ratingActionsDismissPromptAndReturnWriteReviewURL() {
     let suiteA = "com.sareshwala.faraaz.montage.tests.host.rate.\(UUID().uuidString)"
     let defaultsA = UserDefaults(suiteName: suiteA)!
     defaultsA.removePersistentDomain(forName: suiteA)
@@ -260,20 +260,10 @@ struct HostAppPresentationTests {
     _ = settingsA.recordCompletedMerge()
     #expect(settingsA.shouldShowRatingPrompt == true)
 
-    let recorderA = LockedRecorder<AnalyticsEvent>()
-    let loggerA = HostPresentationAnalyticsLogger(recorder: recorderA)
-    let cardReviewURL = ContentView.handleRatingPromptRateTap(
-      settings: settingsA,
-      analytics: loggerA
-    )
+    let cardReviewURL = ContentView.handleRatingPromptRateTap(settings: settingsA)
     #expect(cardReviewURL == HostAppContent.writeReviewURL)
     #expect(settingsA.shouldShowRatingPrompt == false)
     #expect(settingsA.isRatingPromptDismissed == true)
-    #expect(
-      recorderA.snapshot() == [
-        .ratingPromptAction(action: .rateTapped, completedMergeCount: 3)
-      ]
-    )
 
     let suiteB = "com.sareshwala.faraaz.montage.tests.host.dismiss.\(UUID().uuidString)"
     let defaultsB = UserDefaults(suiteName: suiteB)!
@@ -287,15 +277,8 @@ struct HostAppPresentationTests {
       _ = settingsB.recordCompletedMerge()
     }
 
-    let recorderB = LockedRecorder<AnalyticsEvent>()
-    let loggerB = HostPresentationAnalyticsLogger(recorder: recorderB)
-    ContentView.handleRatingPromptDismiss(settings: settingsB, analytics: loggerB)
+    ContentView.handleRatingPromptDismiss(settings: settingsB)
     #expect(settingsB.shouldShowRatingPrompt == false)
-    #expect(
-      recorderB.snapshot() == [
-        .ratingPromptAction(action: .dismissed, completedMergeCount: 4)
-      ]
-    )
 
     let suiteC = "com.sareshwala.faraaz.montage.tests.host.about.\(UUID().uuidString)"
     let defaultsC = UserDefaults(suiteName: suiteC)!
@@ -305,12 +288,7 @@ struct HostAppPresentationTests {
     }
 
     let settingsC = AppSettings(defaults: defaultsC)
-    let recorderC = LockedRecorder<AnalyticsEvent>()
-    let loggerC = HostPresentationAnalyticsLogger(recorder: recorderC)
-    let aboutReviewURL = ContentView.handleAboutRateAppTap(
-      settings: settingsC,
-      analytics: loggerC
-    )
+    let aboutReviewURL = ContentView.handleAboutRateAppTap(settings: settingsC)
     #expect(aboutReviewURL == HostAppContent.writeReviewURL)
     #expect(settingsC.isRatingPromptDismissed == true)
     for _ in 0..<3 {
@@ -318,7 +296,6 @@ struct HostAppPresentationTests {
     }
 
     #expect(settingsC.shouldShowRatingPrompt == false)
-    #expect(recorderC.snapshot() == [.aboutActionTapped(.rateApp)])
   }
 
   @Test("Host app views host cleanly in UIHostingController")
@@ -347,16 +324,6 @@ struct HostAppPresentationTests {
     expectRendersSafely(PrivacyPolicyView(), in: CGSize(width: 390, height: 844))
     expectRendersSafely(Form { OtherAppsView() }, in: CGSize(width: 390, height: 400))
   }
-}
-
-private struct HostPresentationAnalyticsLogger: AnalyticsLogging {
-  let recorder: LockedRecorder<AnalyticsEvent>
-
-  func log(_ event: AnalyticsEvent) {
-    recorder.record(event)
-  }
-
-  func setUserProperty(_ property: AnalyticsUserProperty) {}
 }
 
 private final class BundleToken {}

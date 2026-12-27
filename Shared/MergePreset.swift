@@ -78,18 +78,6 @@ public nonisolated enum PresetMusicSelection: Sendable, Equatable, Codable {
     }
   }
 
-  /// Low-cardinality identifier safe for analytics (never logs user filenames).
-  public var analyticsValue: String {
-    switch self {
-    case .none:
-      return "none"
-    case .builtIn(let mood):
-      return mood.rawValue
-    case .customFile:
-      return "custom_file"
-    }
-  }
-
   /// Relative filename stored in `MontagePresetAudio/` when this selection references custom audio.
   public var customRelativeFilename: String? {
     if case .customFile(let filename, _) = self {
