@@ -41,9 +41,10 @@ Repo-root-relative specs, defaults, rationale, and file maps (`AGENTS.md §2–�
   empty load) + **Close**.
 - **Preview, trim, mute:** `UIContextMenuConfiguration` (outside drag handles) zooms thumbnail to
   `.dark` `320x460pt`-capped `ClipPreviewViewController` (`AVQueuePlayer` + `AVPlayerLooper` +
-  `AVPlayerLayer`, `1.0s` buffer, `0.12s` fade-in, Slo-Mo `§2`, Ken Burns `§10`, active trim loop,
-  immediate teardown): **Trim Clip…** (disabled if `untrimmedDuration <= 1.01s`; `ClipTrimView`
-  seeds `activeTrimRange`—inheriting `highlightTrimRange`—`ClipTrimTrack`, `<= 8` `120x120` thumbs,
+  `AVPlayerLayer`, `1.0s` buffer, `0.12s` fade-in, Slo-Mo `§2`, Ken Burns `§10`,
+  `sourceVideoTimeRange`-anchored active/untrimmed loop, immediate teardown): **Trim Clip…**
+  (disabled if `untrimmedDuration <= 1.01s`; `sourceVideoTimeRange`-anchored `ClipTrimView` seeds
+  `activeTrimRange`—inheriting `highlightTrimRange`—`ClipTrimTrack`, `<= 8` `120x120` thumbs,
   `1.0s` min, tenths, VoiceOver `0.5s` steps, coalesced seeks, **Reset Trim**; kept duration becomes
   headline + `0:XX–0:YY` scissors badge or tenths `0:XX.X–0:YY.Y`), **Reset Trim**, **Speed**
   submenu (`1×`, `1.5×`, `2×`; `ClipSpeed`, `SystemSymbolCompatibility.playbackSpeed`, `1×` hides

@@ -63,6 +63,7 @@ final class ClipPreviewViewController: UIViewController {
   private let playerView = PlayerLayerView()
   private var queuePlayer: AVQueuePlayer?
   private var playerLooper: AVPlayerLooper?
+  private(set) var activeLoopTimeRange: CMTimeRange?
   private var preparationTask: Task<Void, Never>?
   private var readyForDisplayObservation: NSKeyValueObservation?
   private var isPlaybackRequested = false
@@ -205,20 +206,98 @@ final class ClipPreviewViewController: UIViewController {
     queuePlayer?.pause()
     playerLooper?.disableLooping()
     playerLooper = nil
+    activeLoopTimeRange = nil
 
     queuePlayer?.removeAllItems()
     queuePlayer = nil
   }
 
-  /// Builds a playable `AVAsset` for `clip`, preserving PhotoKit Slo-Mo speed ramps and per-clip
-  /// playback speed via a lightweight time-scaled `AVComposition` and falling back to a
-  /// zero-overhead `AVURLAsset` otherwise.
-  nonisolated static func makePreviewAsset(for clip: ClipItem) async -> AVAsset {
-    let sourceAsset = AVURLAsset(url: clip.fileURL)
-    guard clip.hasTimeScaling || clip.isSpedUp else {
-      return sourceAsset
+  nonisolated static func resolveSourceVideoTimeRange(
+    for clip: ClipItem,
+    in sourceAsset: AVAsset
+  ) async -> CMTimeRange? {
+    if Task.isCancelled {
+      return nil
     }
 
+    guard let sourceVideoTrack = try? await sourceAsset.loadTracks(withMediaType: .video).first
+    else {
+      return nil
+    }
+
+    if Task.isCancelled {
+      return nil
+    }
+
+    async let assetDurationTask = sourceAsset.load(.duration)
+    async let rawVideoRangeTask = sourceVideoTrack.load(.timeRange)
+    async let videoSegmentsTask = sourceVideoTrack.load(.segments)
+    if let assetDuration = try? await assetDurationTask,
+      let rawVideoRange = try? await rawVideoRangeTask
+    {
+      let videoSegments = (try? await videoSegmentsTask) ?? []
+      return VideoMergeEngine.resolvedVideoTimeRange(
+        for: clip,
+        trackTimeRange: rawVideoRange,
+        segments: videoSegments,
+        assetDuration: assetDuration
+      ) ?? rawVideoRange
+    }
+
+    return try? await sourceVideoTrack.load(.timeRange)
+  }
+
+  nonisolated static func loopTimeRange(
+    for clip: ClipItem,
+    sourceRange: CMTimeRange
+  ) -> CMTimeRange? {
+    let effectiveSourceRange: CMTimeRange?
+    if sourceRange.isValid,
+      sourceRange.start.isNumeric,
+      sourceRange.duration.isNumeric,
+      CMTimeCompare(sourceRange.duration, .zero) > 0
+    {
+      effectiveSourceRange = sourceRange
+    } else if clip.untrimmedMediaDuration.isValid,
+      clip.untrimmedMediaDuration.isNumeric,
+      CMTimeCompare(clip.untrimmedMediaDuration, .zero) > 0
+    {
+      effectiveSourceRange = CMTimeRange(start: .zero, duration: clip.untrimmedMediaDuration)
+    } else {
+      effectiveSourceRange = nil
+    }
+
+    if let activeTrim = clip.activeTrimRange {
+      let baseStart = effectiveSourceRange?.start ?? .zero
+      let trimOffset = CMTime(
+        seconds: max(0, activeTrim.start),
+        preferredTimescale: MergeConfiguration.compositionTimescale
+      )
+      let trimDuration = CMTime(
+        seconds: max(0.001, activeTrim.duration),
+        preferredTimescale: MergeConfiguration.compositionTimescale
+      )
+      let unclampedStart = CMTimeAdd(baseStart, trimOffset)
+      if let effectiveSourceRange {
+        let clampedStart = CMTimeMinimum(effectiveSourceRange.end, unclampedStart)
+        let available = CMTimeMaximum(.zero, CMTimeSubtract(effectiveSourceRange.end, clampedStart))
+        let clampedDuration = CMTimeMinimum(available, trimDuration)
+        if CMTimeCompare(clampedDuration, .zero) > 0 {
+          return CMTimeRange(start: clampedStart, duration: clampedDuration)
+        }
+      }
+
+      return CMTimeRange(start: unclampedStart, duration: trimDuration)
+    }
+
+    return effectiveSourceRange
+  }
+
+  /// Builds a playable `AVAsset` for `clip`, preserving PhotoKit Slo-Mo speed ramps, per-clip
+  /// playback speed, and non-zero `sourceVideoTimeRange` / QuickTime edit-list windows via a
+  /// lightweight `AVComposition` and falling back to a zero-overhead `AVURLAsset` otherwise.
+  nonisolated static func makePreviewAsset(for clip: ClipItem) async -> AVAsset {
+    let sourceAsset = AVURLAsset(url: clip.fileURL)
     if Task.isCancelled {
       return sourceAsset
     }
@@ -235,13 +314,15 @@ final class ClipPreviewViewController: UIViewController {
     async let assetDurationTask = sourceAsset.load(.duration)
     async let rawVideoRangeTask = sourceVideoTrack.load(.timeRange)
     async let videoSegmentsTask = sourceVideoTrack.load(.segments)
+    let loadedAssetDuration = try? await assetDurationTask
     let videoTrackRange: CMTimeRange
-    if let assetDuration = try? await assetDurationTask,
+    if let assetDuration = loadedAssetDuration,
       let rawVideoRange = try? await rawVideoRangeTask
     {
       let videoSegments = (try? await videoSegmentsTask) ?? []
       videoTrackRange =
-        VideoMergeEngine.effectiveVideoTimeRange(
+        VideoMergeEngine.resolvedVideoTimeRange(
+          for: clip,
           trackTimeRange: rawVideoRange,
           segments: videoSegments,
           assetDuration: assetDuration
@@ -274,13 +355,36 @@ final class ClipPreviewViewController: UIViewController {
       ]
     }
 
-    if !clip.isSpedUp {
-      let hasScaledSegment = clampedSegments.contains { segment in
-        return segment.isTimeScaled
-      }
-      guard hasScaledSegment else {
-        return sourceAsset
-      }
+    let hasScaledSegment = clampedSegments.contains { segment in
+      return segment.isTimeScaled
+    }
+    let hasNonZeroStart =
+      videoTrackRange.start.isValid
+      && videoTrackRange.start.isNumeric
+      && CMTimeCompare(videoTrackRange.start, .zero) > 0
+    let overhangThreshold = CMTime(
+      seconds: ClipTrimRange.boundaryTolerance,
+      preferredTimescale: MergeConfiguration.compositionTimescale
+    )
+    let hasTrailingOverhang: Bool
+    if let loadedAssetDuration,
+      loadedAssetDuration.isValid,
+      loadedAssetDuration.isNumeric,
+      CMTimeCompare(CMTimeSubtract(loadedAssetDuration, videoTrackRange.end), overhangThreshold) > 0
+    {
+      hasTrailingOverhang = true
+    } else {
+      hasTrailingOverhang = false
+    }
+
+    let needsSlicedComposition =
+      hasScaledSegment
+      || clip.isSpedUp
+      || clip.activeTrimRange != nil
+      || hasNonZeroStart
+      || hasTrailingOverhang
+    guard needsSlicedComposition else {
+      return sourceAsset
     }
 
     guard !clampedSegments.isEmpty, !Task.isCancelled else {
@@ -445,6 +549,10 @@ final class ClipPreviewViewController: UIViewController {
       cursor = segmentEnd
     }
 
+    if let compAudioTrack, compAudioTrack.segments.isEmpty {
+      composition.removeTrack(compAudioTrack)
+    }
+
     if CMTimeCompare(composition.duration, .zero) > 0 {
       return composition
     } else {
@@ -561,25 +669,74 @@ final class ClipPreviewViewController: UIViewController {
       let asset = AVURLAsset(url: clip.fileURL)
       let templateItem = AVPlayerItem(asset: asset)
       templateItem.preferredForwardBufferDuration = 1.0
-      if let activeTrim = clip.activeTrimRange {
-        let baseStart: CMTime
-        if clip.sourceVideoTimeRange.isValid {
-          baseStart = clip.sourceVideoTimeRange.start
-        } else {
-          baseStart = .zero
-        }
-
-        let loopRange = CMTimeRange(
-          start: CMTimeAdd(baseStart, CMTime(seconds: activeTrim.start, preferredTimescale: 600)),
-          duration: CMTime(seconds: activeTrim.duration, preferredTimescale: 600)
-        )
+      if let loopRange = Self.loopTimeRange(for: clip, sourceRange: clip.sourceVideoTimeRange) {
+        self.activeLoopTimeRange = loopRange
         self.playerLooper = AVPlayerLooper(
           player: player,
           templateItem: templateItem,
           timeRange: loopRange
         )
       } else {
+        self.activeLoopTimeRange = nil
         self.playerLooper = AVPlayerLooper(player: player, templateItem: templateItem)
+      }
+
+      if !clip.sourceVideoTimeRange.isValid
+        || CMTimeCompare(clip.sourceVideoTimeRange.start, .zero) <= 0
+      {
+        let clipToVerify = clip
+        let initialLoopRange = self.activeLoopTimeRange
+        preparationTask = Task { @MainActor [weak self, weak player] in
+          guard
+            let resolvedSourceRange = await Self.resolveSourceVideoTimeRange(
+              for: clipToVerify,
+              in: asset
+            ),
+            !Task.isCancelled,
+            let self,
+            let player,
+            self.queuePlayer === player,
+            let refinedLoopRange = Self.loopTimeRange(
+              for: clipToVerify,
+              sourceRange: resolvedSourceRange
+            )
+          else {
+            return
+          }
+
+          let didChangeLoopBounds: Bool
+          if let initialLoopRange {
+            let startDiff = abs(refinedLoopRange.start.seconds - initialLoopRange.start.seconds)
+            let durationDiff = abs(
+              refinedLoopRange.duration.seconds - initialLoopRange.duration.seconds
+            )
+            if startDiff > 0.01 || durationDiff > 0.01 {
+              didChangeLoopBounds = true
+            } else {
+              didChangeLoopBounds = false
+            }
+          } else {
+            didChangeLoopBounds = true
+          }
+
+          guard didChangeLoopBounds else {
+            return
+          }
+
+          self.playerLooper?.disableLooping()
+          player.removeAllItems()
+          let refinedTemplate = AVPlayerItem(asset: asset)
+          refinedTemplate.preferredForwardBufferDuration = 1.0
+          self.activeLoopTimeRange = refinedLoopRange
+          self.playerLooper = AVPlayerLooper(
+            player: player,
+            templateItem: refinedTemplate,
+            timeRange: refinedLoopRange
+          )
+          if self.isPlaybackRequested {
+            player.play()
+          }
+        }
       }
     }
   }

@@ -68,15 +68,28 @@ public nonisolated enum ClipTrimScrubberMath {
 
   public static func sampleTimes(
     count: Int = maxThumbnailCount,
-    untrimmedDuration: TimeInterval
+    untrimmedDuration: TimeInterval,
+    startOffset: CMTime = .zero
   ) -> [CMTime] {
     guard count > 0, untrimmedDuration.isFinite, untrimmedDuration > 0 else {
       return []
     }
 
+    let resolvedOffset: CMTime
+    if startOffset.isValid, startOffset.isNumeric, CMTimeCompare(startOffset, .zero) > 0 {
+      resolvedOffset = startOffset
+    } else {
+      resolvedOffset = .zero
+    }
+
     let clampedCount = min(maxThumbnailCount, count)
     if clampedCount == 1 {
-      return [CMTime(seconds: 0, preferredTimescale: MergeConfiguration.compositionTimescale)]
+      return [
+        CMTimeAdd(
+          resolvedOffset,
+          CMTime(seconds: 0, preferredTimescale: MergeConfiguration.compositionTimescale)
+        ),
+      ]
     }
 
     var times: [CMTime] = []
@@ -84,9 +97,11 @@ public nonisolated enum ClipTrimScrubberMath {
     for index in 0..<clampedCount {
       let fraction = (Double(index) + 0.5) / Double(clampedCount)
       let seconds = max(0, min(untrimmedDuration - 0.01, untrimmedDuration * fraction))
-      times.append(
-        CMTime(seconds: seconds, preferredTimescale: MergeConfiguration.compositionTimescale)
+      let localTime = CMTime(
+        seconds: seconds,
+        preferredTimescale: MergeConfiguration.compositionTimescale
       )
+      times.append(CMTimeAdd(resolvedOffset, localTime))
     }
 
     return times
@@ -116,6 +131,9 @@ final class ClipTrimViewModel: ObservableObject {
   private var wasPlayingBeforeScrub = false
   private var didModifyTrimHandles = false
   private var isStopped = false
+  private(set) var resolvedSourceStartOffset: CMTime
+  private(set) var playerTimelineOrigin: CMTime
+  private(set) var lastSeekPlayerTime: CMTime?
 
   private nonisolated let mediaTaskBox = LockedValue<Task<Void, Never>?>(nil)
   private nonisolated let thumbnailTaskBox = LockedValue<Task<Void, Never>?>(nil)
@@ -130,6 +148,22 @@ final class ClipTrimViewModel: ObservableObject {
     self.endSeconds = initialEnd
     self.playheadSeconds = initialStart
     self.playbackSpeed = clip.playbackSpeed
+    let sourceStart: CMTime
+    if clip.sourceVideoTimeRange.isValid,
+      clip.sourceVideoTimeRange.start.isNumeric,
+      CMTimeCompare(clip.sourceVideoTimeRange.start, .zero) > 0
+    {
+      sourceStart = clip.sourceVideoTimeRange.start
+    } else {
+      sourceStart = .zero
+    }
+
+    self.resolvedSourceStartOffset = sourceStart
+    if clip.hasTimeScaling {
+      self.playerTimelineOrigin = .zero
+    } else {
+      self.playerTimelineOrigin = sourceStart
+    }
   }
 
   deinit {
@@ -192,9 +226,30 @@ final class ClipTrimViewModel: ObservableObject {
       .withHighlightTrim(nil)
       .withPlaybackSpeed(.normal)
     let task = Task { @MainActor [weak self] in
+      let sourceAsset = AVURLAsset(url: untrimmedClip.fileURL)
+      let resolvedSourceRange = await ClipPreviewViewController.resolveSourceVideoTimeRange(
+        for: untrimmedClip,
+        in: sourceAsset
+      )
       let previewAsset = await ClipPreviewViewController.makePreviewAsset(for: untrimmedClip)
       guard let self, !Task.isCancelled, !self.isStopped else {
         return
+      }
+
+      if let resolvedSourceRange,
+        resolvedSourceRange.isValid,
+        resolvedSourceRange.start.isNumeric,
+        CMTimeCompare(resolvedSourceRange.start, .zero) > 0
+      {
+        self.resolvedSourceStartOffset = resolvedSourceRange.start
+      } else {
+        self.resolvedSourceStartOffset = .zero
+      }
+
+      if previewAsset is AVURLAsset {
+        self.playerTimelineOrigin = self.resolvedSourceStartOffset
+      } else {
+        self.playerTimelineOrigin = .zero
       }
 
       self.installPlayer(for: previewAsset)
@@ -370,12 +425,71 @@ final class ClipTrimViewModel: ObservableObject {
     isPlaying = true
   }
 
-  private func handlePlaybackTick(_ time: CMTime) {
+  func playerTime(forClipOffset seconds: TimeInterval) -> CMTime {
+    let clampedSeconds = max(0, min(untrimmedDuration, seconds))
+    let localTime = CMTime(
+      seconds: clampedSeconds,
+      preferredTimescale: MergeConfiguration.compositionTimescale
+    )
+    return CMTimeAdd(playerTimelineOrigin, localTime)
+  }
+
+  func clipOffset(forPlayerTime time: CMTime) -> TimeInterval {
+    let relativeSeconds = CMTimeSubtract(time, playerTimelineOrigin).seconds
+    return max(0, min(untrimmedDuration, relativeSeconds))
+  }
+
+  func sourceMediaTime(forClipOffset seconds: TimeInterval) -> CMTime {
+    let clampedSeconds = max(0, min(untrimmedDuration, seconds))
+    if let segments = clip.scaledSegments, !segments.isEmpty {
+      var targetCursor: TimeInterval = 0
+      for segment in segments {
+        let segmentSource = max(0, segment.sourceRange.duration.seconds)
+        let segmentTarget = max(0, segment.targetDuration.seconds)
+        guard segmentSource > 0, segmentTarget > 0 else {
+          continue
+        }
+
+        if clampedSeconds <= targetCursor + segmentTarget {
+          let fraction = max(0, min(1, (clampedSeconds - targetCursor) / segmentTarget))
+          let sourceSeconds = max(0, segment.sourceRange.start.seconds) + (segmentSource * fraction)
+          return CMTime(
+            seconds: sourceSeconds,
+            preferredTimescale: MergeConfiguration.compositionTimescale
+          )
+        }
+
+        targetCursor += segmentTarget
+      }
+
+      if let lastSegment = segments.last {
+        return lastSegment.sourceRange.end
+      }
+    }
+
+    let localTime = CMTime(
+      seconds: clampedSeconds,
+      preferredTimescale: MergeConfiguration.compositionTimescale
+    )
+    return CMTimeAdd(resolvedSourceStartOffset, localTime)
+  }
+
+  var filmstripSourceTimes: [CMTime] {
+    let localSamples = ClipTrimScrubberMath.sampleTimes(
+      count: ClipTrimScrubberMath.maxThumbnailCount,
+      untrimmedDuration: untrimmedDuration
+    )
+    return localSamples.map { sample in
+      return sourceMediaTime(forClipOffset: sample.seconds)
+    }
+  }
+
+  func handlePlaybackTick(_ time: CMTime) {
     guard !isStopped, !isScrubbing, time.isValid, time.isNumeric else {
       return
     }
 
-    let seconds = max(0, min(untrimmedDuration, time.seconds))
+    let seconds = clipOffset(forPlayerTime: time)
     playheadSeconds = seconds
 
     if isPlaying, seconds >= endSeconds - 0.02 {
@@ -388,18 +502,18 @@ final class ClipTrimViewModel: ObservableObject {
   }
 
   private func seek(to seconds: TimeInterval) {
+    let target = playerTime(forClipOffset: seconds)
+    lastSeekPlayerTime = target
     guard let player else {
       return
     }
 
-    let target = CMTime(
-      seconds: max(0, min(untrimmedDuration, seconds)),
-      preferredTimescale: MergeConfiguration.compositionTimescale
-    )
     player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
   }
 
   private func scheduleCoalescedSeek(to seconds: TimeInterval) {
+    let target = playerTime(forClipOffset: seconds)
+    lastSeekPlayerTime = target
     guard let player else {
       return
     }
@@ -410,10 +524,6 @@ final class ClipTrimViewModel: ObservableObject {
     }
 
     isSeekInFlight = true
-    let target = CMTime(
-      seconds: max(0, min(untrimmedDuration, seconds)),
-      preferredTimescale: MergeConfiguration.compositionTimescale
-    )
     player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
       Task { @MainActor [weak self] in
         guard let self, !self.isStopped else {
@@ -432,7 +542,8 @@ final class ClipTrimViewModel: ObservableObject {
   private func startThumbnailGeneration(for asset: AVAsset) {
     let times = ClipTrimScrubberMath.sampleTimes(
       count: ClipTrimScrubberMath.maxThumbnailCount,
-      untrimmedDuration: untrimmedDuration
+      untrimmedDuration: untrimmedDuration,
+      startOffset: playerTimelineOrigin
     )
     guard !times.isEmpty else {
       return

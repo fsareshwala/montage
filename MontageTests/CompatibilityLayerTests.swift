@@ -972,6 +972,227 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     #expect(fellBackToURLAssetOnCancel == true)
   }
 
+  @Test("ClipPreviewViewController, ClipTrimViewModel, and VideoMergeEngine align preview, filmstrip, seeks, loop ticks, and export on non-zero sourceVideoTimeRange.start clips")
+  @MainActor
+  func nonZeroSourceVideoTimeRangeAlignsPreviewScrubberAndExport() async throws {
+    let tempDir = try TestVideoFixtureFactory.makeTempDirectory(named: "OffsetSourceRangeTests")
+    defer {
+      try? FileManager.default.removeItem(at: tempDir)
+    }
+
+    // Build a QuickTime edit-list .mov with:
+    // - [0.0s ..< 2.0s] empty video lead-in
+    // - [2.0s ..< 4.0s] solid RED active video (first 2.0s of active clip)
+    // - [4.0s ..< 6.0s] solid GREEN active video (last 2.0s of active clip)
+    // - [0.0s ..< 7.0s] audio track (leaving a 1.0s trailing audio overhang past 6.0s)
+    let redURL = try await TestVideoFixtureFactory.makeVideo(
+      in: tempDir,
+      filename: "red_part.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 2.0,
+      fps: 10,
+      color: .red,
+      includeAudio: true
+    )
+    let greenURL = try await TestVideoFixtureFactory.makeVideo(
+      in: tempDir,
+      filename: "green_part.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 2.0,
+      fps: 10,
+      color: .green,
+      includeAudio: true
+    )
+    let audioCarrierURL = try await TestVideoFixtureFactory.makeVideo(
+      in: tempDir,
+      filename: "audio_carrier.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 7.0,
+      fps: 10,
+      color: .blue,
+      includeAudio: true
+    )
+
+    let redAsset = AVURLAsset(url: redURL)
+    let greenAsset = AVURLAsset(url: greenURL)
+    let audioCarrierAsset = AVURLAsset(url: audioCarrierURL)
+    let redVideo = try #require(try await redAsset.loadTracks(withMediaType: .video).first)
+    let greenVideo = try #require(try await greenAsset.loadTracks(withMediaType: .video).first)
+    let carrierAudio = try #require(
+      try await audioCarrierAsset.loadTracks(withMediaType: .audio).first
+    )
+
+    let stagedComposition = AVMutableComposition()
+    let stagedVideo = try #require(
+      stagedComposition.addMutableTrack(
+        withMediaType: .video,
+        preferredTrackID: kCMPersistentTrackID_Invalid
+      )
+    )
+    let stagedAudio = try #require(
+      stagedComposition.addMutableTrack(
+        withMediaType: .audio,
+        preferredTrackID: kCMPersistentTrackID_Invalid
+      )
+    )
+    try stagedVideo.insertTimeRange(
+      CMTimeRange(start: .zero, duration: CMTime(seconds: 2.0, preferredTimescale: 600)),
+      of: redVideo,
+      at: CMTime(seconds: 2.0, preferredTimescale: 600)
+    )
+    try stagedVideo.insertTimeRange(
+      CMTimeRange(start: .zero, duration: CMTime(seconds: 2.0, preferredTimescale: 600)),
+      of: greenVideo,
+      at: CMTime(seconds: 4.0, preferredTimescale: 600)
+    )
+    try stagedAudio.insertTimeRange(
+      CMTimeRange(start: .zero, duration: CMTime(seconds: 7.0, preferredTimescale: 600)),
+      of: carrierAudio,
+      at: .zero
+    )
+
+    let editListURL = tempDir.appendingPathComponent("edit_list_offset.mov")
+    try await VideoAssetExporter.shared.export(
+      composition: stagedComposition,
+      presetName: AVAssetExportPresetPassthrough,
+      videoComposition: nil,
+      audioMix: nil,
+      timeRange: nil,
+      outputURL: editListURL,
+      fileType: .mov,
+      onProgress: { _ in }
+    )
+
+    let engine = VideoMergeEngine()
+    let extensionItem = NSExtensionItem()
+    extensionItem.attachments = [
+      NSItemProvider(item: editListURL as NSSecureCoding, typeIdentifier: "com.apple.quicktime-movie"),
+    ]
+    let loadedClips = try await engine.loadClips(from: [extensionItem])
+    defer {
+      engine.cleanupTemporaryFiles(for: loadedClips)
+    }
+
+    let offsetClip = try #require(loadedClips.first)
+    #expect(abs(offsetClip.sourceVideoTimeRange.start.seconds - 2.0) < 0.05)
+    #expect(abs(offsetClip.untrimmedDuration - 4.0) < 0.1)
+
+    // 1. Untrimmed and trimmed ClipPreviewViewController loop bounds anchor to [2.0s ..< 6.0s]
+    // (never looping [0.0s ..< 2.0s] empty lead-in or [6.0s ..< 7.0s] trailing overhang).
+    let untrimmedPreviewController = ClipPreviewViewController(
+      clip: offsetClip,
+      containerSize: CGSize(width: 393, height: 750)
+    )
+    untrimmedPreviewController.loadViewIfNeeded()
+    let untrimmedLoopRange = try #require(untrimmedPreviewController.activeLoopTimeRange)
+    #expect(abs(untrimmedLoopRange.start.seconds - 2.0) < 0.05)
+    #expect(abs(untrimmedLoopRange.duration.seconds - 4.0) < 0.1)
+    untrimmedPreviewController.stopAndReleasePlayer()
+
+    let manualTrim = ClipTrimRange(start: 1.5, end: 3.5)
+    let trimmedOffsetClip = offsetClip.withManualTrim(manualTrim)
+    let trimmedPreviewController = ClipPreviewViewController(
+      clip: trimmedOffsetClip,
+      containerSize: CGSize(width: 393, height: 750)
+    )
+    trimmedPreviewController.loadViewIfNeeded()
+    let trimmedLoopRange = try #require(trimmedPreviewController.activeLoopTimeRange)
+    #expect(abs(trimmedLoopRange.start.seconds - 3.5) < 0.05)
+    #expect(abs(trimmedLoopRange.duration.seconds - 2.0) < 0.05)
+    trimmedPreviewController.stopAndReleasePlayer()
+
+    // Also verify makePreviewAsset across 1x, 2x, and 0.5x Slo-Mo slices [2.0s ..< 6.0s] cleanly.
+    let untrimmedPreviewAsset = await ClipPreviewViewController.makePreviewAsset(for: offsetClip)
+    let untrimmedPreviewDuration = try await untrimmedPreviewAsset.load(.duration)
+    #expect(abs(untrimmedPreviewDuration.seconds - 4.0) < 0.1)
+
+    let spedUp2xPreviewAsset = await ClipPreviewViewController.makePreviewAsset(
+      for: trimmedOffsetClip.withPlaybackSpeed(.double)
+    )
+    let spedUp2xDuration = try await spedUp2xPreviewAsset.load(.duration)
+    #expect(abs(spedUp2xDuration.seconds - 1.0) < 0.08)
+
+    let sloMoOffsetClip = offsetClip.updatingScaledSegments([
+      TimeScaledSegment(
+        sourceRange: offsetClip.sourceVideoTimeRange,
+        targetDuration: CMTime(seconds: 8.0, preferredTimescale: 600)
+      ),
+    ]).withManualTrim(ClipTrimRange(start: 3.0, end: 7.0))
+    let sloMoPreviewAsset = await ClipPreviewViewController.makePreviewAsset(for: sloMoOffsetClip)
+    let sloMoPreviewDuration = try await sloMoPreviewAsset.load(.duration)
+    #expect(abs(sloMoPreviewDuration.seconds - 4.0) < 0.1)
+
+    // 2. ClipTrimViewModel anchors filmstrip thumbnails, seeks, and periodic playback ticks to
+    // [2.0s ..< 6.0s] across 1x and 2x speeds.
+    let trimVM = ClipTrimViewModel(clip: offsetClip)
+    let sourceSampleTimes = trimVM.filmstripSourceTimes
+    #expect(sourceSampleTimes.count == 8)
+    #expect(
+      sourceSampleTimes.allSatisfy { sample in
+        return sample.seconds >= 2.0 && sample.seconds <= 6.0
+      } == true
+    )
+
+    trimVM.prepareMediaIfNeeded()
+    await pollUntilForTesting(description: "ClipTrimViewModel filmstrip thumbnails for offset clip") {
+      return trimVM.thumbnails.count == 8
+    }
+
+    let firstThumbRGB = dominantRGBForOffsetTest(in: trimVM.thumbnails[0])
+    let lastThumbRGB = dominantRGBForOffsetTest(in: trimVM.thumbnails[7])
+    #expect(firstThumbRGB.red > firstThumbRGB.green + 40)
+    #expect(lastThumbRGB.green > lastThumbRGB.red + 40)
+
+    trimVM.beginScrubbing()
+    trimVM.updateStart(1.5)
+    trimVM.updateEnd(3.5)
+    trimVM.endScrubbing()
+    trimVM.setPlaybackSpeed(.double)
+
+    #expect(abs(trimVM.sourceMediaTime(forClipOffset: trimVM.startSeconds).seconds - 3.5) < 0.05)
+    #expect(abs(trimVM.sourceMediaTime(forClipOffset: trimVM.endSeconds).seconds - 5.5) < 0.05)
+
+    // Periodic observer tick reaching endSeconds loops back to startSeconds (1.5s -> source 3.5s).
+    let loopTriggerPlayerTime = trimVM.playerTime(forClipOffset: 3.49)
+    trimVM.handlePlaybackTick(loopTriggerPlayerTime)
+    #expect(abs(trimVM.playheadSeconds - 1.5) < 0.02)
+
+    let savedManualTrim = try #require(trimVM.resolvedManualTrimRange)
+    #expect(abs(savedManualTrim.start - 1.5) < 0.02)
+    #expect(abs(savedManualTrim.end - 3.5) < 0.02)
+    trimVM.stopAndReleasePlayer()
+
+    // 3. VideoMergeEngine export of the saved ClipTrimRange [1.5, 3.5] (0.5s RED + 1.5s GREEN ->
+    // source [3.5s ..< 5.5s]) produces the exact same frames previewed in ClipTrimView.
+    let exportedURL = tempDir.appendingPathComponent("exported_offset_trim.mov")
+    let exportedDuration = try await engine.mergeToFile(
+      clips: [offsetClip.withManualTrim(savedManualTrim)],
+      configuration: MergeConfiguration(),
+      outputURL: exportedURL
+    )
+    #expect(abs(exportedDuration - 2.0) < 0.1)
+
+    let exportedAsset = AVURLAsset(url: exportedURL)
+    let earlyExportThumb = try #require(
+      await VideoThumbnailGenerator.shared.generateThumbnail(
+        for: exportedAsset,
+        at: CMTime(seconds: 0.15, preferredTimescale: 600),
+        maximumSize: CGSize(width: 80, height: 80)
+      )
+    )
+    let lateExportThumb = try #require(
+      await VideoThumbnailGenerator.shared.generateThumbnail(
+        for: exportedAsset,
+        at: CMTime(seconds: 1.25, preferredTimescale: 600),
+        maximumSize: CGSize(width: 80, height: 80)
+      )
+    )
+    let earlyExportRGB = dominantRGBForOffsetTest(in: earlyExportThumb)
+    let lateExportRGB = dominantRGBForOffsetTest(in: lateExportThumb)
+    #expect(earlyExportRGB.red > earlyExportRGB.green + 40)
+    #expect(lateExportRGB.green > lateExportRGB.red + 40)
+  }
+
   @Test("ClipRowContentView muted badge, MinimumHitAreaButton 44pt target, context menu mute actions, and header Add button work cleanly")
   @MainActor
   func mutedRowContextMenuAndHeaderAddButton() throws {
@@ -4350,4 +4571,48 @@ private func renderedLuminanceExtremes(
   }
 
   return (min: minLuminance, max: maxLuminance)
+}
+
+private func dominantRGBForOffsetTest(
+  in image: UIImage
+) -> (red: Double, green: Double, blue: Double) {
+  guard let cgImage = image.cgImage else {
+    return (red: 0, green: 0, blue: 0)
+  }
+
+  let width = max(1, min(16, cgImage.width))
+  let height = max(1, min(16, cgImage.height))
+  let bytesPerPixel = 4
+  let bytesPerRow = width * bytesPerPixel
+  var pixels = [UInt8](repeating: 0, count: height * bytesPerRow)
+  let colorSpace = CGColorSpaceCreateDeviceRGB()
+  let bitmapInfo =
+    CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+  guard
+    let context = CGContext(
+      data: &pixels,
+      width: width,
+      height: height,
+      bitsPerComponent: 8,
+      bytesPerRow: bytesPerRow,
+      space: colorSpace,
+      bitmapInfo: bitmapInfo
+    )
+  else {
+    return (red: 0, green: 0, blue: 0)
+  }
+
+  context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+  var redSum: Double = 0
+  var greenSum: Double = 0
+  var blueSum: Double = 0
+  let count = Double(width * height)
+  for pixelIndex in stride(from: 0, to: pixels.count, by: bytesPerPixel) {
+    redSum += Double(pixels[pixelIndex])
+    greenSum += Double(pixels[pixelIndex + 1])
+    blueSum += Double(pixels[pixelIndex + 2])
+  }
+
+  return (red: redSum / count, green: greenSum / count, blue: blueSum / count)
 }

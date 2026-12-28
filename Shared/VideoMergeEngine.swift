@@ -1771,7 +1771,8 @@ public actor VideoMergeEngine {
 
       // Prefer the video track's active non-empty presentation range to avoid leading/trailing blank frames.
       guard
-        let videoTimeRange = Self.effectiveVideoTimeRange(
+        let videoTimeRange = Self.resolvedVideoTimeRange(
+          for: clip,
           trackTimeRange: trackTimeRange,
           segments: trackSegments,
           assetDuration: assetDuration
@@ -5324,6 +5325,44 @@ public actor VideoMergeEngine {
     }
 
     return CMTimeRange(start: start, duration: duration)
+  }
+
+  nonisolated static func resolvedVideoTimeRange(
+    for clip: ClipItem,
+    trackTimeRange: CMTimeRange,
+    segments: [AVAssetTrackSegment] = [],
+    assetDuration: CMTime
+  ) -> CMTimeRange? {
+    guard
+      let effectiveRange = effectiveVideoTimeRange(
+        trackTimeRange: trackTimeRange,
+        segments: segments,
+        assetDuration: assetDuration
+      )
+    else {
+      return nil
+    }
+
+    let explicitRange = clip.sourceVideoTimeRange
+    guard
+      explicitRange.isValid,
+      explicitRange.start.isNumeric,
+      explicitRange.duration.isNumeric,
+      CMTimeCompare(explicitRange.duration, .zero) > 0,
+      CMTimeCompare(explicitRange.start, .zero) > 0
+    else {
+      return effectiveRange
+    }
+
+    let intersection = effectiveRange.intersection(explicitRange)
+    if intersection.isValid,
+      intersection.duration.isNumeric,
+      CMTimeCompare(intersection.duration, .zero) > 0
+    {
+      return intersection
+    } else {
+      return effectiveRange
+    }
   }
 
   private func evenRenderSize(for firstTrack: LoadedTrackInfo) -> CGSize {
