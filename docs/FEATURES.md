@@ -330,9 +330,11 @@ Repo-root-relative specs, defaults, rationale, and file maps (`AGENTS.md §2–�
   Style`, `Highlight Mode`, `Background Music`, `Blurred Background Fill`, `Date and Location
   Stamps`, and combined `Auto-Trim`: `Preset or App Default` / `Off` / `5 seconds` / `15 seconds` /
   `30 seconds`).
-  `VideoMergeEngine.runHeadlessShortcutMerge(...)` embeds Clip 1 date/GPS (`§4`), deletes temps,
-  returns `Montage.mov` (`IntentFile`, `removedOnCompletion = true`) with zero Photo Library
-  writes/deletions.
+  `VideoMergeEngine.runHeadlessShortcutMerge(...)` stages outputs in timestamped
+  `MontageExports/Shortcut-<UUID>/` subdirectories (preserving Clip 1's backdated `.mov`
+  timestamps `§4` across `cleanupStaleTemporaryFiles` sweeps throughout the `1h` TTL), deletes
+  input temps, and returns `Montage.mov` (`IntentFile`, `removedOnCompletion = true`) with zero
+  Photo Library writes/deletions.
 - **Rationale:** Mixes photos, surfaces best moments, ducks music, reuses presets, and automates via
   Shortcuts without timeline/Share Extension bloat.
 - **Files:** `Montage/` (`PresetEditorView.swift`, `MontageShortcuts.swift`, `ContentView.swift`,

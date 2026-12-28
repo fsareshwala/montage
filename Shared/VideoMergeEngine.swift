@@ -953,9 +953,16 @@ public actor VideoMergeEngine {
       throw VideoMergeError.insufficientClips
     }
 
-    let exportDir = Self.exportStagingRootURL
-    try Self.ensureStagingDirectoryExists(at: exportDir)
-    let outputURL = exportDir.appendingPathComponent("Montage-\(UUID().uuidString).mov")
+    let exportRoot = Self.exportStagingRootURL
+    try Self.ensureStagingDirectoryExists(at: exportRoot)
+    let exportID = UUID().uuidString
+    let shortcutExportDir = exportRoot.appendingPathComponent(
+      "Shortcut-\(exportID)",
+      isDirectory: true
+    )
+    try Self.ensureStagingDirectoryExists(at: shortcutExportDir)
+    Self.registerActiveSessionDirectory(shortcutExportDir)
+    let outputURL = shortcutExportDir.appendingPathComponent("Montage-\(exportID).mov")
 
     let processingStartTime = ProcessInfo.processInfo.systemUptime
     let exportSummary: ExportSummary
@@ -965,8 +972,18 @@ public actor VideoMergeEngine {
         configuration: pureConfig,
         outputURL: outputURL
       )
+      Self.unregisterActiveSessionDirectory(shortcutExportDir)
+      let exportCompletionDate = Date()
+      try? FileManager.default.setAttributes(
+        [
+          .creationDate: exportCompletionDate,
+          .modificationDate: exportCompletionDate,
+        ],
+        ofItemAtPath: shortcutExportDir.path
+      )
     } catch {
-      try? FileManager.default.removeItem(at: outputURL)
+      Self.unregisterActiveSessionDirectory(shortcutExportDir)
+      try? FileManager.default.removeItem(at: shortcutExportDir)
       throw error
     }
 

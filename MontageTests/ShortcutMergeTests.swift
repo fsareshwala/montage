@@ -10,7 +10,7 @@ import UniformTypeIdentifiers
 
 @testable import Montage
 
-@Suite("Apple Shortcuts (AppIntents) Support")
+@Suite("Apple Shortcuts (AppIntents) Support", .serialized)
 struct ShortcutMergeTests {
 
   @Test("Shortcuts runner merges media cleanly without touching Photo Library and validates minimum clip count")
@@ -60,7 +60,7 @@ struct ShortcutMergeTests {
       parameters: ShortcutMergeParameters()
     )
     defer {
-      try? FileManager.default.removeItem(at: output.outputURL)
+      Self.cleanupShortcutOutput(at: output.outputURL)
     }
 
     #expect(output.clipCount == 2)
@@ -226,7 +226,7 @@ struct ShortcutMergeTests {
       )
     )
     defer {
-      try? FileManager.default.removeItem(at: output.outputURL)
+      Self.cleanupShortcutOutput(at: output.outputURL)
     }
 
     #expect(output.clipCount == 2)
@@ -281,7 +281,116 @@ struct ShortcutMergeTests {
     #expect(shortcuts.count == 1)
   }
 
+  @Test("Backdated Clip 1 capture timestamp is preserved on Shortcut output while per-export subdirectory protects active outputs from immediate cleanupStaleTemporaryFiles sweeps and sweeps once >1h old")
+  func shortcutExportWithHistoricalCaptureDateSurvivesImmediateCleanupAndSweepsWhenExpired()
+    async throws
+  {
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("montage-shortcut-ttl-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer {
+      try? FileManager.default.removeItem(at: tempDir)
+    }
+
+    // Clip 1 captured ~2 years in the past (>1h stale threshold).
+    let historicalCaptureDate = Date(timeIntervalSince1970: 1_700_000_000)
+    let clipA = tempDir.appendingPathComponent("old_clip_1.mov")
+    let clipB = tempDir.appendingPathComponent("old_clip_2.mov")
+    try await Self.writeSyntheticVideo(
+      to: clipA,
+      durationSeconds: 1.5,
+      creationDate: historicalCaptureDate
+    )
+    try await Self.writeSyntheticVideo(
+      to: clipB,
+      durationSeconds: 1.5,
+      creationDate: historicalCaptureDate.addingTimeInterval(30)
+    )
+
+    let preExistingExportEntries = Set(
+      ((try? FileManager.default.contentsOfDirectory(
+        at: VideoMergeEngine.exportStagingRootURL,
+        includingPropertiesForKeys: nil,
+        options: [.skipsHiddenFiles]
+      )) ?? [])
+    )
+
+    let spyLibrary = SpyPhotoLibraryController()
+    let engine = VideoMergeEngine(photoLibrary: spyLibrary)
+    let output = try await engine.runHeadlessShortcutMerge(
+      inputs: [
+        HeadlessShortcutInput(
+          fileURL: clipA,
+          suggestedFilename: "old_clip_1.mov",
+          typeIdentifier: UTType.quickTimeMovie.identifier
+        ),
+        HeadlessShortcutInput(
+          fileURL: clipB,
+          suggestedFilename: "old_clip_2.mov",
+          typeIdentifier: UTType.quickTimeMovie.identifier
+        ),
+      ],
+      configuration: MergeConfiguration()
+    )
+    let exportSubdirectory = output.outputURL.deletingLastPathComponent()
+    defer {
+      Self.cleanupShortcutOutput(at: output.outputURL)
+    }
+
+    #expect(exportSubdirectory.lastPathComponent.hasPrefix("Shortcut-") == true)
+    #expect(
+      exportSubdirectory.deletingLastPathComponent().standardizedFileURL
+        == VideoMergeEngine.exportStagingRootURL.standardizedFileURL
+    )
+    #expect(FileManager.default.fileExists(atPath: output.outputURL.path) == true)
+
+    // Returned .mov preserves Clip 1's historical capture timestamp on its own file attributes.
+    let fileAttrs = try FileManager.default.attributesOfItem(atPath: output.outputURL.path)
+    let fileModDate = fileAttrs[.modificationDate] as? Date
+    let fileCreationDate = fileAttrs[.creationDate] as? Date
+    #expect(fileModDate != nil)
+    if let fileModDate {
+      #expect(abs(fileModDate.timeIntervalSince(historicalCaptureDate)) <= 1.0)
+    }
+
+    if let fileCreationDate {
+      #expect(abs(fileCreationDate.timeIntervalSince(historicalCaptureDate)) <= 1.0)
+    }
+
+    // Immediate cleanupStaleTemporaryFiles() sweep (e.g. MontageApp activation while Shortcut is
+    // paused on Quick Look / Share / Save File) MUST NOT delete the active Shortcut export.
+    let sweepNow = Date()
+    VideoMergeEngine.cleanupStaleTemporaryFiles(
+      olderThan: 3600,
+      now: sweepNow,
+      directories: [VideoMergeEngine.exportStagingRootURL],
+      excluding: preExistingExportEntries
+    )
+    #expect(FileManager.default.fileExists(atPath: output.outputURL.path) == true)
+    #expect(FileManager.default.fileExists(atPath: exportSubdirectory.path) == true)
+
+    // Once >1 hour has elapsed since the export completed, cleanupStaleTemporaryFiles() sweeps the
+    // entire per-export subdirectory cleanly.
+    VideoMergeEngine.cleanupStaleTemporaryFiles(
+      olderThan: 3600,
+      now: sweepNow.addingTimeInterval(3605),
+      directories: [VideoMergeEngine.exportStagingRootURL],
+      excluding: preExistingExportEntries
+    )
+    #expect(FileManager.default.fileExists(atPath: output.outputURL.path) == false)
+    #expect(FileManager.default.fileExists(atPath: exportSubdirectory.path) == false)
+  }
+
   // MARK: - Helpers
+
+  private static func cleanupShortcutOutput(at outputURL: URL) {
+    let parentDir = outputURL.deletingLastPathComponent()
+    if parentDir.lastPathComponent.hasPrefix("Shortcut-") {
+      try? FileManager.default.removeItem(at: parentDir)
+    } else {
+      try? FileManager.default.removeItem(at: outputURL)
+    }
+  }
 
   private static func shortcutInputDirectories() -> Set<String> {
     let entries =
