@@ -519,16 +519,16 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
     return configuration.singleClipTrimPlan(for: clips[0].duration)
   }
 
-  /// Indicates whether a single unbaked high-frame-rate clip loaded while Photo Library access is
-  /// `.notDetermined` could exceed the configured Auto-Trim interval once save-time PhotoKit access
+  /// Indicates whether a single unbaked high-frame-rate clip loaded before PhotoKit resolution
+  /// could exceed the configured Auto-Trim interval or Smart Highlight Mode target once PhotoKit
   /// resolves its Slo-Mo speed ramp.
   public func hasUnresolvedHighFrameRateSingleClipTrimCandidate(
     for configuration: MergeConfiguration
   ) -> Bool {
     guard
       allowsUnresolvedHighFrameRateSingleClipTrim,
-      configuration.autoTrimEnabled,
       clips.count == 1,
+      !hasSingleClipActiveTrim,
       singleClipTrimPlan(for: configuration) == nil
     else {
       return false
@@ -545,24 +545,35 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
     configuration: MergeConfiguration
   ) -> Bool {
     guard
-      configuration.autoTrimEnabled,
       clip.isHighFrameRateSource,
       clip.scaledSegments == nil,
       !clip.hasResolvedPhotoAsset,
       !clip.hasAttemptedSloMoEnrichment,
-      clip.duration > 0
+      clip.duration > 0,
+      clip.untrimmedDuration > 0
     else {
       return false
     }
 
-    let maxPotentialDuration = clip.duration * VideoMergeEngine.maxSloMoStretchFactor
-    let minimumTrimmableDuration =
-      configuration.autoTrimInterval.seconds + MergeConfiguration.autoTrimTolerance
-    if maxPotentialDuration >= minimumTrimmableDuration {
-      return true
-    } else {
-      return false
+    if configuration.autoTrimEnabled {
+      let maxPotentialDuration = clip.duration * VideoMergeEngine.maxSloMoStretchFactor
+      let minimumTrimmableDuration =
+        configuration.autoTrimInterval.seconds + MergeConfiguration.autoTrimTolerance
+      if maxPotentialDuration >= minimumTrimmableDuration {
+        return true
+      }
     }
+
+    if let sourceTarget = configuration.highlightMode.sourceTargetDuration(for: clip.playbackSpeed) {
+      let maxPotentialUntrimmedDuration =
+        clip.untrimmedDuration * VideoMergeEngine.maxSloMoStretchFactor
+      let minimumHighlightDuration = sourceTarget + ClipTrimRange.boundaryTolerance
+      if maxPotentialUntrimmedDuration > minimumHighlightDuration {
+        return true
+      }
+    }
+
+    return false
   }
 
   private var hasSingleClipManualTrim: Bool {
@@ -776,28 +787,14 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
       }
     }
 
-    if let existingHighlight = existing.highlightTrimRange, merged.highlightTrimRange == nil {
-      if !existing.hasTimeScaling,
-        merged.hasTimeScaling,
-        let segments = merged.scaledSegments
-      {
-        let mappedStart = TimeScaledSegment.targetOffset(
-          forSourceOffset: existingHighlight.start,
-          in: segments
-        )
-        let mappedEnd = TimeScaledSegment.targetOffset(
-          forSourceOffset: existingHighlight.end,
-          in: segments
-        )
-        let mappedHighlight = ClipTrimRange.normalized(
-          start: mappedStart,
-          end: mappedEnd,
-          untrimmedDuration: merged.untrimmedDuration
-        )
-        merged = merged.withHighlightTrim(mappedHighlight)
-      } else {
-        merged = merged.withHighlightTrim(existingHighlight)
+    if existing.scaledSegments != merged.scaledSegments {
+      if merged.highlightTrimRange != nil {
+        merged = merged.withHighlightTrim(nil)
       }
+    } else if let existingHighlight = existing.highlightTrimRange,
+      merged.highlightTrimRange == nil
+    {
+      merged = merged.withHighlightTrim(existingHighlight)
     }
 
     return merged
@@ -1635,24 +1632,8 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     }
 
     let resolvedHighlightTrim: ClipTrimRange?
-    if let existingHighlight = highlightTrimRange {
-      if !hasTimeScaling {
-        let mappedStart = TimeScaledSegment.targetOffset(
-          forSourceOffset: existingHighlight.start,
-          in: clamped
-        )
-        let mappedEnd = TimeScaledSegment.targetOffset(
-          forSourceOffset: existingHighlight.end,
-          in: clamped
-        )
-        resolvedHighlightTrim = ClipTrimRange.normalized(
-          start: mappedStart,
-          end: mappedEnd,
-          untrimmedDuration: totalTarget.seconds
-        )
-      } else {
-        resolvedHighlightTrim = existingHighlight
-      }
+    if scaledSegments == clamped {
+      resolvedHighlightTrim = highlightTrimRange
     } else {
       resolvedHighlightTrim = nil
     }

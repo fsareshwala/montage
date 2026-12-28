@@ -1193,6 +1193,9 @@ final class ShareExtensionViewModel: ObservableObject {
             self.limitedAccessGeneration += 1
           }
 
+          let previousSegmentsByID = Dictionary(
+            uniqueKeysWithValues: initialClips.map { ($0.id, $0.scaledSegments) }
+          )
           let limitedGenerationBeforePrepare = self.limitedAccessGeneration
           let preparedClips = try await self.engine.prepareClipsForMerge(clips: initialClips)
           guard
@@ -1200,6 +1203,10 @@ final class ShareExtensionViewModel: ObservableObject {
             !self.hasFinalizedSession,
             self.activeMergeToken == token
           else {
+            if Task.isCancelled {
+              self.clearMergePhaseIfActive(for: token)
+            }
+
             return
           }
 
@@ -1221,6 +1228,67 @@ final class ShareExtensionViewModel: ObservableObject {
           )
           self.clipState.updateResolvedClips(preparedClips)
           self.syncUnresolvedHighFrameRateSingleClipFlag()
+
+          var changedSloMoClipIDs: Set<UUID> = []
+          for clip in self.clipState.clips {
+            if let previousSegments = previousSegmentsByID[clip.id],
+              previousSegments != clip.scaledSegments
+            {
+              self.highlightProfilesByClipID.removeValue(forKey: clip.id)
+              changedSloMoClipIDs.insert(clip.id)
+            }
+          }
+
+          if !changedSloMoClipIDs.isEmpty,
+            let targetDuration = config.highlightMode.targetDurationSeconds
+          {
+            let analyzer = self.highlightAnalyzer
+            let clipsToAnalyze = self.clipState.clips.filter { clip in
+              if !changedSloMoClipIDs.contains(clip.id) || clip.isStaticPhoto {
+                return false
+              } else {
+                return true
+              }
+            }
+
+            for clip in clipsToAnalyze {
+              let sourceTarget =
+                config.highlightMode.sourceTargetDuration(for: clip.playbackSpeed)
+                ?? targetDuration
+              if clip.untrimmedDuration <= sourceTarget + ClipTrimRange.boundaryTolerance {
+                self.clipState.applyHighlightTrims([clip.id: nil])
+                continue
+              }
+
+              if clip.manualTrimRange != nil {
+                continue
+              }
+
+              let profile = await analyzer.analyzeClipProfile(for: clip)
+              guard
+                !Task.isCancelled,
+                !self.hasFinalizedSession,
+                self.activeMergeToken == token
+              else {
+                if Task.isCancelled {
+                  self.clearMergePhaseIfActive(for: token)
+                }
+
+                return
+              }
+
+              self.highlightProfilesByClipID[clip.id] = profile
+              let latestClip =
+                self.clipState.clips.first(where: { candidate in
+                  return candidate.id == clip.id
+                }) ?? clip
+              let latestTarget =
+                config.highlightMode.sourceTargetDuration(for: latestClip.playbackSpeed)
+                ?? targetDuration
+              let bestWindow = profile.bestWindow(targetDuration: latestTarget)
+              self.clipState.applyHighlightTrims([clip.id: bestWindow])
+            }
+          }
 
           let didUnlockSloMoScaling = zip(initialClips, preparedClips).contains { pair in
             if !pair.0.hasTimeScaling, pair.1.hasTimeScaling {
@@ -1589,13 +1657,15 @@ final class ShareExtensionViewModel: ObservableObject {
         }
 
         self.foregroundResolutionTask = nil
-        let previousScalingByID = Dictionary(
-          uniqueKeysWithValues: currentClips.map { ($0.id, $0.hasTimeScaling) }
+        let previousSegmentsByID = Dictionary(
+          uniqueKeysWithValues: currentClips.map { ($0.id, $0.scaledSegments) }
         )
         self.clipState.updateResolvedClips(preparedClips)
         var didInvalidateHighlightProfile = false
-        for clip in preparedClips {
-          if let hadScaling = previousScalingByID[clip.id], !hadScaling, clip.hasTimeScaling {
+        for clip in self.clipState.clips {
+          if let previousSegments = previousSegmentsByID[clip.id],
+            previousSegments != clip.scaledSegments
+          {
             self.highlightProfilesByClipID.removeValue(forKey: clip.id)
             didInvalidateHighlightProfile = true
           }

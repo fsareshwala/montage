@@ -762,8 +762,35 @@ public actor VideoMergeEngine {
     onPhaseChange?(.preparing)
     Self.refreshSessionHeartbeats(for: clips)
 
-    let resolvedClips = try await prepareClipsForMerge(clips: clips)
+    var resolvedClips = try await prepareClipsForMerge(clips: clips)
     try Task.checkCancellation()
+
+    if let targetDuration = configuration.highlightMode.targetDurationSeconds {
+      for index in resolvedClips.indices where index < clips.count {
+        let updatedClip = resolvedClips[index]
+        guard
+          updatedClip.scaledSegments != clips[index].scaledSegments,
+          !updatedClip.isStaticPhoto,
+          updatedClip.manualTrimRange == nil
+        else {
+          continue
+        }
+
+        let sourceTarget =
+          configuration.highlightMode.sourceTargetDuration(for: updatedClip.playbackSpeed)
+          ?? targetDuration
+        if updatedClip.untrimmedDuration > sourceTarget + ClipTrimRange.boundaryTolerance {
+          let profile = await SmartHighlightAnalyzer.shared.analyzeClipProfile(for: updatedClip)
+          try Task.checkCancellation()
+          resolvedClips[index] = updatedClip.withHighlightTrim(
+            profile.bestWindow(targetDuration: sourceTarget)
+          )
+        } else if updatedClip.highlightTrimRange != nil {
+          resolvedClips[index] = updatedClip.withHighlightTrim(nil)
+        }
+      }
+    }
+
     guard configuration.canProcess(clips: resolvedClips) else {
       throw VideoMergeError.insufficientClips
     }

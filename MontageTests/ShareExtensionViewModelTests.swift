@@ -1267,6 +1267,396 @@ struct ShareExtensionViewModelTests {
     #expect(multiVM.isCompleted == true)
   }
 
+  @Test("Save-time PhotoKit Slo-Mo unlock invalidates stale 1x Highlight Mode windows, recomputes slowed Highlight trims before export or warnings, and unblocks single-clip HFR Highlight saves under .notDetermined")
+  func saveTimeSloMoUnlockRecomputesHighlightTrimsAndUnblocksSingleClipHighlightSaves() async {
+    let (settings, cleanup) = makeIsolatedSettings(
+      autoTrimEnabled: false,
+      autoTrimInterval: .fifteenSeconds
+    )
+    defer {
+      cleanup()
+    }
+
+    settings.highlightMode = .fiveSeconds
+
+    // 1. Multi-clip batch under .notDetermined with 5s Highlight Mode ON:
+    // - shortHFR (4.0s raw 240fps -> 14.0s slowed): initially <= 5s (highlightTrimRange == nil).
+    // - longHFR (6.0s raw 240fps -> 21.0s slowed): initially > 5s (gets a 5s 1x highlight window
+    //   [0.5, 5.5] before Slo-Mo segments exist, which would stretch to ~19s if mapped!).
+    // Save-time Slo-Mo unlock must clear the 1x highlight window, invalidate cached profiles,
+    // re-analyze both slowed clips, and export exact 5.0s slowed highlights for each clip.
+    let shortHFR = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/session/hfr_short_multi.mov"),
+      duration: 4.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      nominalFrameRate: 240
+    )
+    let longHFR = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/session/hfr_long_multi.mov"),
+      duration: 6.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      nominalFrameRate: 240
+    )
+    let shortSlowedSegments = [
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: .zero,
+          duration: CMTime(seconds: 0.5, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 0.5, preferredTimescale: 600)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(seconds: 0.5, preferredTimescale: 600),
+          duration: CMTime(seconds: 3.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 13.0, preferredTimescale: 600)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(seconds: 3.5, preferredTimescale: 600),
+          duration: CMTime(seconds: 0.5, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 0.5, preferredTimescale: 600)
+      ),
+    ]
+    let longSlowedSegments = [
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: .zero,
+          duration: CMTime(seconds: 0.5, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 0.5, preferredTimescale: 600)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(seconds: 0.5, preferredTimescale: 600),
+          duration: CMTime(seconds: 5.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 20.0, preferredTimescale: 600)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(seconds: 5.5, preferredTimescale: 600),
+          duration: CMTime(seconds: 0.5, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 0.5, preferredTimescale: 600)
+      ),
+    ]
+
+    let multiAnalyzer = DurationAwareHighlightAnalyzer()
+    let multiEngine = MockVideoMergeEngine(
+      initialClips: [shortHFR, longHFR],
+      initialPhotoAuthorizationStatus: .notDetermined,
+      prepareClipsHandler: { clips in
+        let resolved = clips.map { clip in
+          if clip.id == shortHFR.id {
+            return
+              clip
+              .updatingPhotoAsset(
+                localIdentifier: "ASSET-HFR-SHORT-MULTI",
+                creationDate: nil,
+                location: nil
+              )
+              .updatingScaledSegments(shortSlowedSegments)
+          } else {
+            return
+              clip
+              .updatingPhotoAsset(
+                localIdentifier: "ASSET-HFR-LONG-MULTI",
+                creationDate: nil,
+                location: nil
+              )
+              .updatingScaledSegments(longSlowedSegments)
+          }
+        }
+        return (.authorized, resolved)
+      }
+    )
+
+    var multiCompleted = 0
+    let multiVM = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: multiEngine,
+      highlightAnalyzer: multiAnalyzer,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {
+        multiCompleted += 1
+      }
+    )
+    await multiVM.loadSharedClips()
+
+    // Wait for initial 1x highlight analysis on longHFR (6.0s > 5.0s) to finish.
+    for _ in 0..<40 {
+      if !multiVM.isAnalyzingHighlights {
+        break
+      }
+
+      try? await Task.sleep(for: .milliseconds(10))
+    }
+
+    #expect(multiVM.clipState.clips[0].highlightTrimRange == nil)
+    #expect(abs((multiVM.clipState.clips[1].highlightTrimRange?.duration ?? 0) - 5.0) < 0.01)
+    #expect(multiAnalyzer.analyzedDurations(for: shortHFR.id).isEmpty == true)
+    #expect(multiAnalyzer.analyzedDurations(for: longHFR.id).count == 1)
+
+    await multiVM.startMerge()?.value
+    #expect(multiCompleted == 1)
+    #expect(multiVM.isCompleted == true)
+
+    let mergedMultiClips = await multiEngine.lastMergedClips
+    #expect(mergedMultiClips.count == 2)
+    if mergedMultiClips.count == 2 {
+      #expect(mergedMultiClips[0].hasTimeScaling == true)
+      #expect(abs(mergedMultiClips[0].untrimmedDuration - 14.0) < 0.01)
+      #expect(abs((mergedMultiClips[0].highlightTrimRange?.duration ?? 0) - 5.0) < 0.01)
+      #expect(abs(mergedMultiClips[0].duration - 5.0) < 0.01)
+
+      #expect(mergedMultiClips[1].hasTimeScaling == true)
+      #expect(abs(mergedMultiClips[1].untrimmedDuration - 21.0) < 0.01)
+      #expect(abs((mergedMultiClips[1].highlightTrimRange?.duration ?? 0) - 5.0) < 0.01)
+      #expect(abs(mergedMultiClips[1].duration - 5.0) < 0.01)
+    }
+
+    #expect(multiAnalyzer.analyzedDurations(for: shortHFR.id).count == 1)
+    #expect(multiAnalyzer.analyzedDurations(for: longHFR.id).count == 2)
+
+    // 2. Single unbaked HFR clip (< 5s raw: 4.0s 240fps -> 14.0s slowed) under .notDetermined
+    // with 5s Highlight Mode ON and Auto-Trim OFF enables Trim and Save, recomputes the 5s slowed
+    // highlight at save time, and saves cleanly.
+    let singleShortHFR = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/session/hfr_single_short.mov"),
+      duration: 4.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      nominalFrameRate: 240
+    )
+    let singleShortAnalyzer = DurationAwareHighlightAnalyzer()
+    let singleShortEngine = MockVideoMergeEngine(
+      initialClips: [singleShortHFR],
+      initialPhotoAuthorizationStatus: .notDetermined,
+      prepareClipsHandler: { clips in
+        let resolved = clips.map { clip in
+          return
+            clip
+            .updatingPhotoAsset(
+              localIdentifier: "ASSET-SINGLE-HFR-SHORT",
+              creationDate: nil,
+              location: nil
+            )
+            .updatingScaledSegments(shortSlowedSegments)
+        }
+        return (.authorized, resolved)
+      }
+    )
+    var singleShortCompleted = 0
+    let singleShortVM = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: singleShortEngine,
+      highlightAnalyzer: singleShortAnalyzer,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {
+        singleShortCompleted += 1
+      }
+    )
+    await singleShortVM.loadSharedClips()
+    #expect(singleShortVM.canSave == true)
+    #expect(singleShortVM.displayedErrorMessage == nil)
+    #expect(
+      singleShortVM.clipState.actionButtonTitle(for: singleShortVM.configuration) == "Trim and Save"
+    )
+
+    var singlePublishedInputs: [PreviewInputs] = []
+    let previewCancellable = singleShortVM.previewInputsPublisher.sink { inputs in
+      singlePublishedInputs.append(inputs)
+    }
+    defer {
+      previewCancellable.cancel()
+    }
+
+    await singleShortVM.startMerge()?.value
+    #expect(singleShortCompleted == 1)
+    #expect(singleShortVM.isCompleted == true)
+    #expect(!singlePublishedInputs.isEmpty)
+    let mergedSingleShort = await singleShortEngine.lastMergedClips
+    #expect(mergedSingleShort.count == 1)
+    if let exportedClip = mergedSingleShort.first {
+      #expect(abs(exportedClip.untrimmedDuration - 14.0) < 0.01)
+      #expect(abs((exportedClip.highlightTrimRange?.duration ?? 0) - 5.0) < 0.01)
+      #expect(abs(exportedClip.duration - 5.0) < 0.01)
+    }
+
+    // 3. Single unbaked HFR clip (> 5s raw: 6.0s 240fps -> 21.0s slowed) under .notDetermined
+    // with 5s Highlight Mode ON replaces its 1x highlight window with a 5.0s slowed highlight
+    // window (never a 4x-stretched ~19s window).
+    let singleLongHFR = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/session/hfr_single_long.mov"),
+      duration: 6.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      nominalFrameRate: 240
+    )
+    let singleLongAnalyzer = DurationAwareHighlightAnalyzer()
+    let singleLongEngine = MockVideoMergeEngine(
+      initialClips: [singleLongHFR],
+      initialPhotoAuthorizationStatus: .notDetermined,
+      prepareClipsHandler: { clips in
+        let resolved = clips.map { clip in
+          return
+            clip
+            .updatingPhotoAsset(
+              localIdentifier: "ASSET-SINGLE-HFR-LONG",
+              creationDate: nil,
+              location: nil
+            )
+            .updatingScaledSegments(longSlowedSegments)
+        }
+        return (.authorized, resolved)
+      }
+    )
+    var singleLongCompleted = 0
+    let singleLongVM = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: singleLongEngine,
+      highlightAnalyzer: singleLongAnalyzer,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {
+        singleLongCompleted += 1
+      }
+    )
+    await singleLongVM.loadSharedClips()
+    for _ in 0..<40 {
+      if !singleLongVM.isAnalyzingHighlights {
+        break
+      }
+
+      try? await Task.sleep(for: .milliseconds(10))
+    }
+
+    await singleLongVM.startMerge()?.value
+    #expect(singleLongCompleted == 1)
+    let mergedSingleLong = await singleLongEngine.lastMergedClips
+    if let exportedLong = mergedSingleLong.first {
+      #expect(abs(exportedLong.untrimmedDuration - 21.0) < 0.01)
+      #expect(abs((exportedLong.highlightTrimRange?.duration ?? 0) - 5.0) < 0.01)
+      #expect(abs(exportedLong.duration - 5.0) < 0.01)
+    }
+
+    // 4. If save-time PhotoKit resolution reveals the 4.0s single HFR clip was NOT slowed (stays
+    // 4.0s <= 5.0s Highlight Mode target with Auto-Trim OFF), save aborts cleanly, disables
+    // Trim and Save, and shows the single-clip notice.
+    let unstretchedHighlightEngine = MockVideoMergeEngine(
+      initialClips: [singleShortHFR],
+      initialPhotoAuthorizationStatus: .notDetermined,
+      prepareClipsHandler: { clips in
+        let resolved = clips.map { clip in
+          return
+            clip
+            .updatingPhotoAsset(
+              localIdentifier: "ASSET-SINGLE-HFR-1X-HIGHLIGHT",
+              creationDate: nil,
+              location: nil
+            )
+            .markingSloMoEnrichmentAttempted()
+        }
+        return (.authorized, resolved)
+      }
+    )
+    var unstretchedCompleted = 0
+    let unstretchedHighlightVM = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: unstretchedHighlightEngine,
+      highlightAnalyzer: DurationAwareHighlightAnalyzer(),
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {
+        unstretchedCompleted += 1
+      }
+    )
+    await unstretchedHighlightVM.loadSharedClips()
+    #expect(unstretchedHighlightVM.canSave == true)
+
+    await unstretchedHighlightVM.startMerge()?.value
+    #expect(unstretchedCompleted == 0)
+    #expect(unstretchedHighlightVM.mergePhase == nil)
+    #expect(unstretchedHighlightVM.canSave == false)
+    #expect(unstretchedHighlightVM.displayedErrorMessage != nil)
+
+    // 5. When both Highlight Mode (10s) and Auto-Trim (5s) are enabled and save-time Slo-Mo
+    // unlock triggers a new Clip Will Be Cut Out warning, startMerge() recomputes the 10s slowed
+    // highlight trim BEFORE evaluating warnings and pausing.
+    let (bothSettings, bothCleanup) = makeIsolatedSettings(
+      autoTrimEnabled: true,
+      autoTrimInterval: .fiveSeconds
+    )
+    defer {
+      bothCleanup()
+    }
+
+    bothSettings.highlightMode = .tenSeconds
+    let companionClip = makeClip(name: "highlight_slomo_companion", duration: 1.0)
+    let warningSloMoEngine = MockVideoMergeEngine(
+      initialClips: [shortHFR, companionClip],
+      initialPhotoAuthorizationStatus: .notDetermined,
+      prepareClipsHandler: { clips in
+        let resolved = clips.map { clip in
+          if clip.id == shortHFR.id {
+            return
+              clip
+              .updatingPhotoAsset(
+                localIdentifier: "ASSET-WARNING-SLOMO",
+                creationDate: nil,
+                location: nil
+              )
+              .updatingScaledSegments(shortSlowedSegments)
+          } else {
+            return clip.updatingPhotoAsset(
+              localIdentifier: "ASSET-WARNING-COMPANION",
+              creationDate: nil,
+              location: nil
+            )
+          }
+        }
+        return (.authorized, resolved)
+      }
+    )
+    var warningCompleted = 0
+    let warningVM = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: bothSettings,
+      engine: warningSloMoEngine,
+      highlightAnalyzer: DurationAwareHighlightAnalyzer(),
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {
+        warningCompleted += 1
+      }
+    )
+    await warningVM.loadSharedClips()
+    #expect(warningVM.clipState.warningBanners(for: warningVM.configuration).isEmpty == true)
+
+    // First Save tap unlocks 14.0s Slo-Mo, recomputes 10.0s slowed highlight (10s + 1s -> 10s,
+    // cutting out companionClip), and pauses to display Clip Will Be Cut Out with accurate UI.
+    await warningVM.startMerge()?.value
+    #expect(warningCompleted == 0)
+    #expect(warningVM.mergePhase == nil)
+    #expect(abs((warningVM.clipState.clips[0].highlightTrimRange?.duration ?? 0) - 10.0) < 0.01)
+    #expect(abs(warningVM.clipState.clips[0].duration - 10.0) < 0.01)
+    #expect(
+      warningVM.clipState.warningBanners(for: warningVM.configuration).map(\.kind) == [.heavyTrim]
+    )
+
+    // Second Save tap confirms the previewed warning and exports the 10.0s highlight clip.
+    await warningVM.startMerge()?.value
+    #expect(warningCompleted == 1)
+    #expect(warningVM.isCompleted == true)
+  }
+
   @Test("Mid-session Photo Library authorization in Settings recovers single-clip Slo-Mo save state, clears stale access-denied errors, and reconciles multi-clip Auto-Trim warnings")
   func midSessionPhotoAuthorizationForegroundRecoveryAndSaveReconciliation() async {
     let (settings, cleanup) = makeIsolatedSettings(
@@ -3527,6 +3917,34 @@ private nonisolated final class StubHighlightAnalyzer: HighlightWindowAnalyzing,
   }
 }
 
+private nonisolated final class DurationAwareHighlightAnalyzer: HighlightWindowAnalyzing,
+  @unchecked Sendable
+{
+  private let lock = NSLock()
+  private var durationsByClipID: [UUID: [TimeInterval]] = [:]
+
+  func analyzeClipProfile(for clip: ClipItem) async -> ClipHighlightProfile {
+    lock.withLock {
+      durationsByClipID[clip.id, default: []].append(clip.untrimmedDuration)
+    }
+
+    let binCount = max(1, Int(ceil(clip.untrimmedDuration / ClipHighlightProfile.binDuration)))
+    var scores = Array(repeating: 0.2, count: binCount)
+    let midIndex = binCount / 2
+    scores[midIndex] = 0.95
+    return ClipHighlightProfile(
+      untrimmedDuration: clip.untrimmedDuration,
+      binScores: scores
+    )
+  }
+
+  func analyzedDurations(for id: UUID) -> [TimeInterval] {
+    return lock.withLock {
+      return durationsByClipID[id, default: []]
+    }
+  }
+}
+
 // MARK: - Deterministic Mock Engine
 
 private actor MockVideoMergeEngine: VideoMerging {
@@ -3561,6 +3979,7 @@ private actor MockVideoMergeEngine: VideoMerging {
   private(set) var lastAddedProviderCount: Int?
   private(set) var lastAddedAssetIdentifiers: [String?]?
   private(set) var lastMergeConfiguration: MergeConfiguration?
+  private(set) var lastMergedClips: [ClipItem] = []
   private(set) var deletedSourceAssetIdentifiers: [String] = []
   private(set) var capturedPhaseCallback: (@Sendable (MergePhase) -> Void)?
   private let sourceCleanupOutcome: SourceCleanupExecutionResult?
@@ -3820,6 +4239,7 @@ private actor MockVideoMergeEngine: VideoMerging {
     configuration: MergeConfiguration,
     onPhaseChange: (@Sendable (MergePhase) -> Void)?
   ) async throws -> MergeResult {
+    lastMergedClips = clips
     lastMergeConfiguration = configuration
     capturedPhaseCallback = onPhaseChange
     onPhaseChange?(.preparing)

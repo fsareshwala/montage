@@ -94,8 +94,9 @@ Repo-root-relative specs, defaults, rationale, and file maps (`AGENTS.md §2–�
   (`AGENTS.md §3`); uniform/Auto-Trim-excluded merges bypass; OFF uses black bars.
 - **Slo-Mo ramps:** Resolves unbaked PhotoKit `.videoHighFrameRate` (`>= 90` fps) `AVComposition`
   (`TimeScaledSegment`)—including HFR sans `PHPicker` ID whose raw capture `<` `PHAsset.duration`
-  (segment sum `<= 0.4s` skips baked Slo-Mo)—clamps/slices across `ClipItem` (remaps trims on
-  unlock), scales video + audio via `scaleTimeRange`. Save/foreground grants reconcile durations in
+  (segment sum `<= 0.4s` skips baked Slo-Mo)—clamps/slices across `ClipItem` (remaps manual trims
+  and clears/recomputes automatic Highlight trims on unlock), scales video + audio via
+  `scaleTimeRange`. Save/foreground grants reconcile durations and Highlight windows in
   `ShareClipListState` so new `§6` warnings pause.
 - **HDR/SDR:** `VideoColorProfile` classifies `HLG`/`PQ` `HDR` vs `SDR` via `CMFormatDescription`
   across kept clips (`§6`); mixed HDR+SDR blocks passthrough, exporting Rec. 2020 HLG via
@@ -192,8 +193,9 @@ Repo-root-relative specs, defaults, rationale, and file maps (`AGENTS.md §2–�
   before/after, extra needed (`+0.5s` transition allowance if active), pointing to `"Options below"`.
 - **Single-clip trim:** Enables **Trim and Save** (**Single Clip Trim** banner) when 1 clip exceeds
   interval with Auto-Trim ON—or unresolved HFR under `.notDetermined`/new access whose `9.0x` stretch
-  >= `interval + autoTrimTolerance` (`interval + 0.01s`, reconciled via `prepareClipsForMerge`
-  `§2`)—else shows notice unless manual (`§1`)/video Highlight Mode (`§10`) trim active.
+  can reach `interval + autoTrimTolerance` (`interval + 0.01s`) or exceed video Highlight Mode
+  `sourceTarget + 0.01s` (`§10`), reconciled via `prepareClipsForMerge` (`§2`)—else shows notice
+  unless manual (`§1`)/video Highlight Mode (`§10`) trim active.
 - **Rationale:** Uniform lengths without silent cuts, mental math, or duplicate pills.
 - **Files:** `Montage/ContentView.swift`, `Shared/` (`AppSettings.swift`, `ClipItem.swift`,
   `ClipListRowViews.swift`, `VideoMergeEngine.swift`, `ShareExtensionViewModel.swift`,
@@ -281,7 +283,8 @@ Repo-root-relative specs, defaults, rationale, and file maps (`AGENTS.md §2–�
     Style -> Auto-Trim to Fixed Intervals -> [conditional Trim Interval] -> Post-Merge Source
     Cleanup) + **Merge Options** (`§1`).
   - `SmartHighlightAnalyzer` scores sequentially under ~120 MB (caches `ClipHighlightProfile` in
-    session, invalidates on Slo-Mo unlock though not mute toggles): up to `24` `160x160` frames in
+    session, invalidates and recomputes on foreground or save-time Slo-Mo unlock though not mute
+    toggles): up to `24` `160x160` frames in
     `autoreleasepool` (`VNDetectFaceCaptureQualityRequest` -> `VNDetectFaceRectanglesRequest` ->
     `VNGenerateAttentionBasedSaliencyImageRequest` + luma, `VNTranslationalImageRegistrationRequest`
     stability) blended (`0.48`/`0.22`/`0.30`, or `0.68`/`0.32` muted/silent) with 16 kHz mono
