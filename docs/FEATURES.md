@@ -10,8 +10,11 @@ Repo-root-relative specs, defaults, rationale, and file maps (`AGENTS.md §2–�
   `selection = .ordered`, `preferredAssetRepresentationMode = .current` -> `ShareExtensionView`,
   `origin = host_app`). `ShareExtensionViewModel` token-guards callbacks;
   `refreshSettingsFromForeground` reloads `AppSettings`, resolves PhotoKit/Slo-Mo, clears
-  access-denied banners, keeps preset + overrides unless deleted in Host App
-  (`selectPreset(withID: nil)` resets to `None`/Host defaults, clearing overrides/staged audio).
+  access-denied banners, syncs non-overridden active `MergePreset` edits (re-resolving replaced or
+  deleted custom preset audio, Highlight Mode, Stamps, and Auto-Trim while preserving explicit
+  per-merge **Merge Options** tweaks), or resets to `None`/Host defaults when the active preset was
+  deleted in Host App (`selectPreset(withID: nil)` resets to `None`/Host defaults, clearing
+  overrides/staged audio).
   `isInteractionDisabled` gates mutations/Save during picker, audio-import, preview, `ClipTrimView`
   (`trimmingClip != nil`), clip-add, merge/completion; `isAnalyzingHighlights` gates Save (hides
   single-clip notices) without blocking curation. Toolbar **Cancel** stays active until

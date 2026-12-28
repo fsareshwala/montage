@@ -1,3 +1,4 @@
+import Combine
 import CoreGraphics
 import CoreMedia
 import Foundation
@@ -3021,6 +3022,251 @@ struct ClipListSnapshotStateTests {
     #expect(vm.activeOptionsBadgeCount == 0)
     #expect(vm.isDateAndLocationStampsEnabledForMerge == false)
     #expect(vm.configuration.dateAndLocationStampsEnabled == false)
+  }
+
+  @Test("Foreground refresh syncs edited active MergePreset fields and replaced/removed custom preset audio while preserving explicit per-merge overrides")
+  func foregroundRefreshSyncsEditedActivePresetAndCustomAudioWhilePreservingOverrides()
+    async throws
+  {
+    let suiteName = "com.sareshwala.faraaz.montage.tests.preset-fg-edit.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defaults.removePersistentDomain(forName: suiteName)
+
+    let tempRoot = FileManager.default.temporaryDirectory
+      .appendingPathComponent("montage-preset-fg-edit-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+    let presetAudioDir = tempRoot.appendingPathComponent("PresetAudio", isDirectory: true)
+    let presetStore = PresetAudioStore(directoryURL: presetAudioDir)
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+      try? FileManager.default.removeItem(at: tempRoot)
+    }
+
+    let sourceAudioA = tempRoot.appendingPathComponent("SongA.wav")
+    let sourceAudioB = tempRoot.appendingPathComponent("SongB.wav")
+    let stagedOverrideAudio = tempRoot.appendingPathComponent("ManualOverride.wav")
+    let samples = (0..<8000).map { index -> Float in
+      return Float(0.35 * sin(2.0 * .pi * 440.0 * (Double(index) / 16_000.0)))
+    }
+    let wavData = BackgroundMusicLibrary.encodeWavePCM16(samples: samples, sampleRate: 16_000)
+    try wavData.write(to: sourceAudioA, options: [.atomic])
+    try wavData.write(to: sourceAudioB, options: [.atomic])
+    try wavData.write(to: stagedOverrideAudio, options: [.atomic])
+
+    let importedA = try await presetStore.importPresetAudio(from: sourceAudioA)
+    let audioPathA = presetAudioDir.appendingPathComponent(importedA.relativeFilename).path
+    #expect(FileManager.default.fileExists(atPath: audioPathA) == true)
+
+    let hostSettings = AppSettings(defaults: defaults, presetAudioStore: presetStore)
+    let extensionSettings = AppSettings(defaults: defaults, presetAudioStore: presetStore)
+
+    let initialPreset = MergePreset(
+      name: "Road Trip",
+      transitionStyle: .none,
+      blurredBackgroundFillEnabled: true,
+      dateAndLocationStampsEnabled: false,
+      highlightMode: .threeSeconds,
+      backgroundMusic: .customFile(
+        relativeFilename: importedA.relativeFilename,
+        displayName: "Song A"
+      ),
+      autoTrimEnabled: false,
+      autoTrimInterval: .thirtySeconds,
+      deleteSourceClipsAfterMerge: false
+    )
+    #expect(hostSettings.savePreset(initialPreset) == true)
+
+    let videoURL1 = try await TestVideoFixtureFactory.makeVideo(
+      in: tempRoot,
+      filename: "clip1.mov",
+      size: CGSize(width: 160, height: 240),
+      duration: 8.0,
+      fps: 10
+    )
+    let videoURL2 = try await TestVideoFixtureFactory.makeVideo(
+      in: tempRoot,
+      filename: "clip2.mov",
+      size: CGSize(width: 160, height: 240),
+      duration: 8.0,
+      fps: 10
+    )
+    let clip1 = ClipItem(
+      fileURL: videoURL1,
+      duration: 8.0,
+      naturalSize: CGSize(width: 160, height: 240)
+    )
+    let clip2 = ClipItem(
+      fileURL: videoURL2,
+      duration: 8.0,
+      naturalSize: CGSize(width: 160, height: 240)
+    )
+
+    let profile1 = ClipHighlightProfile(
+      untrimmedDuration: 8.0,
+      binScores: Array(repeating: 0.1, count: 4)
+        + Array(repeating: 0.95, count: 20)
+        + Array(repeating: 0.1, count: 8)
+    )
+    let profile2 = ClipHighlightProfile(
+      untrimmedDuration: 8.0,
+      binScores: Array(repeating: 0.1, count: 8)
+        + Array(repeating: 0.95, count: 20)
+        + Array(repeating: 0.1, count: 4)
+    )
+    let stubAnalyzer = StubHighlightAnalyzer(
+      profilesByClipID: [
+        clip1.id: profile1,
+        clip2.id: profile2,
+      ]
+    )
+    let stubImporter = StubAudioFileImporter(
+      outcomes: [
+        .success(
+          ImportedAudioFile(
+            stagedURL: stagedOverrideAudio,
+            displayName: "Manual Override"
+          )
+        ),
+      ]
+    )
+
+    let vm = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: extensionSettings,
+      engine: MockVideoMergeEngine(initialClips: [clip1, clip2]),
+      highlightAnalyzer: stubAnalyzer,
+      audioImporter: stubImporter,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+    await vm.loadSharedClips()
+
+    var publishedPreviewInputs: [PreviewInputs] = []
+    let cancellable = vm.previewInputsPublisher.sink { inputs in
+      publishedPreviewInputs.append(inputs)
+    }
+    defer {
+      cancellable.cancel()
+    }
+
+    await vm.selectPreset(withID: initialPreset.id)?.value
+    #expect(vm.selectedPresetID == initialPreset.id)
+    #expect(vm.highlightModeForMerge == .threeSeconds)
+    #expect(vm.isAutoTrimEnabledForMerge == false)
+    #expect(vm.isDateAndLocationStampsEnabledForMerge == false)
+    #expect(vm.backgroundMusicForMerge.displayName == "Song A")
+    #expect(abs((vm.clipState.clips[0].highlightTrimRange?.duration ?? 0) - 3.0) < 0.01)
+
+    // 1. Host App edits the active preset (preserving id): replaces custom audio Song A -> Song B
+    // (pruning Song A from disk) and updates Highlight Mode, Auto-Trim, Stamps, and Transition.
+    let importedB = try await presetStore.importPresetAudio(from: sourceAudioB)
+    var editedPreset = initialPreset
+    editedPreset.transitionStyle = .crossDissolve
+    editedPreset.blurredBackgroundFillEnabled = false
+    editedPreset.dateAndLocationStampsEnabled = true
+    editedPreset.highlightMode = .fiveSeconds
+    editedPreset.backgroundMusic = .customFile(
+      relativeFilename: importedB.relativeFilename,
+      displayName: "Song B"
+    )
+    editedPreset.autoTrimEnabled = true
+    editedPreset.autoTrimInterval = .fiveSeconds
+    #expect(hostSettings.savePreset(editedPreset) == true)
+    #expect(FileManager.default.fileExists(atPath: audioPathA) == false)
+
+    let publishedBeforeFirstRefresh = publishedPreviewInputs.count
+    await vm.refreshSettingsFromForeground()?.value
+
+    #expect(vm.selectedPresetID == initialPreset.id)
+    #expect(vm.highlightModeForMerge == .fiveSeconds)
+    #expect(vm.isAutoTrimEnabledForMerge == true)
+    #expect(vm.autoTrimInterval == .fiveSeconds)
+    #expect(vm.isDateAndLocationStampsEnabledForMerge == true)
+    #expect(vm.backgroundMusicForMerge.displayName == "Song B")
+    #expect(vm.configuration.transitionStyle == .crossDissolve)
+    #expect(vm.configuration.blurredBackgroundFillEnabled == false)
+    #expect(abs((vm.clipState.clips[0].highlightTrimRange?.duration ?? 0) - 5.0) < 0.01)
+    #expect(vm.clipState.warningBanners(for: vm.configuration).map(\.kind) == [.heavyTrim])
+    #expect(publishedPreviewInputs.count > publishedBeforeFirstRefresh)
+
+    // Verify real VideoMergeEngine preview composition succeeds with the refreshed custom track.
+    let realEngine = VideoMergeEngine()
+    let previewAfterReplace = try await realEngine.makePreviewComposition(
+      clips: vm.clipState.clips,
+      configuration: vm.configuration
+    )
+    #expect(previewAfterReplace.outputDuration > 0)
+
+    // 2. User manually overrides Stamps (OFF) and Auto-Trim (OFF) in Share Sheet Merge Options,
+    // while leaving Highlight Mode and Background Music managed by the preset.
+    vm.setDateAndLocationStampsForMerge(false)
+    vm.setAutoTrimForMerge(false)
+
+    // Host App edits the active preset again: removes custom audio to .none and turns Highlight
+    // Mode off (pruning Song B from disk).
+    let audioPathB = presetAudioDir.appendingPathComponent(importedB.relativeFilename).path
+    var presetWithoutAudioOrHighlight = editedPreset
+    presetWithoutAudioOrHighlight.backgroundMusic = .none
+    presetWithoutAudioOrHighlight.highlightMode = .off
+    presetWithoutAudioOrHighlight.dateAndLocationStampsEnabled = true
+    presetWithoutAudioOrHighlight.autoTrimEnabled = true
+    #expect(hostSettings.savePreset(presetWithoutAudioOrHighlight) == true)
+    #expect(FileManager.default.fileExists(atPath: audioPathB) == false)
+
+    await vm.refreshSettingsFromForeground()?.value
+
+    // Non-overridden preset fields (Background Music -> .none, Highlight Mode -> .off + cleared
+    // highlight trims) update, while explicit per-merge Stamps/Auto-Trim overrides stay intact.
+    #expect(vm.backgroundMusicForMerge == .none)
+    #expect(vm.highlightModeForMerge == .off)
+    #expect(
+      vm.clipState.clips.allSatisfy { clip in
+        if clip.isHighlightTrimmed {
+          return false
+        } else {
+          return true
+        }
+      } == true
+    )
+    #expect(vm.isDateAndLocationStampsEnabledForMerge == false)
+    #expect(vm.isAutoTrimEnabledForMerge == false)
+
+    let previewAfterRemove = try await realEngine.makePreviewComposition(
+      clips: vm.clipState.clips,
+      configuration: vm.configuration
+    )
+    #expect(previewAfterRemove.outputDuration > 0)
+
+    // 3. If a manually imported custom audio file vanishes from disk, foreground refresh falls
+    // back to the active preset's music (or .none if missing) instead of leaving a dead URL.
+    var presetWithBuiltIn = presetWithoutAudioOrHighlight
+    presetWithBuiltIn.backgroundMusic = .builtIn(.gentlePiano)
+    #expect(hostSettings.savePreset(presetWithBuiltIn) == true)
+
+    await vm.handlePickedAudioFile(sourceAudioA)?.value
+    #expect(vm.backgroundMusicForMerge.displayName == "Manual Override")
+
+    // While the staged manual override file still exists on disk, foreground refresh preserves it.
+    await vm.refreshSettingsFromForeground()?.value
+    #expect(vm.backgroundMusicForMerge.displayName == "Manual Override")
+
+    // Once the custom file no longer exists on disk, foreground refresh re-resolves from preset.
+    try FileManager.default.removeItem(at: stagedOverrideAudio)
+    await vm.refreshSettingsFromForeground()?.value
+    #expect(vm.backgroundMusicForMerge == .builtIn(.gentlePiano))
+
+    // 4. Deleting the active preset while Montage Preview is open still resets cleanly on
+    // foreground refresh and publishes updated PreviewInputs.
+    vm.presentMontagePreview()
+    #expect(vm.isShowingMontagePreview == true)
+    hostSettings.deletePreset(withID: initialPreset.id)
+    let publishedBeforeDeleteRefresh = publishedPreviewInputs.count
+    await vm.refreshSettingsFromForeground()?.value
+    #expect(vm.selectedPresetID == nil)
+    #expect(vm.backgroundMusicForMerge == .none)
+    #expect(publishedPreviewInputs.count > publishedBeforeDeleteRefresh)
+    vm.dismissMontagePreview()
   }
 
   @Test("Highlight Mode and Auto-Trim coexist with progressive per-clip analysis and reconciled row subtitles")

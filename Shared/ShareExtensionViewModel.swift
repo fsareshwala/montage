@@ -240,6 +240,7 @@ final class ShareExtensionViewModel: ObservableObject {
   private var hasUserOverriddenAutoTrim = false
   private var hasUserOverriddenDateAndLocationStamps = false
   private var hasUserOverriddenHighlightMode = false
+  private var hasUserOverriddenBackgroundMusic = false
 
   private var hasStartedInitialLoad = false
   private var hasFinalizedSession = false
@@ -490,24 +491,10 @@ final class ShareExtensionViewModel: ObservableObject {
     }
 
     settings.reload()
-    if !hasUserOverriddenAutoTrim {
-      isAutoTrimEnabledForMerge = settings.autoTrimEnabled
-    }
-
-    if !hasUserOverriddenDateAndLocationStamps {
-      isDateAndLocationStampsEnabledForMerge = settings.dateAndLocationStampsEnabled
-    }
-
-    if let activeID = selectedPresetID,
-      !settings.savedPresets.contains(where: { $0.id == activeID })
-    {
-      _ = selectPreset(withID: nil)
-    } else if !hasUserOverriddenHighlightMode, highlightModeForMerge != settings.highlightMode {
-      highlightModeForMerge = settings.highlightMode
-      if hasStartedInitialLoad, !isLoadingClips {
-        _ = scheduleHighlightAnalysisIfNeeded(for: settings.highlightMode)
-      }
-    }
+    let shouldScheduleHighlights = hasStartedInitialLoad && !isLoadingClips
+    let highlightTask = syncMergeOptionsWithReloadedSettings(
+      scheduleHighlightsIfLoaded: shouldScheduleHighlights
+    )
 
     let currentAuthStatus = engine.photoLibraryAuthorizationStatus()
     let didAuthStatusChange = currentAuthStatus != lastObservedPhotoAuthorizationStatus
@@ -535,7 +522,16 @@ final class ShareExtensionViewModel: ObservableObject {
     publishPreviewInputsIfNeeded()
     objectWillChange.send()
 
-    return resolutionTask
+    if let resolutionTask, let highlightTask {
+      return Task { @MainActor in
+        await resolutionTask.value
+        await highlightTask.value
+      }
+    } else if let resolutionTask {
+      return resolutionTask
+    } else {
+      return highlightTask
+    }
   }
 
   func handleSceneDidEnterBackground() {
@@ -555,17 +551,7 @@ final class ShareExtensionViewModel: ObservableObject {
 
     hasStartedInitialLoad = true
     settings.reload()
-    if !hasUserOverriddenAutoTrim {
-      isAutoTrimEnabledForMerge = settings.autoTrimEnabled
-    }
-
-    if !hasUserOverriddenDateAndLocationStamps {
-      isDateAndLocationStampsEnabledForMerge = settings.dateAndLocationStampsEnabled
-    }
-
-    if !hasUserOverriddenHighlightMode {
-      highlightModeForMerge = settings.highlightMode
-    }
+    _ = syncMergeOptionsWithReloadedSettings(scheduleHighlightsIfLoaded: false)
 
     activeLoadToken += 1
     let token = activeLoadToken
@@ -770,6 +756,7 @@ final class ShareExtensionViewModel: ObservableObject {
       audioImporter.cleanupImportedAudioFile(at: previousURL)
     }
 
+    hasUserOverriddenBackgroundMusic = true
     stagedCustomMusicURL = retainedCustomURL
     backgroundMusicForMerge = selection
     errorMessage = nil
@@ -827,6 +814,7 @@ final class ShareExtensionViewModel: ObservableObject {
 
         self.audioImportTask = nil
         self.isImportingAudioFile = false
+        self.hasUserOverriddenBackgroundMusic = true
         self.stagedCustomMusicURL = imported.stagedURL
         self.backgroundMusicForMerge = .customFile(
           url: imported.stagedURL,
@@ -867,33 +855,16 @@ final class ShareExtensionViewModel: ObservableObject {
         && !hasUserOverriddenAutoTrim
         && !hasUserOverriddenDateAndLocationStamps
         && !hasUserOverriddenHighlightMode
+        && !hasUserOverriddenBackgroundMusic
         && backgroundMusicForMerge == .none
       if alreadyAtDefault {
         return nil
       }
 
-      cancelAudioImport()
-      cleanupStagedCustomMusicFile()
-
-      selectedPresetID = nil
-      hasUserOverriddenAutoTrim = false
-      hasUserOverriddenDateAndLocationStamps = false
-      hasUserOverriddenHighlightMode = false
-      isAutoTrimEnabledForMerge = settings.autoTrimEnabled
-      isDateAndLocationStampsEnabledForMerge = settings.dateAndLocationStampsEnabled
-      backgroundMusicForMerge = .none
-      highlightModeForMerge = settings.highlightMode
-      errorMessage = nil
+      let highlightTask = resetMergeOptionsToHostDefaults(scheduleHighlightsIfLoaded: true)
       refreshSessionHeartbeat()
       selectionFeedbackTrigger += 1
-
-      if settings.highlightMode.isEnabled {
-        return scheduleHighlightAnalysisIfNeeded(for: settings.highlightMode)
-      } else {
-        cancelHighlightAnalysis()
-        clipState.clearAllHighlightTrims()
-        return nil
-      }
+      return highlightTask
     }
 
     guard let preset = settings.savedPresets.first(where: { $0.id == presetID }) else {
@@ -904,9 +875,10 @@ final class ShareExtensionViewModel: ObservableObject {
     cleanupStagedCustomMusicFile()
 
     selectedPresetID = preset.id
-    hasUserOverriddenAutoTrim = true
-    hasUserOverriddenDateAndLocationStamps = true
-    hasUserOverriddenHighlightMode = true
+    hasUserOverriddenAutoTrim = false
+    hasUserOverriddenDateAndLocationStamps = false
+    hasUserOverriddenHighlightMode = false
+    hasUserOverriddenBackgroundMusic = false
     isAutoTrimEnabledForMerge = preset.autoTrimEnabled
     isDateAndLocationStampsEnabledForMerge = preset.dateAndLocationStampsEnabled
     backgroundMusicForMerge = preset.backgroundMusic.resolvedSelection(
@@ -1869,6 +1841,126 @@ final class ShareExtensionViewModel: ObservableObject {
     }
     highlightAnalysisTask = task
     return task
+  }
+
+  @discardableResult
+  private func resetMergeOptionsToHostDefaults(
+    scheduleHighlightsIfLoaded: Bool
+  ) -> Task<Void, Never>? {
+    cancelAudioImport()
+    cleanupStagedCustomMusicFile()
+
+    selectedPresetID = nil
+    hasUserOverriddenAutoTrim = false
+    hasUserOverriddenDateAndLocationStamps = false
+    hasUserOverriddenHighlightMode = false
+    hasUserOverriddenBackgroundMusic = false
+    if isAutoTrimEnabledForMerge != settings.autoTrimEnabled {
+      isAutoTrimEnabledForMerge = settings.autoTrimEnabled
+    }
+
+    if isDateAndLocationStampsEnabledForMerge != settings.dateAndLocationStampsEnabled {
+      isDateAndLocationStampsEnabledForMerge = settings.dateAndLocationStampsEnabled
+    }
+
+    if backgroundMusicForMerge != .none {
+      backgroundMusicForMerge = .none
+    }
+
+    if highlightModeForMerge != settings.highlightMode {
+      highlightModeForMerge = settings.highlightMode
+    }
+
+    errorMessage = nil
+    if settings.highlightMode.isEnabled {
+      if scheduleHighlightsIfLoaded {
+        return scheduleHighlightAnalysisIfNeeded(for: settings.highlightMode)
+      } else {
+        return nil
+      }
+    } else {
+      cancelHighlightAnalysis()
+      clipState.clearAllHighlightTrims()
+      return nil
+    }
+  }
+
+  @discardableResult
+  private func syncMergeOptionsWithReloadedSettings(
+    scheduleHighlightsIfLoaded: Bool
+  ) -> Task<Void, Never>? {
+    if let activeID = selectedPresetID,
+      !settings.savedPresets.contains(where: { preset in
+        return preset.id == activeID
+      })
+    {
+      return resetMergeOptionsToHostDefaults(
+        scheduleHighlightsIfLoaded: scheduleHighlightsIfLoaded
+      )
+    }
+
+    let activePreset = selectedPreset
+    let baseAutoTrimEnabled: Bool
+    let baseDateAndLocationStampsEnabled: Bool
+    let baseHighlightMode: HighlightMode
+    let baseBackgroundMusic: BackgroundMusicSelection
+    if let activePreset {
+      baseAutoTrimEnabled = activePreset.autoTrimEnabled
+      baseDateAndLocationStampsEnabled = activePreset.dateAndLocationStampsEnabled
+      baseHighlightMode = activePreset.highlightMode
+      baseBackgroundMusic = activePreset.backgroundMusic.resolvedSelection(
+        in: settings.presetAudioDirectoryURL
+      )
+    } else {
+      baseAutoTrimEnabled = settings.autoTrimEnabled
+      baseDateAndLocationStampsEnabled = settings.dateAndLocationStampsEnabled
+      baseHighlightMode = settings.highlightMode
+      baseBackgroundMusic = .none
+    }
+
+    if !hasUserOverriddenAutoTrim, isAutoTrimEnabledForMerge != baseAutoTrimEnabled {
+      isAutoTrimEnabledForMerge = baseAutoTrimEnabled
+    }
+
+    if !hasUserOverriddenDateAndLocationStamps,
+      isDateAndLocationStampsEnabledForMerge != baseDateAndLocationStampsEnabled
+    {
+      isDateAndLocationStampsEnabledForMerge = baseDateAndLocationStampsEnabled
+    }
+
+    if !isImportingAudioFile {
+      if case .customFile(let url, _) = backgroundMusicForMerge,
+        !FileManager.default.fileExists(atPath: url.path)
+      {
+        if stagedCustomMusicURL == url {
+          stagedCustomMusicURL = nil
+        }
+
+        hasUserOverriddenBackgroundMusic = false
+        if backgroundMusicForMerge != baseBackgroundMusic {
+          backgroundMusicForMerge = baseBackgroundMusic
+        }
+      } else if !hasUserOverriddenBackgroundMusic,
+        backgroundMusicForMerge != baseBackgroundMusic
+      {
+        backgroundMusicForMerge = baseBackgroundMusic
+      }
+    }
+
+    var highlightTask: Task<Void, Never>?
+    if !hasUserOverriddenHighlightMode, highlightModeForMerge != baseHighlightMode {
+      highlightModeForMerge = baseHighlightMode
+      if baseHighlightMode.isEnabled {
+        if scheduleHighlightsIfLoaded {
+          highlightTask = scheduleHighlightAnalysisIfNeeded(for: baseHighlightMode)
+        }
+      } else {
+        cancelHighlightAnalysis()
+        clipState.clearAllHighlightTrims()
+      }
+    }
+
+    return highlightTask
   }
 
   private func makeEffectiveConfiguration() -> MergeConfiguration {
