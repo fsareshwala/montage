@@ -581,6 +581,21 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
     }
   }
 
+  /// Returns `true` when saving a single video clip solely because its playback speed was
+  /// increased (with no manual, highlight, or Auto-Trim cut active).
+  public func isSpeedOnlySingleClip(for configuration: MergeConfiguration) -> Bool {
+    if clips.count == 1,
+      clips[0].isSpedUp,
+      !hasSingleClipActiveTrim,
+      singleClipTrimPlan(for: configuration) == nil,
+      !hasUnresolvedHighFrameRateSingleClipTrimCandidate(for: configuration)
+    {
+      return true
+    } else {
+      return false
+    }
+  }
+
   public func canSave(with configuration: MergeConfiguration) -> Bool {
     if configuration.canProcess(clips: clips) {
       return true
@@ -637,6 +652,7 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
     }
 
     if hasSingleClipActiveTrim
+      || clips[0].isSpedUp
       || singleClipTrimPlan(for: configuration) != nil
       || hasUnresolvedHighFrameRateSingleClipTrimCandidate(for: configuration)
     {
@@ -648,7 +664,7 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
         return "Select at least 2 items to merge, or tap Add Video below to include another photo or video clip."
       } else {
         return
-          "Select at least 2 videos to merge, press and hold the clip to trim it, or turn on Auto-Trim in Options below to trim a single clip."
+          "Select at least 2 videos to merge, press and hold the clip to trim or speed it up, or turn on Auto-Trim in Options below to trim a single clip."
       }
     }
 
@@ -673,6 +689,8 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
       || hasUnresolvedHighFrameRateSingleClipTrimCandidate(for: configuration)
     {
       return "Trim and Save"
+    } else if clips.count == 1, clips[0].isSpedUp {
+      return "Save Video"
     } else {
       return "Merge and Save"
     }
@@ -684,6 +702,8 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
       || hasUnresolvedHighFrameRateSingleClipTrimCandidate(for: configuration)
     {
       return "scissors"
+    } else if clips.count == 1, clips[0].isSpedUp {
+      return SystemSymbolCompatibility.shared.playbackSpeed
     } else {
       return SystemSymbolCompatibility.shared.videoStackFill
     }
@@ -726,6 +746,10 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
     var merged = resolved
     if merged.isMuted != existing.isMuted {
       merged = merged.withMuted(existing.isMuted)
+    }
+
+    if merged.playbackSpeed != existing.playbackSpeed {
+      merged = merged.withPlaybackSpeed(existing.playbackSpeed)
     }
 
     if let existingTrim = existing.manualTrimRange, merged.manualTrimRange == nil {
@@ -855,6 +879,22 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
     return updated
   }
 
+  /// Updates the per-clip playback speed for `id`, returning the updated clip or `nil` when
+  /// missing or when the clip is a static photo.
+  @discardableResult
+  public mutating func setPlaybackSpeed(
+    _ speed: ClipSpeed,
+    forClipWithID id: UUID
+  ) -> ClipItem? {
+    guard let index = clips.firstIndex(where: { $0.id == id }), !clips[index].isStaticPhoto else {
+      return nil
+    }
+
+    let updated = clips[index].withPlaybackSpeed(speed)
+    clips[index] = updated
+    return updated
+  }
+
   /// Applies automatic highlight trim windows across matching clips without overwriting manual trims.
   public mutating func applyHighlightTrims(_ trimsByClipID: [UUID: ClipTrimRange?]) {
     guard !trimsByClipID.isEmpty else {
@@ -965,6 +1005,47 @@ public nonisolated struct KenBurnsAnchor: Sendable, Equatable {
   }
 }
 
+/// Per-clip playback speed multiplier applied non-destructively during preview and export.
+public nonisolated enum ClipSpeed: String, CaseIterable, Identifiable, Sendable, Equatable, Codable {
+  case normal = "1x"
+  case onePointFive = "1.5x"
+  case double = "2x"
+
+  public var id: String {
+    return rawValue
+  }
+
+  public var multiplier: Double {
+    switch self {
+    case .normal:
+      return 1.0
+    case .onePointFive:
+      return 1.5
+    case .double:
+      return 2.0
+    }
+  }
+
+  public var displayName: String {
+    switch self {
+    case .normal:
+      return "1×"
+    case .onePointFive:
+      return "1.5×"
+    case .double:
+      return "2×"
+    }
+  }
+
+  public var isSpedUp: Bool {
+    if self == .normal {
+      return false
+    } else {
+      return true
+    }
+  }
+}
+
 /// Lightweight representation of a video clip or static photo slide selected for merging.
 public nonisolated struct ClipItem: Identifiable, Sendable {
   /// Default playback duration applied to every static photo slide with Ken Burns motion.
@@ -989,6 +1070,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
   public let filename: String?
   public let nominalFrameRate: Float?
   public let isMuted: Bool
+  public let playbackSpeed: ClipSpeed
   public let scaledSegments: [TimeScaledSegment]?
   public let isStaticPhoto: Bool
   public let kenBurnsAnchor: KenBurnsAnchor?
@@ -1010,6 +1092,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     filename: String? = nil,
     nominalFrameRate: Float? = nil,
     isMuted: Bool = false,
+    playbackSpeed: ClipSpeed = .normal,
     scaledSegments: [TimeScaledSegment]? = nil,
     manualTrimRange: ClipTrimRange? = nil,
     highlightTrimRange: ClipTrimRange? = nil,
@@ -1032,6 +1115,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       filename: filename,
       nominalFrameRate: nominalFrameRate,
       isMuted: isMuted,
+      playbackSpeed: playbackSpeed,
       scaledSegments: scaledSegments,
       manualTrimRange: manualTrimRange,
       highlightTrimRange: highlightTrimRange,
@@ -1057,6 +1141,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     filename: String? = nil,
     nominalFrameRate: Float? = nil,
     isMuted: Bool = false,
+    playbackSpeed: ClipSpeed = .normal,
     scaledSegments: [TimeScaledSegment]? = nil,
     manualTrimRange: ClipTrimRange? = nil,
     highlightTrimRange: ClipTrimRange? = nil,
@@ -1143,16 +1228,41 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     self.manualTrimRange = normalizedTrim
     self.highlightTrimRange = normalizedHighlight
 
+    let effectivePlaybackSpeed: ClipSpeed
+    if isStaticPhoto {
+      effectivePlaybackSpeed = .normal
+    } else {
+      effectivePlaybackSpeed = playbackSpeed
+    }
+
+    self.playbackSpeed = effectivePlaybackSpeed
+
     let effectiveTrim = normalizedTrim ?? normalizedHighlight
-    if let effectiveTrim {
-      self.duration = effectiveTrim.duration
+    if effectivePlaybackSpeed == .normal {
+      if let effectiveTrim {
+        self.duration = effectiveTrim.duration
+        self.mediaDuration = CMTime(
+          seconds: effectiveTrim.duration,
+          preferredTimescale: MergeConfiguration.compositionTimescale
+        )
+      } else {
+        self.duration = baseUntrimmedDuration
+        self.mediaDuration = baseUntrimmedMediaDuration
+      }
+    } else {
+      let keptNatural: TimeInterval
+      if let effectiveTrim {
+        keptNatural = effectiveTrim.duration
+      } else {
+        keptNatural = baseUntrimmedDuration
+      }
+
+      let scaledSeconds = max(0, keptNatural / effectivePlaybackSpeed.multiplier)
+      self.duration = scaledSeconds
       self.mediaDuration = CMTime(
-        seconds: effectiveTrim.duration,
+        seconds: scaledSeconds,
         preferredTimescale: MergeConfiguration.compositionTimescale
       )
-    } else {
-      self.duration = baseUntrimmedDuration
-      self.mediaDuration = baseUntrimmedMediaDuration
     }
 
     self.thumbnail = thumbnail
@@ -1284,18 +1394,28 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     return untrimmedDuration > ClipTrimRange.minimumDuration + ClipTrimRange.boundaryTolerance
   }
 
-  /// Total seconds removed from the clip by either a manual trim or an automatic highlight trim.
-  public var subClipTrimmedDuration: TimeInterval {
-    return max(0, untrimmedDuration - duration)
+  /// Indicates whether the user has applied a playback speed faster than `1×`.
+  public var isSpedUp: Bool {
+    return playbackSpeed.isSpedUp
   }
 
-  /// Total seconds shaved off the clip by manual trimming.
-  public var manuallyTrimmedDuration: TimeInterval {
-    if manualTrimRange == nil {
+  /// Total seconds removed from the clip by either a manual trim or an automatic highlight trim
+  /// in the clip's natural `1×` timeline.
+  public var subClipTrimmedDuration: TimeInterval {
+    guard let activeTrimRange else {
       return 0
-    } else {
-      return max(0, untrimmedDuration - duration)
     }
+
+    return max(0, untrimmedDuration - activeTrimRange.duration)
+  }
+
+  /// Total seconds shaved off the clip by manual trimming in the clip's natural `1×` timeline.
+  public var manuallyTrimmedDuration: TimeInterval {
+    guard let manualTrimRange else {
+      return 0
+    }
+
+    return max(0, untrimmedDuration - manualTrimRange.duration)
   }
 
   /// Compact badge describing the active manual trim window (e.g. `0:02–0:14`), if trimmed.
@@ -1335,6 +1455,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       filename: filename,
       nominalFrameRate: nominalFrameRate,
       isMuted: isMuted,
+      playbackSpeed: playbackSpeed,
       scaledSegments: scaledSegments,
       manualTrimRange: manualTrimRange,
       highlightTrimRange: highlightTrimRange,
@@ -1362,6 +1483,47 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       filename: filename,
       nominalFrameRate: nominalFrameRate,
       isMuted: muted,
+      playbackSpeed: playbackSpeed,
+      scaledSegments: scaledSegments,
+      manualTrimRange: manualTrimRange,
+      highlightTrimRange: highlightTrimRange,
+      isStaticPhoto: isStaticPhoto,
+      kenBurnsAnchor: kenBurnsAnchor,
+      hasAttemptedSloMoEnrichment: hasAttemptedSloMoEnrichment
+    )
+  }
+
+  /// Returns a copy of this clip with `playbackSpeed` updated while preserving identity, trims,
+  /// and metadata. Static photos remain fixed at `.normal`.
+  public func withPlaybackSpeed(_ speed: ClipSpeed) -> ClipItem {
+    let resolvedSpeed: ClipSpeed
+    if isStaticPhoto {
+      resolvedSpeed = .normal
+    } else {
+      resolvedSpeed = speed
+    }
+
+    if resolvedSpeed == playbackSpeed {
+      return self
+    }
+
+    return ClipItem(
+      id: id,
+      fileURL: fileURL,
+      assetLocalIdentifier: assetLocalIdentifier,
+      hasResolvedPhotoAsset: hasResolvedPhotoAsset,
+      duration: untrimmedDuration,
+      mediaDuration: untrimmedMediaDuration,
+      sourceVideoTimeRange: sourceVideoTimeRange,
+      thumbnail: thumbnail,
+      naturalSize: naturalSize,
+      preferredTransform: preferredTransform,
+      creationDate: creationDate,
+      location: location,
+      filename: filename,
+      nominalFrameRate: nominalFrameRate,
+      isMuted: isMuted,
+      playbackSpeed: resolvedSpeed,
       scaledSegments: scaledSegments,
       manualTrimRange: manualTrimRange,
       highlightTrimRange: highlightTrimRange,
@@ -1390,6 +1552,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       filename: filename,
       nominalFrameRate: nominalFrameRate,
       isMuted: isMuted,
+      playbackSpeed: playbackSpeed,
       scaledSegments: scaledSegments,
       manualTrimRange: trimRange,
       highlightTrimRange: highlightTrimRange,
@@ -1418,6 +1581,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       filename: filename,
       nominalFrameRate: nominalFrameRate,
       isMuted: isMuted,
+      playbackSpeed: playbackSpeed,
       scaledSegments: scaledSegments,
       manualTrimRange: manualTrimRange,
       highlightTrimRange: trimRange,
@@ -1509,6 +1673,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       filename: filename,
       nominalFrameRate: nominalFrameRate,
       isMuted: isMuted,
+      playbackSpeed: playbackSpeed,
       scaledSegments: clamped,
       manualTrimRange: resolvedManualTrim,
       highlightTrimRange: resolvedHighlightTrim,
@@ -1539,6 +1704,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       filename: filename,
       nominalFrameRate: nominalFrameRate,
       isMuted: isMuted,
+      playbackSpeed: playbackSpeed,
       scaledSegments: scaledSegments,
       manualTrimRange: manualTrimRange,
       highlightTrimRange: highlightTrimRange,

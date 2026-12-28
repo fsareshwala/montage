@@ -2655,6 +2655,75 @@ struct ClipListSnapshotStateTests {
     #expect(vm.clipState.actionButtonTitle(for: vm.configuration) == "Trim and Save")
   }
 
+  @Test("Highlight Mode scales source window by playback speed without re-analyzing and supports single-clip speed save")
+  func highlightModeWithPlaybackSpeedAndSingleClipSave() async {
+    let suiteName = "com.sareshwala.faraaz.montage.tests.speed-highlight.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defaults.removePersistentDomain(forName: suiteName)
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let settings = AppSettings(defaults: defaults)
+    settings.autoTrimEnabled = false
+    settings.highlightMode = .off
+
+    let clip = makeClip(name: "long_action", duration: 20.0, size: CGSize(width: 1080, height: 1920))
+    var scores = Array(repeating: 0.1, count: 40)
+    for index in 10..<30 {
+      scores[index] = 0.95
+    }
+
+    let profile = ClipHighlightProfile(untrimmedDuration: 20.0, binScores: scores)
+    let stubAnalyzer = StubHighlightAnalyzer(profilesByClipID: [clip.id: profile])
+    let engine = MockVideoMergeEngine(initialClips: [clip])
+    var completedCount = 0
+    let vm = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: engine,
+      highlightAnalyzer: stubAnalyzer,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {
+        completedCount += 1
+      }
+    )
+    await vm.loadSharedClips()
+
+    // Enabling 5s Highlight Mode analyzes once and picks a 5s source window (5s output at 1x).
+    await vm.setHighlightModeForMerge(.fiveSeconds)?.value
+    #expect(stubAnalyzer.callCount(for: clip.id) == 1)
+    let range1x = vm.clipState.clips[0].highlightTrimRange
+    #expect(abs((range1x?.duration ?? 0) - 5.0) <= 0.01)
+    #expect(abs(vm.clipState.clips[0].duration - 5.0) <= 0.01)
+
+    // Speeding up to 2x picks a 10s source window (5s output) from cache with zero re-analysis.
+    vm.setClipPlaybackSpeed(forClipWithID: clip.id, speed: .double)
+    #expect(stubAnalyzer.callCount(for: clip.id) == 1)
+    let range2x = vm.clipState.clips[0].highlightTrimRange
+    #expect(abs((range2x?.duration ?? 0) - 10.0) <= 0.01)
+    #expect(abs(vm.clipState.clips[0].duration - 5.0) <= 0.01)
+
+    // Changing only speed through applyClipTrimEdit preserves Highlight Mode and updates to 1.5x.
+    vm.applyClipTrimEdit(trimRange: nil, playbackSpeed: .onePointFive, forClipWithID: clip.id)
+    #expect(vm.clipState.clips[0].isManuallyTrimmed == false)
+    #expect(vm.clipState.clips[0].playbackSpeed == .onePointFive)
+    let range15x = vm.clipState.clips[0].highlightTrimRange
+    #expect(abs((range15x?.duration ?? 0) - 7.5) <= 0.01)
+    #expect(abs(vm.clipState.clips[0].duration - 5.0) <= 0.01)
+    #expect(stubAnalyzer.callCount(for: clip.id) == 1)
+
+    // Turning Highlight Mode off leaves a single sped-up clip eligible for Save Video.
+    await vm.setHighlightModeForMerge(.off)?.value
+    #expect(vm.clipState.clips[0].isHighlightTrimmed == false)
+    #expect(vm.canSave == true)
+    #expect(vm.clipState.actionButtonTitle(for: vm.configuration) == "Save Video")
+
+    await vm.startMerge()?.value
+    #expect(completedCount == 1)
+  }
+
   @Test("Background Music manages built-in moods, custom audio imports, error handling, and cleanup on dismiss")
   func backgroundMusicAndCustomAudioLifecycle() async {
     let suiteName = "com.sareshwala.faraaz.montage.tests.music.\(UUID().uuidString)"

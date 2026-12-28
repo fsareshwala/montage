@@ -104,8 +104,12 @@ struct ShareExtensionView: View {
         onCancel: {
           viewModel.dismissClipTrim()
         },
-        onApply: { trimRange in
-          viewModel.applyManualTrim(trimRange, forClipWithID: clip.id)
+        onApply: { trimRange, playbackSpeed in
+          viewModel.applyClipTrimEdit(
+            trimRange: trimRange,
+            playbackSpeed: playbackSpeed,
+            forClipWithID: clip.id
+          )
         }
       )
     }
@@ -218,7 +222,8 @@ struct ShareExtensionView: View {
       onToggleMute: viewModel.toggleMuteClip,
       onAddClips: viewModel.presentVideoPicker,
       onTrimClip: viewModel.presentClipTrim,
-      onResetTrimClip: viewModel.resetManualTrim
+      onResetTrimClip: viewModel.resetManualTrim,
+      onSetPlaybackSpeed: viewModel.setClipPlaybackSpeed
     )
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .ignoresSafeArea(edges: [.top, .horizontal])
@@ -498,7 +503,14 @@ struct ShareExtensionView: View {
   private func mergingProgressContent(phase: MergePhase) -> some View {
     VStack(spacing: 10) {
       HStack {
-        Text(phase.statusText(forClipCount: viewModel.clipState.clips.count))
+        Text(
+          phase.statusText(
+            forClipCount: viewModel.clipState.clips.count,
+            isSpeedOnlySingleClip: viewModel.clipState.isSpeedOnlySingleClip(
+              for: viewModel.configuration
+            )
+          )
+        )
           .font(.subheadline.weight(.semibold))
           .foregroundStyle(.primary)
 

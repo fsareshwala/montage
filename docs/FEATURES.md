@@ -28,8 +28,9 @@ Repo-root-relative specs, defaults, rationale, and file maps (`AGENTS.md §2–�
   thumbnails, durations, capture-time subtitles, summary pill (`▶ N clips · 0:XX`), footer pairing
   **Merge Options** (`slider.horizontal.3` `Menu`, badge count including audio import/highlights:
   **Highlight Mode**/`Highlight: <mode>`, **Background Music**/`Music: <name>`, **Date and Location
-  Stamps**, `Auto-Trim (<5|15|30>-second)`) beside **Merge and Save** (2+) or **Trim and Save** (1
-  clip via Auto-Trim `§6`, manual trim, video Highlight Mode `§10`), + **Preset** row above
+  Stamps**, `Auto-Trim (<5|15|30>-second)`) beside **Merge and Save** (2+), **Trim and Save** (1
+  clip via Auto-Trim `§6`, manual trim, video Highlight Mode `§10`), or **Save Video** (1 clip
+  sped up to `1.5×`/`2×`), + **Preset** row above
   `[Merge Options] + [Save]` when `!savedPresets.isEmpty` (overrides layer over active
   `selectedPresetID`).
 - **Removal:** Partial/full swipe **Remove**, context **Remove Clip**, VoiceOver **Remove** delete
@@ -41,9 +42,14 @@ Repo-root-relative specs, defaults, rationale, and file maps (`AGENTS.md §2–�
   immediate teardown): **Trim Clip…** (disabled if `untrimmedDuration <= 1.01s`; `ClipTrimView`
   seeds `activeTrimRange`—inheriting `highlightTrimRange`—`ClipTrimTrack`, `<= 8` `120x120` thumbs,
   `1.0s` min, tenths, VoiceOver `0.5s` steps, coalesced seeks, **Reset Trim**; kept duration becomes
-  headline + `0:XX–0:YY` scissors badge or tenths `0:XX.X–0:YY.Y`), **Reset Trim**, **Mute
-  Clip**/**Unmute Clip** (VoiceOver `"Trim Clip"`, `"Reset Trim"`, `"Mute"`/`"Unmute"`, `"Remove"`;
-  `Muted` omits audio). Photos show `Photo`, omit Trim/Mute.
+  headline + `0:XX–0:YY` scissors badge or tenths `0:XX.X–0:YY.Y`), **Reset Trim**, **Speed**
+  submenu (`1×`, `1.5×`, `2×`; `ClipSpeed`, `SystemSymbolCompatibility.playbackSpeed`, `1×` hides
+  badge, `1.5×`/`2×` show badge + scaled duration + `AVAudioTimePitchAlgorithm.timeDomain` preview /
+  default `.spectral` export, `ClipTrimView` adds segmented **Playback Speed** picker keeping
+  `ClipTrimRange` in `1×` source coords and `resolvedManualTrimRange == nil` on speed-only edits so
+  Highlight Mode stays intact), **Mute Clip**/**Unmute Clip** (VoiceOver `"Trim Clip"`, `"Reset
+  Trim"`, `"Speed <value>"`, `"Mute"`/`"Unmute"`, `"Remove"`; `Muted` omits audio). Photos show
+  `Photo`, omit Trim/Speed/Mute.
 - **Whole-montage preview:** Summary pill opens `.dark` `MontagePreviewView`
   (`AVPlayerViewController`, PiP off) via `VideoMergeEngine.makePreviewComposition` (`1.5s` buffer;
   `AVComposition` + `AVVideoComposition` + `AVAudioMix`, trims, Ken Burns, Blurred Fill/black bars,
@@ -105,8 +111,8 @@ Repo-root-relative specs, defaults, rationale, and file maps (`AGENTS.md §2–�
 - **Passthrough fast path:** Needs 2+ video clips, Clip 1 even `naturalSize` (`>= 2x2`), single
   `CMFormatDescription`/track, matching `naturalSize` (`<= 1.0px`), `preferredTransform` (`<= 0.001`),
   codec, `VideoColorProfile`, audio presence/codec (all-muted eligible; partial mute blocks),
-  `TransitionStyle.none`, no photos, Slo-Mo, trims, custom compositor, music, leveling, or Auto-Trim
-  cut; preserves transform, falls back per `AGENTS.md §3`.
+  `TransitionStyle.none`, no photos, Slo-Mo, playback speed `1.5×`/`2×`, trims, custom compositor,
+  music, leveling, or Auto-Trim cut; preserves transform, falls back per `AGENTS.md §3`.
 - **Warning & self-sizing:** `ClipOrientationAudit` checks clips vs Clip 1 (`portrait`, `landscape`,
   `square`): Clip 1 gray reference badge, amber **Incompatible Orientations** banner, amber row
   highlights stacking with `§6`. `ClipListCollectionViewController` sets
@@ -282,9 +288,12 @@ Repo-root-relative specs, defaults, rationale, and file maps (`AGENTS.md §2–�
   - `ClipHighlightProfile.bestWindow(targetDuration:)` scans `0.25s` steps (`0.72` penalty on
     first/last `0.75s` when slack `>= 2.0s`, center tie-break); single-clip **Trim and Save** needs
     `untrimmedDuration > target + 0.01s`; photos shorten to `3.0s` only for `3 seconds` (`4.0s`
-    else). `manualTrimRange` overrides `highlightTrimRange` (**Reset Trim** restores); pending rows
-    show `sparkles` `Finding highlight…`, clips `<=` target show `0:00–0:XX`, Auto-Trim cuts adjust
-    displayed end alongside `0:XX trimmed`, `Removed by Auto-Trim` hides badge.
+    else). `manualTrimRange` overrides `highlightTrimRange` (**Reset Trim** restores);
+    `sourceTargetDuration` scales the selected `1×` source window by `ClipSpeed.multiplier` (`5s`
+    Highlight at `2×` selects `10s` of source footage so output plays for `5s`, reusing cached
+    `ClipHighlightProfile`); pending rows show `sparkles` `Finding highlight…`, clips `<=` target
+    show `0:00–0:XX`, Auto-Trim cuts adjust displayed end (scaled back to `1×` source seconds for
+    sped-up clips) alongside `0:XX trimmed`, `Removed by Auto-Trim` hides badge.
 - **Background Music (`BackgroundMusicSelection`: `None` [Default], 4 moods, custom file):**
   - **Merge Options** submenu (`§1`; no Host default): `None`, 4 procedural 16s mono 32 kHz PCM16
     `.wav` moods (*Warm Acoustic*, *Sunny Upbeat*, *Gentle Piano*, *Calm Ambient*) cached by

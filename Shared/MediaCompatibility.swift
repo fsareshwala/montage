@@ -1050,6 +1050,28 @@ public nonisolated struct TimeScaledSegment: Sendable, Equatable {
 
     return targetCursor
   }
+
+  /// Scales each segment's target playback duration inversely by `speed.multiplier`.
+  public static func applyingPlaybackSpeed(
+    _ speed: ClipSpeed,
+    to segments: [TimeScaledSegment],
+    timescale: CMTimeScale = 600
+  ) -> [TimeScaledSegment] {
+    guard speed.isSpedUp, !segments.isEmpty else {
+      return segments
+    }
+
+    let safeTimescale = max(1, timescale)
+    let minimumSeconds = max(0.001, 1.0 / Double(safeTimescale))
+    return segments.map { segment in
+      let scaledSeconds = max(minimumSeconds, segment.targetDuration.seconds / speed.multiplier)
+      let scaledDuration = CMTime(seconds: scaledSeconds, preferredTimescale: safeTimescale)
+      return TimeScaledSegment(
+        sourceRange: segment.sourceRange,
+        targetDuration: scaledDuration
+      )
+    }
+  }
 }
 
 // MARK: - Video Composition Builder Compatibility

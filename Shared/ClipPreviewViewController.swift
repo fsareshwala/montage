@@ -116,10 +116,17 @@ final class ClipPreviewViewController: UIViewController {
     view.isAccessibilityElement = true
     if clip.isStaticPhoto {
       view.accessibilityLabel = "Photo preview, duration \(clip.formattedDuration)"
-    } else if clip.isMuted {
-      view.accessibilityLabel = "Video preview, duration \(clip.formattedDuration), muted"
     } else {
-      view.accessibilityLabel = "Video preview, duration \(clip.formattedDuration)"
+      var previewParts = ["Video preview", "duration \(clip.formattedDuration)"]
+      if clip.isSpedUp {
+        previewParts.append("\(clip.playbackSpeed.displayName) speed")
+      }
+
+      if clip.isMuted {
+        previewParts.append("muted")
+      }
+
+      view.accessibilityLabel = previewParts.joined(separator: ", ")
     }
 
     posterImageView.translatesAutoresizingMaskIntoConstraints = false
@@ -203,12 +210,12 @@ final class ClipPreviewViewController: UIViewController {
     queuePlayer = nil
   }
 
-  /// Builds a playable `AVAsset` for `clip`, preserving PhotoKit Slo-Mo speed ramps via a
-  /// lightweight time-scaled `AVComposition` when `clip.hasTimeScaling` is `true` and falling back
-  /// to a zero-overhead `AVURLAsset` otherwise.
+  /// Builds a playable `AVAsset` for `clip`, preserving PhotoKit Slo-Mo speed ramps and per-clip
+  /// playback speed via a lightweight time-scaled `AVComposition` and falling back to a
+  /// zero-overhead `AVURLAsset` otherwise.
   nonisolated static func makePreviewAsset(for clip: ClipItem) async -> AVAsset {
     let sourceAsset = AVURLAsset(url: clip.fileURL)
-    guard clip.hasTimeScaling, let segments = clip.scaledSegments, !segments.isEmpty else {
+    guard clip.hasTimeScaling || clip.isSpedUp else {
       return sourceAsset
     }
 
@@ -243,15 +250,40 @@ final class ClipPreviewViewController: UIViewController {
       videoTrackRange = (try? await sourceVideoTrack.load(.timeRange)) ?? .invalid
     }
 
-    var clampedSegments = TimeScaledSegment.clampedSegments(
-      segments,
-      to: videoTrackRange,
-      timescale: MergeConfiguration.compositionTimescale
-    )
-    let hasScaledSegment = clampedSegments.contains { segment in
-      return segment.isTimeScaled
+    var clampedSegments: [TimeScaledSegment]
+    if let segments = clip.scaledSegments, !segments.isEmpty {
+      clampedSegments = TimeScaledSegment.clampedSegments(
+        segments,
+        to: videoTrackRange,
+        timescale: MergeConfiguration.compositionTimescale
+      )
+    } else {
+      guard
+        videoTrackRange.isValid,
+        videoTrackRange.duration.isNumeric,
+        CMTimeCompare(videoTrackRange.duration, .zero) > 0
+      else {
+        return sourceAsset
+      }
+
+      clampedSegments = [
+        TimeScaledSegment(
+          sourceRange: videoTrackRange,
+          targetDuration: videoTrackRange.duration
+        ),
+      ]
     }
-    guard hasScaledSegment, !Task.isCancelled else {
+
+    if !clip.isSpedUp {
+      let hasScaledSegment = clampedSegments.contains { segment in
+        return segment.isTimeScaled
+      }
+      guard hasScaledSegment else {
+        return sourceAsset
+      }
+    }
+
+    guard !clampedSegments.isEmpty, !Task.isCancelled else {
       return sourceAsset
     }
 
@@ -267,6 +299,14 @@ final class ClipPreviewViewController: UIViewController {
       }
 
       clampedSegments = sliced
+    }
+
+    if clip.isSpedUp {
+      clampedSegments = TimeScaledSegment.applyingPlaybackSpeed(
+        clip.playbackSpeed,
+        to: clampedSegments,
+        timescale: MergeConfiguration.compositionTimescale
+      )
     }
 
     let preferredTransform =
@@ -501,7 +541,7 @@ final class ClipPreviewViewController: UIViewController {
           player.play()
         }
       }
-    } else if clip.hasTimeScaling {
+    } else if clip.hasTimeScaling || clip.isSpedUp {
       let clipToLoad = clip
       preparationTask = Task { @MainActor [weak self, weak player] in
         let previewAsset = await Self.makePreviewAsset(for: clipToLoad)
@@ -510,6 +550,7 @@ final class ClipPreviewViewController: UIViewController {
         }
 
         let templateItem = AVPlayerItem(asset: previewAsset)
+        templateItem.audioTimePitchAlgorithm = .timeDomain
         templateItem.preferredForwardBufferDuration = 1.0
         self.playerLooper = AVPlayerLooper(player: player, templateItem: templateItem)
         if self.isPlaybackRequested {

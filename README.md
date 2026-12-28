@@ -65,13 +65,15 @@ Saved videos keep the first clip's capture date, time, and GPS coordinates so th
 chronological order in Apple Photos. Montage also embeds QuickTime creation date and ISO 6709 GPS
 metadata in exported `.mov` files, so videos returned from Apple Shortcuts keep their metadata too.
 
-### Instant Previews and Quick Clip Trim
+### Instant Previews, Quick Clip Trim, and Speed Controls
 
-Press and hold any clip to watch a looping preview, mute it, or choose **Trim Clip…** to shave off
-shaky starts and ends with a dual-handle scrubber (1-second minimum, non-destructive until you
-save). Trimming a single clip lets you save right away even when Auto-Trim is off. Tap the `▶`
-summary pill at the top to preview the full montage before saving, without waiting on a temporary
-export.
+Press and hold any clip to watch a looping preview, mute it, set its **Speed** (`1×`, `1.5×`, or
+`2×`), or choose **Trim Clip…** to shave off shaky starts and ends with a dual-handle scrubber and
+inline playback speed picker (1-second minimum, non-destructive until you save). Audio keeps its
+natural pitch when sped up, and Highlight Mode automatically grabs a longer source window so a
+5-second highlight at `2×` still plays for a full 5 seconds. Trimming or speeding up a single clip
+lets you save right away even when Auto-Trim is off. Tap the `▶` summary pill at the top to preview
+the full montage before saving, without waiting on a temporary export.
 
 ### Highlight Mode
 

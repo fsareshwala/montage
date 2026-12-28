@@ -102,6 +102,7 @@ final class ClipTrimViewModel: ObservableObject {
   @Published private(set) var startSeconds: TimeInterval
   @Published private(set) var endSeconds: TimeInterval
   @Published private(set) var playheadSeconds: TimeInterval
+  @Published private(set) var playbackSpeed: ClipSpeed
   @Published private(set) var isPlaying = false
   @Published private(set) var thumbnails: [UIImage] = []
   @Published private(set) var player: AVPlayer?
@@ -113,6 +114,7 @@ final class ClipTrimViewModel: ObservableObject {
   private var pendingSeekSeconds: TimeInterval?
   private var isScrubbing = false
   private var wasPlayingBeforeScrub = false
+  private var didModifyTrimHandles = false
   private var isStopped = false
 
   private nonisolated let mediaTaskBox = LockedValue<Task<Void, Never>?>(nil)
@@ -127,6 +129,7 @@ final class ClipTrimViewModel: ObservableObject {
     self.startSeconds = initialStart
     self.endSeconds = initialEnd
     self.playheadSeconds = initialStart
+    self.playbackSpeed = clip.playbackSpeed
   }
 
   deinit {
@@ -149,6 +152,10 @@ final class ClipTrimViewModel: ObservableObject {
     return max(0, endSeconds - startSeconds)
   }
 
+  var keptOutputDuration: TimeInterval {
+    return keptDuration / playbackSpeed.multiplier
+  }
+
   var hasActiveTrim: Bool {
     if resolvedTrimRange != nil {
       return true
@@ -165,12 +172,25 @@ final class ClipTrimViewModel: ObservableObject {
     )
   }
 
+  /// Returns `nil` when only playback speed was changed on a clip without an existing manual trim,
+  /// avoiding freezing an active Highlight Mode window as a manual trim.
+  var resolvedManualTrimRange: ClipTrimRange? {
+    if clip.manualTrimRange == nil && !didModifyTrimHandles {
+      return nil
+    }
+
+    return resolvedTrimRange
+  }
+
   func prepareMediaIfNeeded() {
     guard !isStopped, player == nil, mediaTask == nil else {
       return
     }
 
-    let untrimmedClip = clip.withManualTrim(nil).withHighlightTrim(nil)
+    let untrimmedClip = clip
+      .withManualTrim(nil)
+      .withHighlightTrim(nil)
+      .withPlaybackSpeed(.normal)
     let task = Task { @MainActor [weak self] in
       let previewAsset = await ClipPreviewViewController.makePreviewAsset(for: untrimmedClip)
       guard let self, !Task.isCancelled, !self.isStopped else {
@@ -182,6 +202,17 @@ final class ClipTrimViewModel: ObservableObject {
     }
     mediaTask = task
     mediaTaskBox.value = task
+  }
+
+  func setPlaybackSpeed(_ speed: ClipSpeed) {
+    guard playbackSpeed != speed else {
+      return
+    }
+
+    playbackSpeed = speed
+    if isPlaying, let player {
+      playAtCurrentSpeed(player)
+    }
   }
 
   func togglePlayback() {
@@ -197,7 +228,7 @@ final class ClipTrimViewModel: ObservableObject {
         seek(to: startSeconds)
       }
 
-      player.play()
+      playAtCurrentSpeed(player)
       isPlaying = true
     }
   }
@@ -225,6 +256,7 @@ final class ClipTrimViewModel: ObservableObject {
       return
     }
 
+    didModifyTrimHandles = true
     startSeconds = clamped
     playheadSeconds = clamped
     scheduleCoalescedSeek(to: clamped)
@@ -240,6 +272,7 @@ final class ClipTrimViewModel: ObservableObject {
       return
     }
 
+    didModifyTrimHandles = true
     endSeconds = clamped
     playheadSeconds = clamped
     scheduleCoalescedSeek(to: clamped)
@@ -258,12 +291,16 @@ final class ClipTrimViewModel: ObservableObject {
         scheduleCoalescedSeek(to: startSeconds)
       }
 
-      player?.play()
+      if let player {
+        playAtCurrentSpeed(player)
+      }
+
       isPlaying = true
     }
   }
 
   func resetTrim() {
+    didModifyTrimHandles = true
     startSeconds = 0
     endSeconds = untrimmedDuration
     playheadSeconds = 0
@@ -301,8 +338,13 @@ final class ClipTrimViewModel: ObservableObject {
 
   // MARK: - Private Helpers
 
+  private func playAtCurrentSpeed(_ player: AVPlayer) {
+    player.playImmediately(atRate: Float(playbackSpeed.multiplier))
+  }
+
   private func installPlayer(for asset: AVAsset) {
     let item = AVPlayerItem(asset: asset)
+    item.audioTimePitchAlgorithm = .timeDomain
     item.preferredForwardBufferDuration = 1.0
 
     let newPlayer = AVPlayer(playerItem: item)
@@ -324,7 +366,7 @@ final class ClipTrimViewModel: ObservableObject {
     timeObserverBox.value = UncheckedSendableBox(observer)
 
     seek(to: startSeconds)
-    newPlayer.play()
+    playAtCurrentSpeed(newPlayer)
     isPlaying = true
   }
 
@@ -339,7 +381,9 @@ final class ClipTrimViewModel: ObservableObject {
     if isPlaying, seconds >= endSeconds - 0.02 {
       playheadSeconds = startSeconds
       seek(to: startSeconds)
-      player?.play()
+      if let player {
+        playAtCurrentSpeed(player)
+      }
     }
   }
 
@@ -427,16 +471,26 @@ final class ClipTrimViewModel: ObservableObject {
 struct ClipTrimView: View {
   @StateObject private var trimModel: ClipTrimViewModel
   private let onCancel: () -> Void
-  private let onApply: (ClipTrimRange?) -> Void
+  private let onApply: (ClipTrimRange?, ClipSpeed) -> Void
+
+  init(
+    clip: ClipItem,
+    onCancel: @escaping () -> Void,
+    onApply: @escaping (ClipTrimRange?, ClipSpeed) -> Void
+  ) {
+    _trimModel = StateObject(wrappedValue: ClipTrimViewModel(clip: clip))
+    self.onCancel = onCancel
+    self.onApply = onApply
+  }
 
   init(
     clip: ClipItem,
     onCancel: @escaping () -> Void,
     onApply: @escaping (ClipTrimRange?) -> Void
   ) {
-    _trimModel = StateObject(wrappedValue: ClipTrimViewModel(clip: clip))
-    self.onCancel = onCancel
-    self.onApply = onApply
+    self.init(clip: clip, onCancel: onCancel) { trimRange, _ in
+      onApply(trimRange)
+    }
   }
 
   var body: some View {
@@ -445,6 +499,7 @@ struct ClipTrimView: View {
         videoPreviewSection
         timingReadoutSection
         scrubberSection
+        speedPickerSection
         resetButtonSection
         Spacer(minLength: 0)
       }
@@ -465,9 +520,10 @@ struct ClipTrimView: View {
 
         ToolbarItem(placement: .confirmationAction) {
           Button("Done") {
-            let result = trimModel.resolvedTrimRange
+            let trimResult = trimModel.resolvedManualTrimRange
+            let speedResult = trimModel.playbackSpeed
             trimModel.stopAndReleasePlayer()
-            onApply(result)
+            onApply(trimResult, speedResult)
           }
           .font(.body.weight(.semibold))
         }
@@ -554,7 +610,7 @@ struct ClipTrimView: View {
 
       timingColumn(
         title: "Duration",
-        value: DurationFormatter.formatTenths(trimModel.keptDuration),
+        value: DurationFormatter.formatTenths(trimModel.keptOutputDuration),
         alignment: .center
       )
 
@@ -608,6 +664,32 @@ struct ClipTrimView: View {
       }
     )
     .frame(height: 56)
+  }
+
+  private var speedPickerBinding: Binding<ClipSpeed> {
+    Binding(
+      get: { trimModel.playbackSpeed },
+      set: { updatedSpeed in
+        trimModel.setPlaybackSpeed(updatedSpeed)
+      }
+    )
+  }
+
+  private var speedPickerSection: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Label("Playback Speed", systemImage: SystemSymbolCompatibility.shared.playbackSpeed)
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(.secondary)
+
+      Picker("Playback Speed", selection: speedPickerBinding) {
+        ForEach(ClipSpeed.allCases) { speed in
+          Text(speed.displayName).tag(speed)
+        }
+      }
+      .pickerStyle(.segmented)
+      .accessibilityLabel("Playback Speed")
+    }
+    .padding(.horizontal, 4)
   }
 
   @ViewBuilder

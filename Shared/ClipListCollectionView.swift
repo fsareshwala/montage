@@ -20,6 +20,7 @@ struct ClipListCollectionView: UIViewControllerRepresentable {
   let onAddClips: () -> Void
   var onTrimClip: (UUID) -> Void = { _ in }
   var onResetTrimClip: (UUID) -> Void = { _ in }
+  var onSetPlaybackSpeed: (UUID, ClipSpeed) -> Void = { _, _ in }
 
   func makeUIViewController(context: Context) -> ClipListCollectionViewController {
     let controller = ClipListCollectionViewController()
@@ -52,6 +53,7 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
   private var onAddClips: (() -> Void)?
   private var onTrimClip: ((UUID) -> Void)?
   private var onResetTrimClip: ((UUID) -> Void)?
+  private var onSetPlaybackSpeed: ((UUID, ClipSpeed) -> Void)?
   private weak var activePreviewController: ClipPreviewViewController?
   private let previewControllersByConfiguration =
     NSMapTable<UIContextMenuConfiguration, ClipPreviewViewController>.weakToWeakObjects()
@@ -110,6 +112,7 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     self.onAddClips = props.onAddClips
     self.onTrimClip = props.onTrimClip
     self.onResetTrimClip = props.onResetTrimClip
+    self.onSetPlaybackSpeed = props.onSetPlaybackSpeed
 
     guard isViewLoaded else {
       return
@@ -261,6 +264,28 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     onResetTrimClip?(clipID)
   }
 
+  private func performSetPlaybackSpeed(_ speed: ClipSpeed, for clipID: UUID) {
+    guard !snapshotState.isInteractionDisabled else {
+      return
+    }
+
+    guard clipState.setPlaybackSpeed(speed, forClipWithID: clipID) != nil else {
+      return
+    }
+
+    snapshotState = ClipListSnapshotState(
+      clipState: clipState,
+      configuration: configuration,
+      analyzingHighlightClipIDs: analyzingHighlightClipIDs,
+      errorMessage: clipState.noticeMessage(for: configuration),
+      isInteractionDisabled: snapshotState.isInteractionDisabled,
+      isAddingClips: snapshotState.isAddingClips,
+      canAddMoreClips: snapshotState.canAddMoreClips
+    )
+    applySnapshot(animatingDifferences: true)
+    onSetPlaybackSpeed?(clipID, speed)
+  }
+
   // MARK: - Data Source
 
   private func configureBannerCell(
@@ -405,6 +430,19 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
         }
 
         if !displayState.configuration.clip.isStaticPhoto {
+          for speed in ClipSpeed.allCases where speed != displayState.configuration.clip.playbackSpeed {
+            customActions.append(
+              UIAccessibilityCustomAction(name: "Speed \(speed.displayName)") { [weak self] _ in
+                guard let self else {
+                  return false
+                }
+
+                self.performSetPlaybackSpeed(speed, for: clipID)
+                return true
+              }
+            )
+          }
+
           customActions.append(
             UIAccessibilityCustomAction(name: muteActionTitle) { [weak self] _ in
               guard let self else {
@@ -899,7 +937,7 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       self?.performToggleMute(for: clip.id)
     }
 
-    var actions: [UIAction] = [trimAction]
+    var actions: [UIMenuElement] = [trimAction]
     if clip.isManuallyTrimmed {
       let resetTrimAction = UIAction(
         title: "Reset Trim",
@@ -910,6 +948,31 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
       actions.append(resetTrimAction)
     }
 
+    let speedMenuTitle: String
+    if clip.isSpedUp {
+      speedMenuTitle = "Speed (\(clip.playbackSpeed.displayName))"
+    } else {
+      speedMenuTitle = "Speed"
+    }
+
+    let speedActions: [UIAction] = ClipSpeed.allCases.map { speed in
+      let state: UIMenuElement.State
+      if clip.playbackSpeed == speed {
+        state = .on
+      } else {
+        state = .off
+      }
+
+      return UIAction(title: speed.displayName, state: state) { [weak self] _ in
+        self?.performSetPlaybackSpeed(speed, for: clip.id)
+      }
+    }
+    let speedMenu = UIMenu(
+      title: speedMenuTitle,
+      image: UIImage(systemName: SystemSymbolCompatibility.shared.playbackSpeed),
+      children: speedActions
+    )
+    actions.append(speedMenu)
     actions.append(muteAction)
     actions.append(removeAction)
     return UIMenu(children: actions)

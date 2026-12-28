@@ -21,6 +21,7 @@ nonisolated struct PreviewClipInput: Equatable, Sendable {
   let preferredTransform: CGAffineTransform
   let nominalFrameRate: Float?
   let isMuted: Bool
+  let playbackSpeed: ClipSpeed
   let isStaticPhoto: Bool
   let kenBurnsAnchor: KenBurnsAnchor?
   let scaledSegments: [TimeScaledSegment]?
@@ -40,6 +41,7 @@ nonisolated struct PreviewClipInput: Equatable, Sendable {
     self.preferredTransform = clip.preferredTransform
     self.nominalFrameRate = clip.nominalFrameRate
     self.isMuted = clip.isMuted
+    self.playbackSpeed = clip.playbackSpeed
     self.isStaticPhoto = clip.isStaticPhoto
     self.kenBurnsAnchor = clip.kenBurnsAnchor
     self.scaledSegments = clip.scaledSegments
@@ -90,6 +92,10 @@ nonisolated struct PreviewClipInput: Equatable, Sendable {
     }
 
     if lhs.isMuted != rhs.isMuted {
+      return false
+    }
+
+    if lhs.playbackSpeed != rhs.playbackSpeed {
       return false
     }
 

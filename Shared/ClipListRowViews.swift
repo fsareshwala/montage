@@ -220,6 +220,7 @@ struct ClipListSnapshotState: Equatable {
         && leftClip.manualTrimRange == rightClip.manualTrimRange
         && leftClip.highlightTrimRange == rightClip.highlightTrimRange
         && leftClip.isMuted == rightClip.isMuted
+        && leftClip.playbackSpeed == rightClip.playbackSpeed
         && leftClip.creationDate == rightClip.creationDate
         && leftClip.hasTimeScaling == rightClip.hasTimeScaling
         && leftClip.isStaticPhoto == rightClip.isStaticPhoto
@@ -327,7 +328,8 @@ struct ClipRowContentConfiguration: UIContentConfiguration, Equatable {
 
     if let highlightRange = clip.highlightTrimRange {
       if let trimImpact, trimImpact.trimmedDuration > MergeConfiguration.autoTrimTolerance {
-        let adjustedEnd = max(highlightRange.start, highlightRange.end - trimImpact.trimmedDuration)
+        let sourceTrimmedDuration = trimImpact.trimmedDuration * clip.playbackSpeed.multiplier
+        let adjustedEnd = max(highlightRange.start, highlightRange.end - sourceTrimmedDuration)
         let adjustedRange = ClipTrimRange(start: highlightRange.start, end: adjustedEnd)
         return adjustedRange.formattedBadge(untrimmedDuration: clip.untrimmedDuration)
       }
@@ -337,7 +339,8 @@ struct ClipRowContentConfiguration: UIContentConfiguration, Equatable {
 
     if highlightMode.isEnabled, clip.untrimmedDuration > 0 {
       if let trimImpact, trimImpact.trimmedDuration > MergeConfiguration.autoTrimTolerance {
-        let adjustedEnd = max(0, clip.untrimmedDuration - trimImpact.trimmedDuration)
+        let sourceTrimmedDuration = trimImpact.trimmedDuration * clip.playbackSpeed.multiplier
+        let adjustedEnd = max(0, clip.untrimmedDuration - sourceTrimmedDuration)
         let adjustedRange = ClipTrimRange(start: 0, end: adjustedEnd)
         return adjustedRange.formattedBadge(untrimmedDuration: clip.untrimmedDuration)
       }
@@ -358,6 +361,7 @@ struct ClipRowContentConfiguration: UIContentConfiguration, Equatable {
     return lhs.orderIndex == rhs.orderIndex
       && lhs.clip == rhs.clip
       && lhs.clip.isMuted == rhs.clip.isMuted
+      && lhs.clip.playbackSpeed == rhs.clip.playbackSpeed
       && lhs.clip.duration == rhs.clip.duration
       && lhs.clip.manualTrimRange == rhs.clip.manualTrimRange
       && lhs.clip.highlightTrimRange == rhs.clip.highlightTrimRange
@@ -409,6 +413,9 @@ final class ClipRowContentView: UIView, UIContentView {
   let highlightTrimStack = UIStackView()
   private let highlightTrimIconView = UIImageView()
   let highlightTrimLabel = UILabel()
+  let speedStack = UIStackView()
+  private let speedIconView = UIImageView()
+  let speedLabel = UILabel()
   let mutedStack = UIStackView()
   private let mutedIconView = UIImageView()
   let mutedLabel = UILabel()
@@ -526,6 +533,26 @@ final class ClipRowContentView: UIView, UIContentView {
     highlightTrimStack.addArrangedSubview(highlightTrimIconView)
     highlightTrimStack.addArrangedSubview(highlightTrimLabel)
 
+    speedIconView.contentMode = .scaleAspectFit
+    speedIconView.setContentHuggingPriority(.required, for: .horizontal)
+    speedIconView.requireVerticalSizing()
+    speedIconView.image = UIImage(
+      systemName: SystemSymbolCompatibility.shared.playbackSpeed,
+      withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption2)
+    )
+    speedIconView.tintColor = .secondaryLabel
+
+    speedLabel.font = .monospacedDigitFont(forTextStyle: .caption1)
+    speedLabel.adjustsFontForContentSizeCategory = true
+    speedLabel.textColor = .secondaryLabel
+    speedLabel.requireVerticalSizing()
+
+    speedStack.axis = .horizontal
+    speedStack.alignment = .center
+    speedStack.spacing = 4
+    speedStack.addArrangedSubview(speedIconView)
+    speedStack.addArrangedSubview(speedLabel)
+
     mutedIconView.contentMode = .scaleAspectFit
     mutedIconView.setContentHuggingPriority(.required, for: .horizontal)
     mutedIconView.requireVerticalSizing()
@@ -589,6 +616,7 @@ final class ClipRowContentView: UIView, UIContentView {
       orientationStack,
       manualTrimStack,
       highlightTrimStack,
+      speedStack,
       mutedStack,
       trimStack,
     ])
@@ -722,6 +750,14 @@ final class ClipRowContentView: UIView, UIContentView {
       highlightTrimStack.setHiddenIfNeeded(true)
     }
 
+    if config.clip.isSpedUp && !config.clip.isStaticPhoto {
+      speedLabel.text = config.clip.playbackSpeed.displayName
+      speedStack.setHiddenIfNeeded(false)
+    } else {
+      speedLabel.text = nil
+      speedStack.setHiddenIfNeeded(true)
+    }
+
     if config.clip.isMuted {
       mutedStack.setHiddenIfNeeded(false)
     } else {
@@ -793,6 +829,10 @@ final class ClipRowContentView: UIView, UIContentView {
       } else {
         parts.append("highlight \(highlightBadge)")
       }
+    }
+
+    if config.clip.isSpedUp && !config.clip.isStaticPhoto {
+      parts.append("\(config.clip.playbackSpeed.displayName) speed")
     }
 
     if config.clip.isMuted {

@@ -522,6 +522,14 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     let trimVM = ClipTrimViewModel(clip: highlightClip)
     #expect(trimVM.startSeconds == 3.0)
     #expect(trimVM.endSeconds == 8.0)
+    #expect(trimVM.playbackSpeed == .normal)
+    #expect(abs(trimVM.keptOutputDuration - 5.0) < 0.001)
+    trimVM.setPlaybackSpeed(.double)
+    #expect(trimVM.playbackSpeed == .double)
+    #expect(abs(trimVM.keptOutputDuration - 2.5) < 0.001)
+    #expect(trimVM.resolvedManualTrimRange == nil)
+    trimVM.updateStart(4.0)
+    #expect(trimVM.resolvedManualTrimRange == ClipTrimRange(start: 4.0, end: 8.0))
     trimVM.stopAndReleasePlayer()
     #expect(
       afterShiftState.reconfiguredRows(
@@ -1013,6 +1021,71 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     let unmutedActions = unmutedMenu.children.compactMap { $0 as? UIAction }
     #expect(unmutedActions.map(\.title) == ["Trim Clip…", "Mute Clip", "Remove Clip"])
     #expect(unmutedActions[0].attributes.contains(.disabled) == false)
+    let unmutedSpeedMenu = try #require(
+      unmutedMenu.children.compactMap { $0 as? UIMenu }.first
+    )
+    #expect(unmutedSpeedMenu.title == "Speed")
+    let unmutedSpeedActions = unmutedSpeedMenu.children.compactMap { $0 as? UIAction }
+    #expect(unmutedSpeedActions.map(\.title) == ["1×", "1.5×", "2×"])
+    #expect(unmutedSpeedActions.map(\.state) == [.on, .off, .off])
+
+    let fastClip = baseClip.withPlaybackSpeed(.double)
+    let fastMenu = controller.makeContextMenu(for: fastClip)
+    let fastSpeedMenu = try #require(fastMenu.children.compactMap { $0 as? UIMenu }.first)
+    #expect(fastSpeedMenu.title == "Speed (2×)")
+    let fastSpeedActions = fastSpeedMenu.children.compactMap { $0 as? UIAction }
+    #expect(fastSpeedActions.map(\.state) == [.off, .off, .on])
+    #expect(UIImage(systemName: SystemSymbolCompatibility.shared.playbackSpeed) != nil)
+
+    let fastConfig = ClipRowContentConfiguration(
+      orderIndex: 1,
+      clip: fastClip,
+      isOrientationMismatched: false,
+      showsReferenceOrientation: false,
+      trimImpact: nil
+    )
+    rowView.configuration = fastConfig
+    rowView.layoutIfNeeded()
+    #expect(rowView.speedStack.isHidden == false)
+    #expect(rowView.speedLabel.text == "2×")
+    #expect(rowView.accessibilityLabel?.contains("2× speed") == true)
+
+    let normalConfig = ClipRowContentConfiguration(
+      orderIndex: 1,
+      clip: baseClip,
+      isOrientationMismatched: false,
+      showsReferenceOrientation: false,
+      trimImpact: nil
+    )
+    rowView.configuration = normalConfig
+    rowView.layoutIfNeeded()
+    #expect(rowView.speedStack.isHidden == true)
+
+    // Reconciling Auto-Trim tail cut on a 2x highlight clip scales output trim back to source seconds.
+    let spedHighlightClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/sped_highlight.mov"),
+      duration: 20.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      playbackSpeed: .double,
+      highlightTrimRange: ClipTrimRange(start: 2.0, end: 12.0)
+    )
+    let spedAutoTrimImpact = ClipTrimImpact(
+      clipID: spedHighlightClip.id,
+      clipPosition: 1,
+      originalDuration: 5.0,
+      trimmedDuration: 1.0,
+      trimmedFraction: 0.2,
+      isCompletelyRemoved: false
+    )
+    let spedHighlightConfig = ClipRowContentConfiguration(
+      orderIndex: 1,
+      clip: spedHighlightClip,
+      isOrientationMismatched: false,
+      showsReferenceOrientation: false,
+      trimImpact: spedAutoTrimImpact,
+      highlightMode: .fiveSeconds
+    )
+    #expect(spedHighlightConfig.highlightBadgeText == "0:02–0:10")
 
     let trimmedClip = baseClip.withManualTrim(ClipTrimRange(start: 1.0, end: 3.0))
     let trimmedMenu = controller.makeContextMenu(for: trimmedClip)
@@ -3937,6 +4010,7 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     let menu = controller.makeContextMenu(for: photoClip)
     #expect(menu.children.count == 1)
     #expect(menu.children.first?.title == "Remove Clip")
+    #expect(rowView?.speedStack.isHidden == true)
   }
 }
 

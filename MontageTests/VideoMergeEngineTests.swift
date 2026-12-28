@@ -6871,6 +6871,103 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     #expect(mixedBottomLeftLuma > 180)
   }
 
+  @Test("Per-clip 1.5x and 2x playback speed exports shortened duration with audio, builds preview asset, and matches PHAsset by untrimmed duration")
+  func playbackSpeedExportPreviewAndMatching() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let sourceURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "speed_source.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 3.0,
+      fps: 15,
+      color: .blue,
+      includeAudio: true
+    )
+
+    let clip2x = makeClipItem(from: sourceURL, duration: 3.0).withPlaybackSpeed(.double)
+    let previewAsset = await ClipPreviewViewController.makePreviewAsset(for: clip2x)
+    let previewDuration = try await previewAsset.load(.duration)
+    #expect(abs(previewDuration.seconds - 1.5) < 0.08)
+
+    let exportedURL2x = dir.appendingPathComponent("exported_2x.mov")
+    let photoLibrary2x = MockPhotoLibraryController(
+      initialStatus: .authorized,
+      promptResult: .authorized,
+      resolver: { clips in
+        return clips
+      },
+      saveCopyDestination: exportedURL2x
+    )
+    let engine2x = VideoMergeEngine(photoLibrary: photoLibrary2x)
+    let result2x = try await engine2x.mergeAndSave(
+      clips: [clip2x],
+      configuration: MergeConfiguration(autoTrimEnabled: false)
+    )
+    #expect(result2x.wasPassthroughEligible == false)
+    #expect(abs(result2x.outputDuration - 1.5) < 0.15)
+    let exportedAsset2x = AVURLAsset(url: exportedURL2x)
+    let exportedDuration2x = try await exportedAsset2x.load(.duration)
+    let exportedAudio2x = try await exportedAsset2x.loadTracks(withMediaType: .audio)
+    #expect(abs(exportedDuration2x.seconds - 1.5) < 0.2)
+    #expect(!exportedAudio2x.isEmpty)
+
+    // Verify 1.5x export inside a multi-clip merge with another clip.
+    let clip15x = makeClipItem(from: sourceURL, duration: 3.0).withPlaybackSpeed(.onePointFive)
+    let normalClip = makeClipItem(from: sourceURL, duration: 3.0)
+    let exportedURLMixed = dir.appendingPathComponent("exported_15x_mixed.mov")
+    let photoLibraryMixed = MockPhotoLibraryController(
+      initialStatus: .authorized,
+      promptResult: .authorized,
+      resolver: { clips in
+        return clips
+      },
+      saveCopyDestination: exportedURLMixed
+    )
+    let engineMixed = VideoMergeEngine(photoLibrary: photoLibraryMixed)
+    let resultMixed = try await engineMixed.mergeAndSave(
+      clips: [clip15x, normalClip],
+      configuration: MergeConfiguration(transitionStyle: .crossDissolve, autoTrimEnabled: false)
+    )
+    #expect(resultMixed.wasPassthroughEligible == false)
+    #expect(abs(resultMixed.outputDuration - 4.5) < 0.2)
+
+    // Verify PhotoKit matching compares candidate.duration against untrimmedDuration so a
+    // sped-up clip still resolves its PHAsset.
+    let captureDate = Date(timeIntervalSince1970: 1_760_000_000)
+    let timestampedClip2x = ClipItem(
+      fileURL: sourceURL,
+      duration: 6.0,
+      naturalSize: CGSize(width: 160, height: 90),
+      creationDate: captureDate,
+      filename: "IMG_SPEED.MOV",
+      playbackSpeed: .double
+    )
+    let matchingCandidate = VideoMergeEngine.PhotoAssetCandidate(
+      localIdentifier: "PH-SPEED-MATCH",
+      duration: 6.0,
+      pixelWidth: 160,
+      pixelHeight: 90,
+      creationDate: captureDate,
+      location: nil,
+      resourceFilenamesProvider: {
+        return ["IMG_SPEED.MOV"]
+      }
+    )
+    let matched = VideoMergeEngine.matchClipsToCandidates(
+      clips: [timestampedClip2x],
+      directCandidatesByID: [:],
+      timestampedCandidates: [matchingCandidate],
+      fallbackCandidatesLoader: { _ in
+        return []
+      }
+    )
+    #expect(matched[0].assetLocalIdentifier == "PH-SPEED-MATCH")
+  }
+
   private static func maxLuminance(in image: CGImage, rect: CGRect) -> UInt8 {
     let minX = max(0, Int(rect.minX.rounded(.down)))
     let maxX = min(image.width, Int(rect.maxX.rounded(.up)))

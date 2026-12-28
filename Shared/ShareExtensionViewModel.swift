@@ -1116,6 +1116,68 @@ final class ShareExtensionViewModel: ObservableObject {
     applyManualTrim(nil, forClipWithID: id)
   }
 
+  func setClipPlaybackSpeed(forClipWithID id: UUID, speed: ClipSpeed) {
+    guard !isInteractionDisabled, !hasFinalizedSession else {
+      return
+    }
+
+    guard let previousClip = clipState.clips.first(where: { $0.id == id }) else {
+      return
+    }
+
+    guard let updatedClip = clipState.setPlaybackSpeed(speed, forClipWithID: id) else {
+      return
+    }
+
+    guard updatedClip.playbackSpeed != previousClip.playbackSpeed else {
+      return
+    }
+
+    errorMessage = nil
+    if highlightModeForMerge.isEnabled {
+      _ = scheduleHighlightAnalysisIfNeeded(for: highlightModeForMerge)
+    }
+
+    refreshSessionHeartbeat()
+    selectionFeedbackTrigger += 1
+  }
+
+  func applyClipTrimEdit(
+    trimRange: ClipTrimRange?,
+    playbackSpeed: ClipSpeed,
+    forClipWithID id: UUID
+  ) {
+    trimmingClip = nil
+    guard !isInteractionDisabled, !hasFinalizedSession else {
+      return
+    }
+
+    guard let previousClip = clipState.clips.first(where: { $0.id == id }) else {
+      return
+    }
+
+    let previousTrim = previousClip.manualTrimRange
+    let previousSpeed = previousClip.playbackSpeed
+    guard let trimmedClip = clipState.setManualTrim(trimRange, forClipWithID: id) else {
+      return
+    }
+
+    let updatedClip = clipState.setPlaybackSpeed(playbackSpeed, forClipWithID: id) ?? trimmedClip
+    let didChangeTrim = updatedClip.manualTrimRange != previousTrim
+    let didChangeSpeed = updatedClip.playbackSpeed != previousSpeed
+    guard didChangeTrim || didChangeSpeed else {
+      return
+    }
+
+    errorMessage = nil
+    if didChangeSpeed, highlightModeForMerge.isEnabled, updatedClip.manualTrimRange == nil {
+      _ = scheduleHighlightAnalysisIfNeeded(for: highlightModeForMerge)
+    }
+
+    refreshSessionHeartbeat()
+    selectionFeedbackTrigger += 1
+  }
+
   @discardableResult
   func startMerge() -> Task<Void, Never>? {
     guard !isInteractionDisabled, !isAnalyzingHighlights, !hasFinalizedSession else {
@@ -1732,14 +1794,17 @@ final class ShareExtensionViewModel: ObservableObject {
         } else {
           immediateTrims[clip.id] = .some(nil)
         }
-      } else if clip.untrimmedDuration <= targetDuration + ClipTrimRange.boundaryTolerance {
-        immediateTrims[clip.id] = .some(nil)
-      } else if let cached = highlightProfilesByClipID[clip.id],
-        abs(cached.untrimmedDuration - clip.untrimmedDuration) <= 0.1
-      {
-        immediateTrims[clip.id] = cached.bestWindow(targetDuration: targetDuration)
       } else {
-        clipsNeedingAnalysis.append(clip)
+        let clipSourceTarget = mode.sourceTargetDuration(for: clip.playbackSpeed) ?? targetDuration
+        if clip.untrimmedDuration <= clipSourceTarget + ClipTrimRange.boundaryTolerance {
+          immediateTrims[clip.id] = .some(nil)
+        } else if let cached = highlightProfilesByClipID[clip.id],
+          abs(cached.untrimmedDuration - clip.untrimmedDuration) <= 0.1
+        {
+          immediateTrims[clip.id] = cached.bestWindow(targetDuration: clipSourceTarget)
+        } else {
+          clipsNeedingAnalysis.append(clip)
+        }
       }
     }
 
@@ -1781,7 +1846,11 @@ final class ShareExtensionViewModel: ObservableObject {
         }
 
         self.highlightProfilesByClipID[clip.id] = profile
-        let bestWindow = profile.bestWindow(targetDuration: targetDuration)
+        let currentSpeed =
+          self.clipState.clips.first(where: { $0.id == clip.id })?.playbackSpeed ?? clip.playbackSpeed
+        let clipSourceTarget =
+          mode.sourceTargetDuration(for: currentSpeed) ?? targetDuration
+        let bestWindow = profile.bestWindow(targetDuration: clipSourceTarget)
         self.analyzingHighlightClipIDs.remove(clip.id)
         self.clipState.applyHighlightTrims([clip.id: bestWindow])
       }

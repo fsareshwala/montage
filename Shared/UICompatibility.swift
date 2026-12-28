@@ -39,4 +39,12 @@ public nonisolated final class SystemSymbolCompatibility: Sendable {
       "doc.text"
     }
   }
+
+  public var playbackSpeed: String {
+    if #available(iOS 17, *) {
+      return "gauge.with.dots.needle.67percent"
+    } else {
+      return "speedometer"
+    }
+  }
 }

@@ -33,7 +33,7 @@ and photos via Photos Share Sheet, host app, or Shortcuts—no timelines, ads, s
     (`slider.horizontal.3` `Menu`: **Highlight Mode**/`Highlight: <mode>`, **Background
     Music**/`Music: <name>`, **Date and Location Stamps**, **Auto-Trim** as
     `Auto-Trim (<5|15|30>-second)`; `docs/FEATURES.md §1, §2, §6, §10`) beside **Merge and Save** /
-    **Trim and Save**—no settings, gears, preset editors.
+    **Trim and Save** / **Save Video**—no settings, gears, preset editors.
   - **Host App:** Grouped `Form` (`ContentView`: **Merge Presets** via `PresetEditorView`, **Merge
     Defaults**, **Settings**), **Select Videos to Merge**, headless **Apple Shortcuts**
     (`AppIntents`, `Montage/MontageShortcuts.swift`, never `ShareExtension`; uncapped -> `.mov`

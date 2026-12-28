@@ -106,6 +106,16 @@ public nonisolated enum HighlightMode: Int, SettingOption, Codable {
     }
   }
 
+  /// Returns the natural `1×` source window duration needed so the highlight plays for the full
+  /// configured output duration at `speed`.
+  public func sourceTargetDuration(for speed: ClipSpeed) -> TimeInterval? {
+    guard let baseTarget = targetDurationSeconds else {
+      return nil
+    }
+
+    return baseTarget * speed.multiplier
+  }
+
   public var displayName: String {
     switch self {
     case .off:
@@ -382,7 +392,7 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
     }
 
     if clips.count == 1 {
-      if clips[0].isManuallyTrimmed || clips[0].isHighlightTrimmed {
+      if clips[0].isManuallyTrimmed || clips[0].isHighlightTrimmed || clips[0].isSpedUp {
         return true
       }
 

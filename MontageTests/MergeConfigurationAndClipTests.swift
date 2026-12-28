@@ -1211,4 +1211,119 @@ struct MergeConfigurationAndClipTests {
     #expect(state.noticeMessage(for: autoTrimOff) != nil)
     #expect(state.actionButtonTitle(for: autoTrimOff) == "Merge and Save")
   }
+
+  @Test("ClipSpeed scales output durations without drifting trims and enables single-clip save")
+  func clipSpeedScalingAndSingleClipSave() throws {
+    for speed in ClipSpeed.allCases {
+      expectValidUserFacingCopy(speed.displayName)
+    }
+
+    #expect(ClipSpeed.normal.multiplier == 1.0)
+    #expect(ClipSpeed.normal.isSpedUp == false)
+    #expect(ClipSpeed.onePointFive.multiplier == 1.5)
+    #expect(ClipSpeed.onePointFive.isSpedUp == true)
+    #expect(ClipSpeed.double.multiplier == 2.0)
+    #expect(ClipSpeed.double.isSpedUp == true)
+
+    let baseClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/speed.mov"),
+      duration: 12.0,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+    let sped15 = baseClip.withPlaybackSpeed(.onePointFive)
+    #expect(abs(sped15.duration - 8.0) < 0.001)
+    #expect(abs(sped15.mediaDuration.seconds - 8.0) < 0.001)
+    #expect(abs(sped15.untrimmedDuration - 12.0) < 0.001)
+    #expect(sped15.subClipTrimmedDuration == 0)
+    #expect(sped15.manuallyTrimmedDuration == 0)
+    #expect(sped15.hasTimeScaling == false)
+
+    let sped2x = baseClip.withPlaybackSpeed(.double)
+    #expect(abs(sped2x.duration - 6.0) < 0.001)
+    #expect(abs(sped2x.mediaDuration.seconds - 6.0) < 0.001)
+
+    // Trims stay in natural 1x clip coordinates while output duration scales by speed.
+    let trimmed2x = sped2x.withManualTrim(ClipTrimRange(start: 2.0, end: 10.0))
+    #expect(trimmed2x.manualTrimRange == ClipTrimRange(start: 2.0, end: 10.0))
+    #expect(abs(trimmed2x.duration - 4.0) < 0.001)
+    #expect(abs(trimmed2x.manuallyTrimmedDuration - 4.0) < 0.001)
+
+    // Switching back to 1x restores natural duration and keeps the exact manual trim.
+    let restored = trimmed2x.withPlaybackSpeed(.normal)
+    #expect(restored.manualTrimRange == ClipTrimRange(start: 2.0, end: 10.0))
+    #expect(abs(restored.duration - 8.0) < 0.001)
+
+    // PhotoKit Slo-Mo segments compose multiplicatively with playback speed.
+    let sloMoClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/slomo_speed.mov"),
+      duration: 10.0,
+      sourceVideoTimeRange: CMTimeRange(
+        start: .zero,
+        duration: CMTime(seconds: 10.0, preferredTimescale: 600)
+      ),
+      naturalSize: CGSize(width: 1080, height: 1920),
+      playbackSpeed: .double,
+      scaledSegments: [
+        TimeScaledSegment(
+          sourceRange: CMTimeRange(
+            start: .zero,
+            duration: CMTime(seconds: 10.0, preferredTimescale: 600)
+          ),
+          targetDuration: CMTime(seconds: 20.0, preferredTimescale: 600)
+        ),
+      ]
+    )
+    #expect(sloMoClip.hasTimeScaling == true)
+    #expect(abs(sloMoClip.untrimmedDuration - 20.0) < 0.01)
+    #expect(abs(sloMoClip.duration - 10.0) < 0.01)
+
+    // Static photos remain clamped to 1x.
+    let photo = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/static.mov"),
+      duration: ClipItem.defaultStaticPhotoDuration,
+      naturalSize: CGSize(width: 1080, height: 1440),
+      playbackSpeed: .double,
+      isStaticPhoto: true
+    )
+    #expect(photo.playbackSpeed == .normal)
+    #expect(photo.withPlaybackSpeed(.onePointFive).playbackSpeed == .normal)
+
+    // Single sped-up clip enables Save Video with no warning notice and Exporting clip… status.
+    let autoTrimOff = MergeConfiguration(autoTrimEnabled: false, autoTrimInterval: .thirtySeconds)
+    var state = ShareClipListState(clips: [baseClip])
+    #expect(state.canSave(with: autoTrimOff) == false)
+    let offNotice = try #require(state.noticeMessage(for: autoTrimOff))
+    #expect(offNotice.contains("speed it up"))
+    expectValidUserFacingCopy(offNotice)
+
+    _ = state.setPlaybackSpeed(.double, forClipWithID: baseClip.id)
+    #expect(state.canSave(with: autoTrimOff) == true)
+    #expect(state.noticeMessage(for: autoTrimOff) == nil)
+    #expect(state.isSpeedOnlySingleClip(for: autoTrimOff) == true)
+    #expect(state.actionButtonTitle(for: autoTrimOff) == "Save Video")
+    #expect(state.actionButtonSymbol(for: autoTrimOff) == SystemSymbolCompatibility.shared.playbackSpeed)
+    #expect(
+      MergePhase.merging(0.5).statusText(forClipCount: 1, isSpeedOnlySingleClip: true)
+        == "Exporting clip…"
+    )
+    expectValidUserFacingCopy(
+      MergePhase.merging(0.5).statusText(forClipCount: 1, isSpeedOnlySingleClip: true)
+    )
+
+    // PhotoKit metadata refresh preserves user-selected playbackSpeed.
+    let refreshed = baseClip.updatingPhotoAsset(
+      localIdentifier: "PH-SPEED-1",
+      creationDate: Date(timeIntervalSince1970: 1_750_000_000),
+      location: nil
+    )
+    state.updateResolvedClips([refreshed])
+    #expect(state.clips[0].playbackSpeed == .double)
+    #expect(abs(state.clips[0].duration - 6.0) < 0.001)
+
+    // HighlightMode sourceTargetDuration scales target window by clip speed.
+    #expect(HighlightMode.off.sourceTargetDuration(for: .double) == nil)
+    #expect(HighlightMode.fiveSeconds.sourceTargetDuration(for: .normal) == 5.0)
+    #expect(HighlightMode.fiveSeconds.sourceTargetDuration(for: .onePointFive) == 7.5)
+    #expect(HighlightMode.fiveSeconds.sourceTargetDuration(for: .double) == 10.0)
+  }
 }

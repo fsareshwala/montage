@@ -31,6 +31,10 @@ public nonisolated enum MergePhase: Sendable, Equatable {
   }
 
   public func statusText(forClipCount clipCount: Int) -> String {
+    return statusText(forClipCount: clipCount, isSpeedOnlySingleClip: false)
+  }
+
+  public func statusText(forClipCount clipCount: Int, isSpeedOnlySingleClip: Bool) -> String {
     guard clipCount == 1 else {
       return statusText
     }
@@ -39,7 +43,11 @@ public nonisolated enum MergePhase: Sendable, Equatable {
     case .preparing:
       return "Preparing clip…"
     case .merging:
-      return "Trimming clip…"
+      if isSpeedOnlySingleClip {
+        return "Exporting clip…"
+      } else {
+        return "Trimming clip…"
+      }
     case .saving:
       return "Saving to Photos…"
     case .cleaningUp:
@@ -131,6 +139,7 @@ public nonisolated struct PreviewCompositionSpec: @unchecked Sendable {
     let playerItem = AVPlayerItem(asset: composition)
     playerItem.videoComposition = videoComposition
     playerItem.audioMix = audioMix
+    playerItem.audioTimePitchAlgorithm = .timeDomain
     playerItem.preferredForwardBufferDuration = 1.5
     if let playbackEndTime {
       playerItem.forwardPlaybackEndTime = playbackEndTime
@@ -885,23 +894,29 @@ public actor VideoMergeEngine {
     )
 
     var processedClips = pureConfig.defaultClipOrder.sorted(loadedClips)
-    if let targetDuration = pureConfig.highlightMode.targetDurationSeconds {
+    if pureConfig.highlightMode.isEnabled {
       for index in processedClips.indices {
         try Task.checkCancellation()
         let clip = processedClips[index]
         if clip.isStaticPhoto {
-          if pureConfig.highlightMode == .threeSeconds {
+          if pureConfig.highlightMode == .threeSeconds,
+            let photoTarget = pureConfig.highlightMode.targetDurationSeconds
+          {
             let trim = ClipTrimRange.normalized(
               start: 0,
-              end: targetDuration,
+              end: photoTarget,
               untrimmedDuration: clip.untrimmedDuration
             )
             processedClips[index] = clip.withHighlightTrim(trim)
           }
-        } else if clip.untrimmedDuration > targetDuration + ClipTrimRange.boundaryTolerance {
+        } else if let sourceTarget = pureConfig.highlightMode.sourceTargetDuration(
+          for: clip.playbackSpeed
+        ),
+          clip.untrimmedDuration > sourceTarget + ClipTrimRange.boundaryTolerance
+        {
           let profile = await highlightAnalyzer.analyzeClipProfile(for: clip)
           processedClips[index] = clip.withHighlightTrim(
-            profile.bestWindow(targetDuration: targetDuration)
+            profile.bestWindow(targetDuration: sourceTarget)
           )
         }
       }
@@ -1018,7 +1033,11 @@ public actor VideoMergeEngine {
     onPhaseChange: (@Sendable (MergePhase) -> Void)? = nil
   ) async throws -> ExportSummary {
     let prepared = try await buildComposition(clips: clips, configuration: configuration)
-    if clips.count == 1, !clips[0].hasActiveTrimRange, prepared.exportTimeRange == nil {
+    if clips.count == 1,
+      !clips[0].hasActiveTrimRange,
+      !clips[0].isSpedUp,
+      prepared.exportTimeRange == nil
+    {
       throw VideoMergeError.insufficientClips
     }
 
@@ -1737,7 +1756,7 @@ public actor VideoMergeEngine {
       }
 
       let finalVideoTimeRange: CMTimeRange
-      let finalScaledSegments: [TimeScaledSegment]?
+      var finalScaledSegments: [TimeScaledSegment]?
       if let activeTrim = clip.activeTrimRange {
         if let segments = clampedScaledSegments {
           let sliced = TimeScaledSegment.slicedSegments(
@@ -1784,6 +1803,31 @@ public actor VideoMergeEngine {
       } else {
         finalVideoTimeRange = videoTimeRange
         finalScaledSegments = clampedScaledSegments
+      }
+
+      if clip.isSpedUp {
+        if let existingSegments = finalScaledSegments {
+          finalScaledSegments = TimeScaledSegment.applyingPlaybackSpeed(
+            clip.playbackSpeed,
+            to: existingSegments,
+            timescale: Self.compositionTimescale
+          )
+        } else {
+          let scaledSeconds = max(
+            0.001,
+            finalVideoTimeRange.duration.seconds / clip.playbackSpeed.multiplier
+          )
+          let targetDuration = CMTime(
+            seconds: scaledSeconds,
+            preferredTimescale: Self.compositionTimescale
+          )
+          finalScaledSegments = [
+            TimeScaledSegment(
+              sourceRange: finalVideoTimeRange,
+              targetDuration: targetDuration
+            ),
+          ]
+        }
       }
 
       trackInfos.append(
@@ -3645,7 +3689,7 @@ public actor VideoMergeEngine {
       if clip.sourceVideoTimeRange.isValid, clip.sourceVideoTimeRange.duration.isNumeric {
         rawSourceSeconds = clip.sourceVideoTimeRange.duration.seconds
       } else {
-        rawSourceSeconds = clip.duration
+        rawSourceSeconds = clip.untrimmedDuration
       }
 
       let totalSourceSeconds = segments.reduce(0.0) { $0 + $1.sourceRange.duration.seconds }
@@ -3770,8 +3814,8 @@ public actor VideoMergeEngine {
     let durationPredicates = videoClips.map { clip in
       NSPredicate(
         format: "duration >= %f AND duration <= %f",
-        max(0, clip.duration - 0.6),
-        clip.duration + 0.6
+        max(0, clip.untrimmedDuration - 0.6),
+        clip.untrimmedDuration + 0.6
       )
     }
     let videoMediaPredicate = NSPredicate(
@@ -3788,7 +3832,7 @@ public actor VideoMergeEngine {
     ]
 
     let highFrameRateClips = videoClips.filter { clip in
-      return clip.isHighFrameRateSource && clip.duration > 0
+      return clip.isHighFrameRateSource && clip.untrimmedDuration > 0
     }
 
     if !highFrameRateClips.isEmpty {
@@ -3800,8 +3844,8 @@ public actor VideoMergeEngine {
       let hfrDurationPredicates = highFrameRateClips.map { clip in
         NSPredicate(
           format: "duration >= %f AND duration <= %f",
-          max(0, clip.duration - 0.6),
-          clip.duration * Self.maxSloMoStretchFactor + 0.6
+          max(0, clip.untrimmedDuration - 0.6),
+          clip.untrimmedDuration * Self.maxSloMoStretchFactor + 0.6
         )
       }
       let hfrDurationClause = NSCompoundPredicate(
@@ -3832,7 +3876,7 @@ public actor VideoMergeEngine {
         return false
       }
 
-      return clip.duration > 0 && clip.duration <= 6.0
+      return clip.untrimmedDuration > 0 && clip.untrimmedDuration <= 6.0
     }
     guard hasShortLivePhotoSizedClip else {
       return nil
@@ -4197,21 +4241,22 @@ public actor VideoMergeEngine {
       return nil
     }
 
-    let durationDelta = abs(candidate.duration - clip.duration)
+    let comparableClipDuration = clip.untrimmedDuration
+    let durationDelta = abs(candidate.duration - comparableClipDuration)
     var isUnbakedSloMoCandidate = false
     if candidate.isStaticPhoto {
       // Static photos have synthetic slide durations rather than camera durations.
     } else if candidate.isLivePhoto {
-      guard clip.duration > 0, clip.duration <= 6.0 else {
+      guard comparableClipDuration > 0, comparableClipDuration <= 6.0 else {
         return nil
       }
     } else if durationDelta > 0.6 {
       let allowsUnbakedSloMoStretch =
         candidate.isHighFrameRateVideo
         && clip.isHighFrameRateSource
-        && clip.duration > 0
-        && candidate.duration >= clip.duration - 0.6
-        && candidate.duration <= clip.duration * Self.maxSloMoStretchFactor + 0.6
+        && comparableClipDuration > 0
+        && candidate.duration >= comparableClipDuration - 0.6
+        && candidate.duration <= comparableClipDuration * Self.maxSloMoStretchFactor + 0.6
       guard allowsUnbakedSloMoStretch else {
         return nil
       }
