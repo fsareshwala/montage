@@ -219,13 +219,19 @@ struct HostAppPresentationTests {
     }
 
     #expect(HostAppContent.newPresetButtonTitle == "New Preset")
+    #expect(HostAppContent.mergeDefaultsSectionTitle == "Merge Defaults")
+    #expect(HostAppContent.settingsSectionTitle == "Settings")
+    #expect(
+      HostAppContent.mergeDefaultsRowTitles == [
+        "Highlight Mode",
+        "Date and Location Stamps",
+        "Blurred Background Fill",
+      ]
+    )
     #expect(
       HostAppContent.settingsRowTitles(autoTrimEnabled: false) == [
         "Default Clip Order",
         "Transition Style",
-        "Highlight Mode",
-        "Date and Location Stamps",
-        "Blurred Background Fill",
         "Auto-Trim to Fixed Intervals",
         "Post-Merge Source Cleanup",
       ]
@@ -234,9 +240,6 @@ struct HostAppPresentationTests {
       HostAppContent.settingsRowTitles(autoTrimEnabled: true) == [
         "Default Clip Order",
         "Transition Style",
-        "Highlight Mode",
-        "Date and Location Stamps",
-        "Blurred Background Fill",
         "Auto-Trim to Fixed Intervals",
         "Trim Interval",
         "Post-Merge Source Cleanup",
@@ -319,6 +322,10 @@ struct HostAppPresentationTests {
     expectRendersSafely(ContentView(), in: CGSize(width: 390, height: 844))
     expectRendersSafely(
       ContentView(settings: eligibleSettings),
+      in: CGSize(width: 390, height: 844)
+    )
+    expectRendersSafely(
+      PresetEditorView(defaultSettings: eligibleSettings, onSave: { _ in }, onCancel: {}),
       in: CGSize(width: 390, height: 844)
     )
     expectRendersSafely(PrivacyPolicyView(), in: CGSize(width: 390, height: 844))

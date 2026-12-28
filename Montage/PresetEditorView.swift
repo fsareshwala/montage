@@ -48,8 +48,8 @@ struct PresetEditorSession: Identifiable, Equatable {
   }
 }
 
-/// Modal form inside the Host App for creating or editing a `MergePreset` capturing every
-/// preference offered by Montage (including built-in or persistent custom background music).
+/// Modal form inside the Host App for creating or editing a `MergePreset` capturing per-preset
+/// merge and cleanup preferences (including built-in or persistent custom background music).
 struct PresetEditorView: View {
   private let existingPreset: MergePreset?
   private let presetAudioStore: any PresetAudioStoring
@@ -58,7 +58,6 @@ struct PresetEditorView: View {
   private let onCancel: () -> Void
 
   @State private var name: String
-  @State private var defaultClipOrder: ClipOrder
   @State private var transitionStyle: TransitionStyle
   @State private var blurredBackgroundFillEnabled: Bool
   @State private var dateAndLocationStampsEnabled: Bool
@@ -90,7 +89,6 @@ struct PresetEditorView: View {
 
     if let existingPreset {
       _name = State(initialValue: existingPreset.name)
-      _defaultClipOrder = State(initialValue: existingPreset.defaultClipOrder)
       _transitionStyle = State(initialValue: existingPreset.transitionStyle)
       _blurredBackgroundFillEnabled = State(
         initialValue: existingPreset.blurredBackgroundFillEnabled
@@ -107,7 +105,6 @@ struct PresetEditorView: View {
       )
     } else {
       _name = State(initialValue: "")
-      _defaultClipOrder = State(initialValue: defaultSettings.defaultClipOrder)
       _transitionStyle = State(initialValue: defaultSettings.transitionStyle)
       _blurredBackgroundFillEnabled = State(
         initialValue: defaultSettings.blurredBackgroundFillEnabled
@@ -160,24 +157,6 @@ struct PresetEditorView: View {
         }
 
         Section(PresetEditorContent.preferencesSectionTitle) {
-          Picker(selection: $defaultClipOrder) {
-            ForEach(ClipOrder.allCases) { option in
-              Text(option.displayName)
-                .tag(option)
-            }
-          } label: {
-            Label(HostAppContent.defaultClipOrderTitle, systemImage: "arrow.up.arrow.down")
-          }
-
-          Picker(selection: $transitionStyle) {
-            ForEach(TransitionStyle.allCases) { option in
-              Text(option.displayName)
-                .tag(option)
-            }
-          } label: {
-            Label(HostAppContent.transitionStyleTitle, systemImage: "sparkles.rectangle.stack")
-          }
-
           Picker(selection: $highlightMode) {
             ForEach(HighlightMode.allCases) { option in
               Text(option.displayName)
@@ -196,6 +175,15 @@ struct PresetEditorView: View {
 
           Toggle(isOn: $blurredBackgroundFillEnabled) {
             Label(HostAppContent.blurredBackgroundFillTitle, systemImage: "rectangle.inset.filled")
+          }
+
+          Picker(selection: $transitionStyle) {
+            ForEach(TransitionStyle.allCases) { option in
+              Text(option.displayName)
+                .tag(option)
+            }
+          } label: {
+            Label(HostAppContent.transitionStyleTitle, systemImage: "sparkles.rectangle.stack")
           }
 
           Toggle(isOn: $autoTrimEnabled) {
@@ -387,7 +375,6 @@ struct PresetEditorView: View {
     let preset = MergePreset(
       id: existingPreset?.id ?? UUID(),
       name: cleanedName,
-      defaultClipOrder: defaultClipOrder,
       transitionStyle: transitionStyle,
       blurredBackgroundFillEnabled: blurredBackgroundFillEnabled,
       dateAndLocationStampsEnabled: dateAndLocationStampsEnabled,

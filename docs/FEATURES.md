@@ -200,8 +200,8 @@ Repo-root-relative specs, defaults, rationale, and file maps (`AGENTS.md §2–�
 - Defers Photo permission until Save; Host `Form` order: intro -> conditional **Status**
   (`PhotoAccessPresentation` hides `.notDetermined`/`.authorized`; guidance + **Open Settings** on
   `.limited`/`.denied`, lock on `.restricted`) -> conditional `RatingPromptCardView` -> **How It
-  Works** (3 `QuickGuideStep` rows + **Select Videos to Merge**) -> **Merge Presets** -> **Settings**
-  -> **About** -> **Other Apps from the Developer**.
+  Works** (3 `QuickGuideStep` rows + **Select Videos to Merge**) -> **Merge Presets** -> **Merge
+  Defaults** -> **Settings** -> **About** -> **Other Apps from the Developer**.
 - **Rating card (`RatingPromptCardView` & `RatingPromptStore`, `ios-shared` `AppRating`):**
   `ShareExtensionViewModel.startMerge` increments `completedMergeCount` in App Group `UserDefaults`
   (never Shortcuts `§10`; host dismissal refreshes immediately); at `completedMergeCount >= 3` and
@@ -242,10 +242,11 @@ Repo-root-relative specs, defaults, rationale, and file maps (`AGENTS.md §2–�
 
 ### 9. Default Clip Order (Host App Setting — Default: `Selection Order`)
 
-- Host `Picker`: `Selection Order` [Default] or `Chronological` (`ClipOrder.sorted(_:)`), sorting
-  initial clips oldest-to-newest by `creationDate` (selection tie-break; untimestamped appended),
-  appending `+ Add` picks at end, preserving order across foreground PhotoKit resolution or Host
-  edits unless switching Share Sheet presets (`§10`) from canonical selection ranks.
+- Host **Settings** `Picker`: `Selection Order` [Default] or `Chronological` (`ClipOrder.sorted(_:)`),
+  sorting initial clips oldest-to-newest by `creationDate` (selection tie-break; untimestamped
+  appended), appending `+ Add` picks at end, and preserving order across foreground PhotoKit
+  resolution, Host edits, and Share Sheet preset switches (`§10`, since `MergePreset` excludes clip
+  order).
 - **Rationale:** Photos emits `NSItemProvider` items in tap order; opt-in sorting restores timeline
   order without overriding tap order.
 - **Files:** `Montage/ContentView.swift`, `Shared/` (`AppSettings.swift`, `ClipItem.swift`,
@@ -266,9 +267,10 @@ Repo-root-relative specs, defaults, rationale, and file maps (`AGENTS.md §2–�
   in `BlurredFillVideoCompositor` (`containsTweening = true`) for exports/previews; single photos
   need `>= 2` items (`§1`).
 - **Smart Highlight Mode (`HighlightMode`: `Off` [Default], `3 seconds`, `5 seconds`, `10 seconds`):**
-  - Host **Settings** inline `Menu` (`SettingPickerRow`: Default Clip Order -> Transition Style ->
-    Highlight Mode -> Date and Location Stamps -> Blurred Background Fill -> Auto-Trim to Fixed
-    Intervals -> [conditional Trim Interval] -> Post-Merge Source Cleanup) + **Merge Options** (`§1`).
+  - Host **Merge Defaults** inline `Menu` (`SettingPickerRow`: Highlight Mode -> Date and Location
+    Stamps -> Blurred Background Fill, followed by **Settings**: Default Clip Order -> Transition
+    Style -> Auto-Trim to Fixed Intervals -> [conditional Trim Interval] -> Post-Merge Source
+    Cleanup) + **Merge Options** (`§1`).
   - `SmartHighlightAnalyzer` scores sequentially under ~120 MB (caches `ClipHighlightProfile` in
     session, invalidates on Slo-Mo unlock though not mute toggles): up to `24` `160x160` frames in
     `autoreleasepool` (`VNDetectFaceCaptureQualityRequest` -> `VNDetectFaceRectanglesRequest` ->
@@ -297,19 +299,22 @@ Repo-root-relative specs, defaults, rationale, and file maps (`AGENTS.md §2–�
     shouting/crying/gasping/children); `BackgroundMusicDuckingPlanner` builds `AVAudioMix` ramps
     (`0.25s` fade-in, `0.25s` duck `0.22` -> `0.065`, `0.75s` hold, `1.0s` bridge, `0.60s` release,
     `1.5s` fade-out; `0.35` silent).
-- **Saved Merge Presets (`MergePreset` & `PresetAudioStore`):** Captures name (`<= 40` chars), Clip
-  Order, Transition Style, Highlight Mode, Music, Stamps, Blurred Fill, Auto-Trim + Interval, Source
-  Cleanup. Host **Merge Presets** (**New Preset** copies `AppSettings` with `name = ""` and `.none`
-  music, `" · "`-joined `summaryLine` -> `PresetEditorView`); `PresetAudioStore` stores custom audio
-  in `MontagePresetAudio/` by relative filename (pruning discarded drafts/unreferenced files, `.none`
-  fallback). Share Sheet **Preset** row (`§1`) applies fields or resets controls + order on **None**.
+- **Saved Merge Presets (`MergePreset` & `PresetAudioStore`):** Captures name (`<= 40` chars),
+  Highlight Mode, Music, Stamps, Blurred Fill, Transition Style, Auto-Trim + Interval, and Source
+  Cleanup (never Clip Order, which always stays under Host **Settings** `AppSettings.defaultClipOrder`
+  and never reshuffles Share Sheet clips). Host **Merge Presets** (**New Preset** copies
+  `AppSettings` with `name = ""` and `.none` music, `" · "`-joined `summaryLine` ->
+  `PresetEditorView`); `PresetAudioStore` stores custom audio in `MontagePresetAudio/` by relative
+  filename (pruning discarded drafts/unreferenced files, `.none` fallback). Share Sheet **Preset**
+  row (`§1`) applies preset fields or resets per-merge controls on **None**.
 - **Native Apple Shortcuts (`AppIntents` — `Merge Media`):** Headless `MergeMediaIntent` (`iOS 16+`,
   `MontageShortcutsProvider` `"Create Montage"` phrases `iOS 17+` in `Montage/MontageShortcuts.swift`)
   taking uncapped `[IntentFile]` (URLs or `ShortcutData-<UUID>`; videos, `.pvt` Live Photos, photos
   in `MontageInput/Shortcut-<UUID>/`; read-only PhotoKit enrichment if authorized), `Preset`
-  (`ShortcutPresetEntity`), 7 overrides (`Clip Order`, `Transition Style`, `Highlight Mode`,
-  `Background Music`, `Blurred Background Fill`, `Date and Location Stamps`, combined `Auto-Trim`:
-  `Preset or App Default` / `Off` / `5 seconds` / `15 seconds` / `30 seconds`).
+  (`ShortcutPresetEntity`), 7 overrides (`Clip Order` defaulting to `App Default`, plus `Transition
+  Style`, `Highlight Mode`, `Background Music`, `Blurred Background Fill`, `Date and Location
+  Stamps`, and combined `Auto-Trim`: `Preset or App Default` / `Off` / `5 seconds` / `15 seconds` /
+  `30 seconds`).
   `VideoMergeEngine.runHeadlessShortcutMerge(...)` embeds Clip 1 date/GPS (`§4`), deletes temps,
   returns `Montage.mov` (`IntentFile`, `removedOnCompletion = true`) with zero Photo Library
   writes/deletions.

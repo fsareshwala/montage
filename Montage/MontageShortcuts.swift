@@ -21,6 +21,7 @@ nonisolated enum ShortcutContent {
   static let blurredFillTitle = "Blurred Background Fill"
   static let dateAndLocationStampsTitle = "Date and Location Stamps"
   static let autoTrimTitle = "Auto-Trim"
+  static let appDefaultOptionLabel = "App Default"
   static let defaultOptionLabel = "Preset or App Default"
   static let presetEntityTypeTitle = "Merge Preset"
   static let galleryShortTitle = "Create Montage"
@@ -45,6 +46,7 @@ nonisolated enum ShortcutContent {
       blurredFillTitle,
       dateAndLocationStampsTitle,
       autoTrimTitle,
+      appDefaultOptionLabel,
       defaultOptionLabel,
       presetEntityTypeTitle,
       galleryShortTitle,
@@ -280,7 +282,8 @@ nonisolated struct ShortcutMergeRunner: Sendable {
       }
 
       base = preset.makeBaseConfiguration(
-        presetAudioDirectoryURL: presetAudioDirectoryURL
+        presetAudioDirectoryURL: presetAudioDirectoryURL,
+        defaultClipOrder: hostConfiguration.defaultClipOrder
       )
     } else {
       base = hostConfiguration
@@ -418,7 +421,7 @@ nonisolated struct ShortcutMergeRunner: Sendable {
 extension ShortcutClipOrderOption: AppEnum {
   static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Clip Order")
   static let caseDisplayRepresentations: [ShortcutClipOrderOption: DisplayRepresentation] = [
-    .useDefault: "Preset or App Default",
+    .useDefault: "App Default",
     .selectionOrder: "Selection Order",
     .chronological: "Chronological",
   ]

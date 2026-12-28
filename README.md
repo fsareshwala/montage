@@ -95,11 +95,11 @@ detected on-device, and fades out at the end.
 
 ### Saved Merge Presets
 
-Create named presets in the Montage app covering clip order, transitions, Highlight Mode, background
-music (including custom audio files), date and location stamps, blurred background fill, Auto-Trim,
-and source cleanup. When you have saved presets, a **Preset** picker appears above the save row in
-the Share Sheet (and stays hidden when you don't). Switching back to **None** resets everything to
-your app defaults.
+Create named presets in the Montage app covering Highlight Mode, background music (including custom
+audio files), date and location stamps, blurred background fill, transitions, Auto-Trim, and source
+cleanup. When you have saved presets, a **Preset** picker appears above the save row in the Share
+Sheet (and stays hidden when you don't). Switching back to **None** resets everything to your app
+defaults.
 
 ### Date and Location Stamps
 

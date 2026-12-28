@@ -82,7 +82,6 @@ struct ShortcutMergeTests {
 
     let preset = MergePreset(
       name: "Vacation",
-      defaultClipOrder: .chronological,
       transitionStyle: .crossDissolve,
       blurredBackgroundFillEnabled: false,
       dateAndLocationStampsEnabled: true,
@@ -108,14 +107,15 @@ struct ShortcutMergeTests {
       backgroundMusic: .none
     )
 
-    // Preset with no overrides keeps preset values EXCEPT deleteSourceClipsAfterMerge is forced false.
+    // Preset with no overrides inherits hostConfig.defaultClipOrder, keeps preset values, and
+    // forces deleteSourceClipsAfterMerge false.
     let fromPreset = try ShortcutMergeRunner.resolveConfiguration(
       parameters: ShortcutMergeParameters(presetID: preset.id),
       hostConfiguration: hostConfig,
       savedPresets: [preset],
       presetAudioDirectoryURL: audioDir
     )
-    #expect(fromPreset.defaultClipOrder == .chronological)
+    #expect(fromPreset.defaultClipOrder == .selectionOrder)
     #expect(fromPreset.transitionStyle == .crossDissolve)
     #expect(fromPreset.blurredBackgroundFillEnabled == false)
     #expect(fromPreset.dateAndLocationStampsEnabled == true)
@@ -125,10 +125,11 @@ struct ShortcutMergeTests {
     #expect(fromPreset.autoTrimInterval == .fifteenSeconds)
     #expect(fromPreset.deleteSourceClipsAfterMerge == false)
 
-    // Selective overrides replace only the specified fields.
+    // Selective overrides replace only the specified fields (including clipOrder).
     let overridden = try ShortcutMergeRunner.resolveConfiguration(
       parameters: ShortcutMergeParameters(
         presetID: preset.id,
+        clipOrder: .chronological,
         transitionStyle: .slide,
         highlightMode: .threeSeconds,
         backgroundMusic: .gentlePiano,

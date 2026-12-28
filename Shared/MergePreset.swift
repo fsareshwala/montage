@@ -124,13 +124,12 @@ public nonisolated enum PresetMusicSelection: Sendable, Equatable, Codable {
   }
 }
 
-/// Reusable saved merge configuration capturing every preference offered by Montage.
+/// Reusable saved merge configuration capturing per-preset merge and cleanup preferences.
 public nonisolated struct MergePreset: Identifiable, Sendable, Equatable, Codable {
   public static let maxNameLength = 40
 
   public let id: UUID
   public var name: String
-  public var defaultClipOrder: ClipOrder
   public var transitionStyle: TransitionStyle
   public var blurredBackgroundFillEnabled: Bool
   public var dateAndLocationStampsEnabled: Bool
@@ -143,7 +142,6 @@ public nonisolated struct MergePreset: Identifiable, Sendable, Equatable, Codabl
   public init(
     id: UUID = UUID(),
     name: String,
-    defaultClipOrder: ClipOrder = .selectionOrder,
     transitionStyle: TransitionStyle = .none,
     blurredBackgroundFillEnabled: Bool = true,
     dateAndLocationStampsEnabled: Bool = false,
@@ -155,7 +153,6 @@ public nonisolated struct MergePreset: Identifiable, Sendable, Equatable, Codabl
   ) {
     self.id = id
     self.name = Self.sanitizedName(name)
-    self.defaultClipOrder = defaultClipOrder
     self.transitionStyle = transitionStyle
     self.blurredBackgroundFillEnabled = blurredBackgroundFillEnabled
     self.dateAndLocationStampsEnabled = dateAndLocationStampsEnabled
@@ -202,10 +199,6 @@ public nonisolated struct MergePreset: Identifiable, Sendable, Equatable, Codabl
       tokens.append("Auto-Trim \(autoTrimInterval.rawValue)s")
     }
 
-    if defaultClipOrder == .chronological {
-      tokens.append("Chronological")
-    }
-
     if dateAndLocationStampsEnabled {
       tokens.append("Stamps")
     }
@@ -218,16 +211,14 @@ public nonisolated struct MergePreset: Identifiable, Sendable, Equatable, Codabl
       tokens.append("Cleanup")
     }
 
-    if tokens.count == 1 {
-      tokens.append("Selection Order")
-    }
-
     return tokens.joined(separator: " · ")
   }
 
-  /// Builds a complete immutable `MergeConfiguration` snapshot from this preset.
+  /// Builds a complete immutable `MergeConfiguration` snapshot from this preset, inheriting
+  /// `defaultClipOrder` from the caller's app setting.
   public func makeBaseConfiguration(
-    presetAudioDirectoryURL: URL
+    presetAudioDirectoryURL: URL,
+    defaultClipOrder: ClipOrder = .selectionOrder
   ) -> MergeConfiguration {
     let resolvedMusic = backgroundMusic.resolvedSelection(in: presetAudioDirectoryURL)
     return MergeConfiguration(

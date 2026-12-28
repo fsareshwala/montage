@@ -233,8 +233,6 @@ final class ShareExtensionViewModel: ObservableObject {
   private var activeHighlightToken = 0
   private var activeAudioImportToken = 0
   private var highlightProfilesByClipID: [UUID: ClipHighlightProfile] = [:]
-  private var selectionOrderRankByClipID: [UUID: Int] = [:]
-  private var nextSelectionOrderRank = 0
   private var fullAccessCheckedClipIDs: Set<UUID> = []
   private var limitedAccessCheckedClipIDs: Set<UUID> = []
   private var limitedAccessGeneration: UInt64 = 0
@@ -620,8 +618,6 @@ final class ShareExtensionViewModel: ObservableObject {
       }
 
       let loaded = clampLoadedClips(loadedClips, limit: maxClipCount)
-      recordSelectionOrderRanks(for: loaded)
-
       let orderedClips = settings.defaultClipOrder.sorted(loaded)
       recordCheckedClips(
         orderedClips,
@@ -886,7 +882,6 @@ final class ShareExtensionViewModel: ObservableObject {
       isAutoTrimEnabledForMerge = settings.autoTrimEnabled
       isDateAndLocationStampsEnabledForMerge = settings.dateAndLocationStampsEnabled
       backgroundMusicForMerge = .none
-      applyClipOrder(settings.defaultClipOrder)
       highlightModeForMerge = settings.highlightMode
       errorMessage = nil
       refreshSessionHeartbeat()
@@ -917,7 +912,6 @@ final class ShareExtensionViewModel: ObservableObject {
     backgroundMusicForMerge = preset.backgroundMusic.resolvedSelection(
       in: settings.presetAudioDirectoryURL
     )
-    applyClipOrder(preset.defaultClipOrder)
     highlightModeForMerge = preset.highlightMode
     errorMessage = nil
     refreshSessionHeartbeat()
@@ -998,7 +992,6 @@ final class ShareExtensionViewModel: ObservableObject {
         let loaded = self.clampLoadedClips(loadedClips, limit: self.remainingClipCapacity)
 
         if !loaded.isEmpty {
-          self.recordSelectionOrderRanks(for: loaded)
           self.recordCheckedClips(
             loaded,
             preOperationAuthStatus: authBeforeAdd,
@@ -1057,7 +1050,6 @@ final class ShareExtensionViewModel: ObservableObject {
 
     highlightProfilesByClipID.removeValue(forKey: id)
     analyzingHighlightClipIDs.remove(id)
-    selectionOrderRankByClipID.removeValue(forKey: id)
     errorMessage = nil
     engine.cleanupTemporaryFile(for: removedClip)
     refreshSessionHeartbeat()
@@ -1810,38 +1802,12 @@ final class ShareExtensionViewModel: ObservableObject {
     return task
   }
 
-  private func recordSelectionOrderRanks(for clips: [ClipItem]) {
-    for clip in clips {
-      if selectionOrderRankByClipID[clip.id] == nil {
-        selectionOrderRankByClipID[clip.id] = nextSelectionOrderRank
-        nextSelectionOrderRank += 1
-      }
-    }
-  }
-
-  private func applyClipOrder(_ order: ClipOrder) {
-    guard clipState.clips.count >= 2 else {
-      return
-    }
-
-    let currentIDs = clipState.clips.map(\.id)
-    let bySelection = clipState.clips.sorted { lhs, rhs in
-      let leftRank = selectionOrderRankByClipID[lhs.id] ?? Int.max
-      let rightRank = selectionOrderRankByClipID[rhs.id] ?? Int.max
-      return leftRank < rightRank
-    }
-    let ordered = order.sorted(bySelection)
-    let orderedIDs = ordered.map(\.id)
-    if orderedIDs != currentIDs {
-      clipState.reorder(to: orderedIDs)
-    }
-  }
-
   private func makeEffectiveConfiguration() -> MergeConfiguration {
     let base: MergeConfiguration
     if let preset = selectedPreset {
       base = preset.makeBaseConfiguration(
-        presetAudioDirectoryURL: settings.presetAudioDirectoryURL
+        presetAudioDirectoryURL: settings.presetAudioDirectoryURL,
+        defaultClipOrder: settings.defaultClipOrder
       )
     } else {
       base = settings.makeConfiguration()

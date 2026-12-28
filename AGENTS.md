@@ -34,10 +34,10 @@ and photos via Photos Share Sheet, host app, or Shortcuts—no timelines, ads, s
     Music**/`Music: <name>`, **Date and Location Stamps**, **Auto-Trim** as
     `Auto-Trim (<5|15|30>-second)`; `docs/FEATURES.md §1, §2, §6, §10`) beside **Merge and Save** /
     **Trim and Save**—no settings, gears, preset editors.
-  - **Host App:** Grouped `Form` (`ContentView`), **Merge Presets** (`PresetEditorView`), **Select
-    Videos to Merge**, headless **Apple Shortcuts** (`AppIntents`, `Montage/MontageShortcuts.swift`,
-    never `ShareExtension`; uncapped -> `.mov` `IntentFile`, zero Photo
-    writes/deletions/`completedMergeCount` bumps).
+  - **Host App:** Grouped `Form` (`ContentView`: **Merge Presets** via `PresetEditorView`, **Merge
+    Defaults**, **Settings**), **Select Videos to Merge**, headless **Apple Shortcuts**
+    (`AppIntents`, `Montage/MontageShortcuts.swift`, never `ShareExtension`; uncapped -> `.mov`
+    `IntentFile`, zero Photo writes/deletions/`completedMergeCount` bumps).
 - **Extension Memory (~120 MB ceiling) & Export:** Caps (`maxSize <= 240x240` thumbs, `<= 120x120`
   filmstrips, `<= 160x160` highlights, `<= 320px` `BlurredFillVideoCompositor`, `<= 512px`
   `Vision` photo, `<= 1920px` 4-frame H.264 carrier); sequential `Vision`/`SoundAnalysis`/16 kHz

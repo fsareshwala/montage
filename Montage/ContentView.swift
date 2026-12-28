@@ -148,6 +148,7 @@ enum HostAppContent {
     ]
   }
 
+  static let mergeDefaultsSectionTitle = "Merge Defaults"
   static let settingsSectionTitle = "Settings"
   static let settingsSectionFooter =
     "Montage automatically copies the capture date, time, and GPS location from the first clip onto the saved video."
@@ -170,14 +171,20 @@ enum HostAppContent {
     "Trim exported videos down to the nearest fixed interval. Also lets you share a single clip to trim off extra footage. Videos shorter than one interval are untouched."
   static let trimIntervalTitle = "Trim Interval"
 
+  /// Ordered setting titles displayed in the Host App's Merge Defaults section.
+  static var mergeDefaultsRowTitles: [String] {
+    return [
+      highlightModeTitle,
+      dateAndLocationStampsTitle,
+      blurredBackgroundFillTitle,
+    ]
+  }
+
   /// Ordered setting titles displayed in the Host App's Settings section.
   static func settingsRowTitles(autoTrimEnabled: Bool) -> [String] {
     var titles = [
       defaultClipOrderTitle,
       transitionStyleTitle,
-      highlightModeTitle,
-      dateAndLocationStampsTitle,
-      blurredBackgroundFillTitle,
       autoTrimTitle,
     ]
 
@@ -233,6 +240,7 @@ enum HostAppContent {
       mergePresetsSectionTitle,
       mergePresetsSectionFooter,
       newPresetButtonTitle,
+      mergeDefaultsSectionTitle,
       settingsSectionTitle,
       settingsSectionFooter,
       defaultClipOrderTitle,
@@ -315,6 +323,7 @@ struct ContentView: View {
 
         howItWorksSection
         mergePresetsSection
+        mergeDefaultsSection
         settingsSection
         aboutSection
         otherAppsSection
@@ -574,22 +583,10 @@ struct ContentView: View {
     }
   }
 
-  // MARK: - Section 5: Settings
+  // MARK: - Section 4: Merge Defaults
 
-  private var settingsSection: some View {
-    Section {
-      SettingPickerRow(
-        title: HostAppContent.defaultClipOrderTitle,
-        systemImage: "arrow.up.arrow.down",
-        selection: $settings.defaultClipOrder
-      )
-
-      SettingPickerRow(
-        title: HostAppContent.transitionStyleTitle,
-        systemImage: "sparkles.rectangle.stack",
-        selection: $settings.transitionStyle
-      )
-
+  private var mergeDefaultsSection: some View {
+    Section(HostAppContent.mergeDefaultsSectionTitle) {
       SettingPickerRow(
         title: HostAppContent.highlightModeTitle,
         description: HostAppContent.highlightModeDescription,
@@ -612,6 +609,24 @@ struct ContentView: View {
         systemImage: "rectangle.inset.filled",
         color: .accentColor,
         isOn: $settings.blurredBackgroundFillEnabled
+      )
+    }
+  }
+
+  // MARK: - Section 5: Settings
+
+  private var settingsSection: some View {
+    Section {
+      SettingPickerRow(
+        title: HostAppContent.defaultClipOrderTitle,
+        systemImage: "arrow.up.arrow.down",
+        selection: $settings.defaultClipOrder
+      )
+
+      SettingPickerRow(
+        title: HostAppContent.transitionStyleTitle,
+        systemImage: "sparkles.rectangle.stack",
+        selection: $settings.transitionStyle
       )
 
       SettingToggleRow(

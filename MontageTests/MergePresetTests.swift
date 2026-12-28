@@ -58,7 +58,6 @@ struct MergePresetTests {
     let longRawName = "  " + String(repeating: "A", count: 55) + "\u{0007}  "
     let firstPreset = MergePreset(
       name: longRawName,
-      defaultClipOrder: .chronological,
       transitionStyle: .crossDissolve,
       blurredBackgroundFillEnabled: false,
       dateAndLocationStampsEnabled: true,
@@ -75,7 +74,8 @@ struct MergePresetTests {
     #expect(firstPreset.summaryLine.contains("Highlight 3s"))
     #expect(firstPreset.summaryLine.contains("Sunny Upbeat"))
     #expect(firstPreset.summaryLine.contains("Auto-Trim 15s"))
-    #expect(firstPreset.summaryLine.contains("Chronological"))
+    #expect(!firstPreset.summaryLine.contains("Chronological"))
+    #expect(!firstPreset.summaryLine.contains("Selection Order"))
     #expect(firstPreset.summaryLine.contains("Stamps"))
     #expect(firstPreset.summaryLine.contains("Black Bars"))
     #expect(firstPreset.summaryLine.contains("Cleanup"))
@@ -83,13 +83,18 @@ struct MergePresetTests {
     let defaultPreset = MergePreset(name: "Simple")
     #expect(hostSettings.savePreset(defaultPreset) == true)
     expectValidUserFacingCopy(defaultPreset.summaryLine)
-    #expect(defaultPreset.summaryLine == "Instant Cuts · Selection Order")
+    #expect(defaultPreset.summaryLine == "Instant Cuts")
 
-    // Verify full configuration round-trip.
+    // Verify full configuration round-trip inherits caller's defaultClipOrder.
     let config = firstPreset.makeBaseConfiguration(
-      presetAudioDirectoryURL: audioDir
+      presetAudioDirectoryURL: audioDir,
+      defaultClipOrder: .chronological
     )
     #expect(config.defaultClipOrder == .chronological)
+    #expect(
+      firstPreset.makeBaseConfiguration(presetAudioDirectoryURL: audioDir).defaultClipOrder
+        == .selectionOrder
+    )
     #expect(config.transitionStyle == .crossDissolve)
     #expect(config.blurredBackgroundFillEnabled == false)
     #expect(config.dateAndLocationStampsEnabled == true)
@@ -98,6 +103,27 @@ struct MergePresetTests {
     #expect(config.autoTrimEnabled == true)
     #expect(config.autoTrimInterval == .fifteenSeconds)
     #expect(config.deleteSourceClipsAfterMerge == true)
+
+    // Legacy JSON payloads with a persisted defaultClipOrder field decode cleanly.
+    let legacyJSON = """
+      {
+        "id": "\(UUID().uuidString)",
+        "name": "Legacy Trip",
+        "defaultClipOrder": "chronological",
+        "transitionStyle": "slide",
+        "blurredBackgroundFillEnabled": true,
+        "dateAndLocationStampsEnabled": false,
+        "highlightMode": 5,
+        "backgroundMusic": { "kind": "none" },
+        "autoTrimEnabled": false,
+        "autoTrimInterval": 30,
+        "deleteSourceClipsAfterMerge": false
+      }
+      """
+    let decodedLegacy = try? JSONDecoder().decode(MergePreset.self, from: Data(legacyJSON.utf8))
+    #expect(decodedLegacy?.name == "Legacy Trip")
+    #expect(decodedLegacy?.transitionStyle == .slide)
+    #expect(decodedLegacy?.highlightMode == .fiveSeconds)
 
     // Reload from a separate AppSettings instance simulates Share Extension reading presets.
     let extensionSettings = AppSettings(defaults: defaults, presetAudioStore: store)

@@ -2784,10 +2784,9 @@ struct ClipListSnapshotStateTests {
     await emptyVM.loadSharedClips()
     #expect(emptyVM.showsPresetRow == false)
 
-    // Save a preset where every single setting differs from Host App defaults.
+    // Save a preset where every preset-backed setting differs from Host App defaults.
     let preset = MergePreset(
       name: "Vacation",
-      defaultClipOrder: .chronological,
       transitionStyle: .crossDissolve,
       blurredBackgroundFillEnabled: false,
       dateAndLocationStampsEnabled: true,
@@ -2817,11 +2816,13 @@ struct ClipListSnapshotStateTests {
     #expect(vm.selectedPresetID == nil)
     #expect(vm.clipState.clips.map(\.id) == [newer.id, older.id])
 
-    // Selecting the preset applies every setting including clip order, highlights, and music.
+    // Selecting the preset applies every preset setting while preserving clip order and Host
+    // defaultClipOrder.
+    vm.reorderClips(orderedIDs: [older.id, newer.id])
     await vm.selectPreset(withID: preset.id)?.value
     #expect(vm.selectedPresetID == preset.id)
     #expect(vm.clipState.clips.map(\.id) == [older.id, newer.id])
-    #expect(vm.configuration.defaultClipOrder == .chronological)
+    #expect(vm.configuration.defaultClipOrder == .selectionOrder)
     #expect(vm.configuration.transitionStyle == .crossDissolve)
     #expect(vm.configuration.blurredBackgroundFillEnabled == false)
     #expect(vm.configuration.dateAndLocationStampsEnabled == true)
@@ -2838,9 +2839,9 @@ struct ClipListSnapshotStateTests {
     vm.setBackgroundMusicForMerge(.builtIn(.calmAmbient))
     await vm.selectPreset(withID: nil)?.value
 
-    // Switching back to None resets everything cleanly to Host App defaults.
+    // Switching back to None resets preset controls to Host App defaults without reshuffling clips.
     #expect(vm.selectedPresetID == nil)
-    #expect(vm.clipState.clips.map(\.id) == [newer.id, older.id])
+    #expect(vm.clipState.clips.map(\.id) == [older.id, newer.id])
     #expect(vm.configuration.defaultClipOrder == .selectionOrder)
     #expect(vm.configuration.transitionStyle == .none)
     #expect(vm.configuration.blurredBackgroundFillEnabled == true)
