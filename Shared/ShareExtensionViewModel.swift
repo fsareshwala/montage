@@ -1080,12 +1080,46 @@ final class ShareExtensionViewModel: ObservableObject {
     }
 
     errorMessage = nil
+    if highlightModeForMerge.isEnabled, updatedClip.manualTrimRange == nil {
+      _ = scheduleHighlightAnalysisIfNeeded(for: highlightModeForMerge)
+    }
+
     refreshSessionHeartbeat()
     selectionFeedbackTrigger += 1
   }
 
   func resetManualTrim(forClipWithID id: UUID) {
     applyManualTrim(nil, forClipWithID: id)
+  }
+
+  func automaticHighlightTrimRange(
+    for clip: ClipItem,
+    playbackSpeed: ClipSpeed
+  ) -> ClipTrimRange? {
+    guard
+      !clip.isStaticPhoto,
+      let targetDuration = highlightModeForMerge.targetDurationSeconds
+    else {
+      return nil
+    }
+
+    let sourceTarget =
+      highlightModeForMerge.sourceTargetDuration(for: playbackSpeed) ?? targetDuration
+    if clip.untrimmedDuration <= sourceTarget + ClipTrimRange.boundaryTolerance {
+      return nil
+    }
+
+    if let cached = highlightProfilesByClipID[clip.id],
+      abs(cached.untrimmedDuration - clip.untrimmedDuration) <= 0.1
+    {
+      return cached.bestWindow(targetDuration: sourceTarget)
+    }
+
+    if playbackSpeed == clip.playbackSpeed {
+      return clip.highlightTrimRange
+    }
+
+    return nil
   }
 
   func setClipPlaybackSpeed(forClipWithID id: UUID, speed: ClipSpeed) {
@@ -1142,7 +1176,7 @@ final class ShareExtensionViewModel: ObservableObject {
     }
 
     errorMessage = nil
-    if didChangeSpeed, highlightModeForMerge.isEnabled, updatedClip.manualTrimRange == nil {
+    if highlightModeForMerge.isEnabled, updatedClip.manualTrimRange == nil {
       _ = scheduleHighlightAnalysisIfNeeded(for: highlightModeForMerge)
     }
 

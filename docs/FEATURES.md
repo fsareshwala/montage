@@ -45,7 +45,9 @@ Repo-root-relative specs, defaults, rationale, and file maps (`AGENTS.md §2–�
   `sourceVideoTimeRange`-anchored active/untrimmed loop, immediate teardown): **Trim Clip…**
   (disabled if `untrimmedDuration <= 1.01s`; `sourceVideoTimeRange`-anchored `ClipTrimView` seeds
   `activeTrimRange`—inheriting `highlightTrimRange`—`ClipTrimTrack`, `<= 8` `120x120` thumbs,
-  `1.0s` min, tenths, VoiceOver `0.5s` steps, coalesced seeks, **Reset Trim**; kept duration becomes
+  `1.0s` min, tenths, VoiceOver `0.5s` steps, coalesced seeks, **Reset Trim** when manually
+  trimmed/adjusted—restoring automatic Highlight or full range, while full-span drag over an active
+  Highlight window persists an explicit full-clip manual override; kept duration becomes
   headline + `0:XX–0:YY` scissors badge or tenths `0:XX.X–0:YY.Y`), **Reset Trim**, **Speed**
   submenu (`1×`, `1.5×`, `2×`; `ClipSpeed`, `SystemSymbolCompatibility.playbackSpeed`, `1×` hides
   badge, `1.5×`/`2×` show badge + scaled duration + `AVAudioTimePitchAlgorithm.timeDomain` preview /
@@ -295,7 +297,9 @@ Repo-root-relative specs, defaults, rationale, and file maps (`AGENTS.md §2–�
   - `ClipHighlightProfile.bestWindow(targetDuration:)` scans `0.25s` steps (`0.72` penalty on
     first/last `0.75s` when slack `>= 2.0s`, center tie-break); single-clip **Trim and Save** needs
     `untrimmedDuration > target + 0.01s`; photos shorten to `3.0s` only for `3 seconds` (`4.0s`
-    else). `manualTrimRange` overrides `highlightTrimRange` (**Reset Trim** restores);
+    else). `manualTrimRange` overrides `highlightTrimRange`—including explicit full-span manual
+    overrides (**Reset Trim** restores the speed-scaled Highlight window or clears stale `1×`
+    trims);
     `sourceTargetDuration` scales the selected `1×` source window by `ClipSpeed.multiplier` (`5s`
     Highlight at `2×` selects `10s` of source footage so output plays for `5s`, reusing cached
     `ClipHighlightProfile`); pending rows show `sparkles` `Finding highlight…`, clips `<=` target

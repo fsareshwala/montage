@@ -129,7 +129,8 @@ final class ClipTrimViewModel: ObservableObject {
   private var pendingSeekSeconds: TimeInterval?
   private var isScrubbing = false
   private var wasPlayingBeforeScrub = false
-  private var didModifyTrimHandles = false
+  private var hasManualTrimOverride: Bool
+  private let automaticTrimProvider: ((ClipSpeed) -> ClipTrimRange?)?
   private var isStopped = false
   private(set) var resolvedSourceStartOffset: CMTime
   private(set) var playerTimelineOrigin: CMTime
@@ -140,8 +141,13 @@ final class ClipTrimViewModel: ObservableObject {
   private nonisolated let playerBox = LockedValue<AVPlayer?>(nil)
   private nonisolated let timeObserverBox = LockedValue<UncheckedSendableBox<Any>?>(nil)
 
-  init(clip: ClipItem) {
+  init(
+    clip: ClipItem,
+    automaticTrimProvider: ((ClipSpeed) -> ClipTrimRange?)? = nil
+  ) {
     self.clip = clip
+    self.automaticTrimProvider = automaticTrimProvider
+    self.hasManualTrimOverride = clip.manualTrimRange != nil
     let initialStart = clip.activeTrimRange?.start ?? 0
     let initialEnd = clip.activeTrimRange?.end ?? clip.untrimmedDuration
     self.startSeconds = initialStart
@@ -190,15 +196,15 @@ final class ClipTrimViewModel: ObservableObject {
     return keptDuration / playbackSpeed.multiplier
   }
 
-  var hasActiveTrim: Bool {
-    if resolvedTrimRange != nil {
-      return true
-    } else {
-      return false
+  private func automaticTrimRange(for speed: ClipSpeed) -> ClipTrimRange? {
+    if let automaticTrimProvider {
+      return automaticTrimProvider(speed)
     }
+
+    return clip.highlightTrimRange
   }
 
-  var resolvedTrimRange: ClipTrimRange? {
+  private var resolvedStandardTrimRange: ClipTrimRange? {
     return ClipTrimRange.normalized(
       start: startSeconds,
       end: endSeconds,
@@ -206,14 +212,62 @@ final class ClipTrimViewModel: ObservableObject {
     )
   }
 
-  /// Returns `nil` when only playback speed was changed on a clip without an existing manual trim,
-  /// avoiding freezing an active Highlight Mode window as a manual trim.
+  var hasActiveTrim: Bool {
+    let hasAutomaticHighlight = automaticTrimRange(for: playbackSpeed) != nil
+    if hasManualTrimOverride {
+      if hasAutomaticHighlight {
+        return true
+      }
+
+      if resolvedStandardTrimRange != nil {
+        return true
+      } else {
+        return false
+      }
+    }
+
+    if hasAutomaticHighlight {
+      return false
+    }
+
+    if resolvedStandardTrimRange != nil {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  var resolvedTrimRange: ClipTrimRange? {
+    let allowsFullSpan: Bool
+    if hasManualTrimOverride, automaticTrimRange(for: playbackSpeed) != nil {
+      allowsFullSpan = true
+    } else {
+      allowsFullSpan = false
+    }
+
+    return ClipTrimRange.normalized(
+      start: startSeconds,
+      end: endSeconds,
+      untrimmedDuration: clip.untrimmedDuration,
+      allowsFullSpan: allowsFullSpan
+    )
+  }
+
+  /// Returns `nil` when no manual trim override is active (such as speed-only edits on a
+  /// Highlight-trimmed clip or after tapping Reset Trim), while persisting an explicit full-span
+  /// `0...untrimmedDuration` manual override whenever the user expands a Highlight-trimmed clip.
   var resolvedManualTrimRange: ClipTrimRange? {
-    if clip.manualTrimRange == nil && !didModifyTrimHandles {
+    if !hasManualTrimOverride {
       return nil
     }
 
-    return resolvedTrimRange
+    let allowsFullSpan = automaticTrimRange(for: playbackSpeed) != nil
+    return ClipTrimRange.normalized(
+      start: startSeconds,
+      end: endSeconds,
+      untrimmedDuration: clip.untrimmedDuration,
+      allowsFullSpan: allowsFullSpan
+    )
   }
 
   func prepareMediaIfNeeded() {
@@ -311,7 +365,7 @@ final class ClipTrimViewModel: ObservableObject {
       return
     }
 
-    didModifyTrimHandles = true
+    hasManualTrimOverride = true
     startSeconds = clamped
     playheadSeconds = clamped
     scheduleCoalescedSeek(to: clamped)
@@ -327,7 +381,7 @@ final class ClipTrimViewModel: ObservableObject {
       return
     }
 
-    didModifyTrimHandles = true
+    hasManualTrimOverride = true
     endSeconds = clamped
     playheadSeconds = clamped
     scheduleCoalescedSeek(to: clamped)
@@ -355,11 +409,14 @@ final class ClipTrimViewModel: ObservableObject {
   }
 
   func resetTrim() {
-    didModifyTrimHandles = true
-    startSeconds = 0
-    endSeconds = untrimmedDuration
-    playheadSeconds = 0
-    scheduleCoalescedSeek(to: 0)
+    hasManualTrimOverride = false
+    let automaticRange = automaticTrimRange(for: playbackSpeed)
+    let resetStart = automaticRange?.start ?? 0
+    let resetEnd = automaticRange?.end ?? untrimmedDuration
+    startSeconds = resetStart
+    endSeconds = resetEnd
+    playheadSeconds = resetStart
+    scheduleCoalescedSeek(to: resetStart)
   }
 
   func stopAndReleasePlayer() {
@@ -586,10 +643,16 @@ struct ClipTrimView: View {
 
   init(
     clip: ClipItem,
+    automaticTrimProvider: ((ClipSpeed) -> ClipTrimRange?)? = nil,
     onCancel: @escaping () -> Void,
     onApply: @escaping (ClipTrimRange?, ClipSpeed) -> Void
   ) {
-    _trimModel = StateObject(wrappedValue: ClipTrimViewModel(clip: clip))
+    _trimModel = StateObject(
+      wrappedValue: ClipTrimViewModel(
+        clip: clip,
+        automaticTrimProvider: automaticTrimProvider
+      )
+    )
     self.onCancel = onCancel
     self.onApply = onApply
   }
@@ -599,7 +662,11 @@ struct ClipTrimView: View {
     onCancel: @escaping () -> Void,
     onApply: @escaping (ClipTrimRange?) -> Void
   ) {
-    self.init(clip: clip, onCancel: onCancel) { trimRange, _ in
+    self.init(
+      clip: clip,
+      automaticTrimProvider: nil,
+      onCancel: onCancel
+    ) { trimRange, _ in
       onApply(trimRange)
     }
   }

@@ -938,11 +938,13 @@ public nonisolated struct ClipTrimRange: Sendable, Equatable {
   }
 
   /// Clamps `start` and `end` against `untrimmedDuration` and `minimumDuration`, returning `nil`
-  /// when the clip is too short to trim or the window matches the full untrimmed clip.
+  /// when the clip is too short to trim or when `allowsFullSpan` is `false` and the window matches
+  /// the full untrimmed clip.
   public static func normalized(
     start: TimeInterval,
     end: TimeInterval,
-    untrimmedDuration: TimeInterval
+    untrimmedDuration: TimeInterval,
+    allowsFullSpan: Bool = false
   ) -> ClipTrimRange? {
     guard
       untrimmedDuration.isFinite,
@@ -960,6 +962,8 @@ public nonisolated struct ClipTrimRange: Sendable, Equatable {
     let trimsEnd = clampedEnd < untrimmedDuration - boundaryTolerance
     if trimsStart || trimsEnd {
       return ClipTrimRange(start: clampedStart, end: clampedEnd)
+    } else if allowsFullSpan {
+      return ClipTrimRange(start: 0, end: untrimmedDuration)
     } else {
       return nil
     }
@@ -969,9 +973,13 @@ public nonisolated struct ClipTrimRange: Sendable, Equatable {
   public func formattedBadge(untrimmedDuration: TimeInterval) -> String {
     let wholeStart = DurationFormatter.format(start)
     let wholeEnd = DurationFormatter.format(end)
-    if wholeStart == wholeEnd
-      || (wholeStart == "0:00" && wholeEnd == DurationFormatter.format(untrimmedDuration))
-    {
+    let trimsStart = start > Self.boundaryTolerance
+    let trimsEnd = end < untrimmedDuration - Self.boundaryTolerance
+    let isPartialCutMatchingFullWholeSeconds =
+      (trimsStart || trimsEnd)
+      && wholeStart == "0:00"
+      && wholeEnd == DurationFormatter.format(untrimmedDuration)
+    if wholeStart == wholeEnd || isPartialCutMatchingFullWholeSeconds {
       return "\(DurationFormatter.formatTenths(start))–\(DurationFormatter.formatTenths(end))"
     } else {
       return "\(wholeStart)–\(wholeEnd)"
@@ -1206,18 +1214,20 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       baseUntrimmedDuration = duration
     }
 
-    let normalizedTrim = manualTrimRange.flatMap { range in
+    let normalizedHighlight = highlightTrimRange.flatMap { range in
       return ClipTrimRange.normalized(
         start: range.start,
         end: range.end,
         untrimmedDuration: baseUntrimmedDuration
       )
     }
-    let normalizedHighlight = highlightTrimRange.flatMap { range in
+    let allowsFullSpanManualOverride = normalizedHighlight != nil
+    let normalizedTrim = manualTrimRange.flatMap { range in
       return ClipTrimRange.normalized(
         start: range.start,
         end: range.end,
-        untrimmedDuration: baseUntrimmedDuration
+        untrimmedDuration: baseUntrimmedDuration,
+        allowsFullSpan: allowsFullSpanManualOverride
       )
     }
     self.untrimmedDuration = baseUntrimmedDuration

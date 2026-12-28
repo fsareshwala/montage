@@ -3115,6 +3115,165 @@ struct ClipListSnapshotStateTests {
     #expect(completedCount == 1)
   }
 
+  @Test("Resetting manual trim at non-1x playback speed recomputes speed-scaled Highlight Mode windows and ClipTrimView supports full-span Highlight overrides and consistent Reset Trim")
+  func resetManualTrimRecomputesSpeedScaledHighlightAndClipTrimViewFullSpanOverride() async {
+    let suiteName = "com.sareshwala.faraaz.montage.tests.reset-highlight.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defaults.removePersistentDomain(forName: suiteName)
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let settings = AppSettings(defaults: defaults)
+    settings.autoTrimEnabled = false
+    settings.highlightMode = .fiveSeconds
+
+    // Clip A (20.0s): at 1x gets a 5.0s highlight window; at 2x needs a 10.0s highlight window.
+    // Clip B (9.0s): at 1x gets a 5.0s highlight window; at 2x (9.0s <= 10.0s) needs NO highlight
+    // trim (full 9.0s -> 4.5s output).
+    let longClip = makeClip(name: "long_20s", duration: 20.0, size: CGSize(width: 1080, height: 1920))
+    let mediumClip = makeClip(name: "med_9s", duration: 9.0, size: CGSize(width: 1080, height: 1920))
+
+    var longScores = Array(repeating: 0.15, count: 40)
+    for index in 12..<32 {
+      longScores[index] = 0.95
+    }
+
+    var mediumScores = Array(repeating: 0.15, count: 18)
+    for index in 4..<14 {
+      mediumScores[index] = 0.95
+    }
+
+    let stubAnalyzer = StubHighlightAnalyzer(
+      profilesByClipID: [
+        longClip.id: ClipHighlightProfile(untrimmedDuration: 20.0, binScores: longScores),
+        mediumClip.id: ClipHighlightProfile(untrimmedDuration: 9.0, binScores: mediumScores),
+      ]
+    )
+    let vm = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: MockVideoMergeEngine(initialClips: [longClip, mediumClip]),
+      highlightAnalyzer: stubAnalyzer,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+    await vm.loadSharedClips()
+    for _ in 0..<40 {
+      if !vm.isAnalyzingHighlights {
+        break
+      }
+
+      try? await Task.sleep(for: .milliseconds(10))
+    }
+
+    // Both clips initially carry 5.0s 1x highlight windows.
+    #expect(abs((vm.clipState.clips[0].highlightTrimRange?.duration ?? 0) - 5.0) <= 0.01)
+    #expect(abs((vm.clipState.clips[1].highlightTrimRange?.duration ?? 0) - 5.0) <= 0.01)
+
+    // 1. Apply manual trim AND 2x speed simultaneously via applyClipTrimEdit on both clips
+    // (leaving the underlying 1x highlightTrimRange stale until manual trim is reset).
+    vm.applyClipTrimEdit(
+      trimRange: ClipTrimRange(start: 1.0, end: 5.0),
+      playbackSpeed: .double,
+      forClipWithID: longClip.id
+    )
+    vm.applyClipTrimEdit(
+      trimRange: ClipTrimRange(start: 1.0, end: 5.0),
+      playbackSpeed: .double,
+      forClipWithID: mediumClip.id
+    )
+    #expect(vm.clipState.clips[0].isManuallyTrimmed == true)
+    #expect(vm.clipState.clips[1].isManuallyTrimmed == true)
+
+    // Resetting manual trim via context menu resetManualTrim on longClip (20s at 2x) recomputes
+    // the 10.0s 2x Highlight window (5.0s output, NOT stale 2.5s output!).
+    vm.resetManualTrim(forClipWithID: longClip.id)
+    #expect(vm.clipState.clips[0].isManuallyTrimmed == false)
+    #expect(vm.clipState.clips[0].isHighlightTrimmed == true)
+    #expect(abs((vm.clipState.clips[0].highlightTrimRange?.duration ?? 0) - 10.0) <= 0.01)
+    #expect(abs(vm.clipState.clips[0].duration - 5.0) <= 0.01)
+
+    // Resetting manual trim via applyClipTrimEdit(trimRange: nil, playbackSpeed: .double) on
+    // mediumClip (9s at 2x) clears the stale 1x highlightTrimRange completely (4.5s output).
+    vm.applyClipTrimEdit(
+      trimRange: nil,
+      playbackSpeed: .double,
+      forClipWithID: mediumClip.id
+    )
+    #expect(vm.clipState.clips[1].isManuallyTrimmed == false)
+    #expect(vm.clipState.clips[1].highlightTrimRange == nil)
+    #expect(abs(vm.clipState.clips[1].duration - 4.5) <= 0.01)
+
+    // 2. ClipTrimViewModel on a Highlight-only clip (manualTrimRange == nil, highlightTrimRange != nil):
+    // - Hides Reset Trim initially (hasActiveTrim == false, matching row context menu).
+    // - Dragging handles out to full span (0...untrimmedDuration) shows Reset Trim and persists an
+    //   explicit full-span manualTrimRange overriding Highlight Mode!
+    // - Re-opening ClipTrimViewModel on that full-span manual override shows Reset Trim, and
+    //   tapping Reset Trim snaps handles back to the automatic speed-appropriate Highlight window
+    //   and clears manualTrimRange back to nil!
+    vm.setClipPlaybackSpeed(forClipWithID: longClip.id, speed: .normal)
+    let highlightOnlyLong = vm.clipState.clips[0]
+    #expect(highlightOnlyLong.isManuallyTrimmed == false)
+    #expect(highlightOnlyLong.isHighlightTrimmed == true)
+
+    let highlightTrimVM = ClipTrimViewModel(
+      clip: highlightOnlyLong,
+      automaticTrimProvider: { speed in
+        return vm.automaticHighlightTrimRange(for: highlightOnlyLong, playbackSpeed: speed)
+      }
+    )
+    #expect(highlightTrimVM.hasActiveTrim == false)
+    #expect(highlightTrimVM.resolvedManualTrimRange == nil)
+
+    // Expand handles to full 0...20.0s span to override Highlight Mode for this clip.
+    highlightTrimVM.updateStart(0)
+    highlightTrimVM.updateEnd(20.0)
+    #expect(highlightTrimVM.hasActiveTrim == true)
+    let fullSpanOverride = highlightTrimVM.resolvedManualTrimRange
+    #expect(fullSpanOverride == ClipTrimRange(start: 0, end: 20.0))
+
+    vm.applyClipTrimEdit(
+      trimRange: fullSpanOverride,
+      playbackSpeed: highlightTrimVM.playbackSpeed,
+      forClipWithID: longClip.id
+    )
+    #expect(vm.clipState.clips[0].isManuallyTrimmed == true)
+    #expect(vm.clipState.clips[0].isHighlightTrimmed == false)
+    #expect(abs(vm.clipState.clips[0].duration - 20.0) <= 0.01)
+    #expect(vm.clipState.clips[0].formattedManualTrimBadge == "0:00–0:20")
+    highlightTrimVM.stopAndReleasePlayer()
+
+    // Re-open ClipTrimViewModel on the full-span manually overridden clip, switch to 2x, and tap
+    // Reset Trim: Reset Trim is initially visible, snaps handles to the 10.0s 2x Highlight window,
+    // hides Reset Trim, and applying Done restores automatic 2x Highlight Mode!
+    let overriddenLong = vm.clipState.clips[0]
+    let reopenTrimVM = ClipTrimViewModel(
+      clip: overriddenLong,
+      automaticTrimProvider: { speed in
+        return vm.automaticHighlightTrimRange(for: overriddenLong, playbackSpeed: speed)
+      }
+    )
+    #expect(reopenTrimVM.hasActiveTrim == true)
+    reopenTrimVM.setPlaybackSpeed(.double)
+    reopenTrimVM.resetTrim()
+    #expect(reopenTrimVM.hasActiveTrim == false)
+    #expect(reopenTrimVM.resolvedManualTrimRange == nil)
+    #expect(abs((reopenTrimVM.endSeconds - reopenTrimVM.startSeconds) - 10.0) <= 0.01)
+
+    vm.applyClipTrimEdit(
+      trimRange: reopenTrimVM.resolvedManualTrimRange,
+      playbackSpeed: reopenTrimVM.playbackSpeed,
+      forClipWithID: longClip.id
+    )
+    #expect(vm.clipState.clips[0].isManuallyTrimmed == false)
+    #expect(vm.clipState.clips[0].isHighlightTrimmed == true)
+    #expect(abs((vm.clipState.clips[0].highlightTrimRange?.duration ?? 0) - 10.0) <= 0.01)
+    #expect(abs(vm.clipState.clips[0].duration - 5.0) <= 0.01)
+    reopenTrimVM.stopAndReleasePlayer()
+  }
+
   @Test("Background Music manages built-in moods, custom audio imports, error handling, and cleanup on dismiss")
   func backgroundMusicAndCustomAudioLifecycle() async {
     let suiteName = "com.sareshwala.faraaz.montage.tests.music.\(UUID().uuidString)"

@@ -101,6 +101,9 @@ struct ShareExtensionView: View {
     .sheet(item: $viewModel.trimmingClip) { clip in
       ClipTrimView(
         clip: clip,
+        automaticTrimProvider: { speed in
+          return viewModel.automaticHighlightTrimRange(for: clip, playbackSpeed: speed)
+        },
         onCancel: {
           viewModel.dismissClipTrim()
         },
