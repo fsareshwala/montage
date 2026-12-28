@@ -285,6 +285,7 @@ struct ContentView: View {
   @StateObject private var settings: AppSettings
   @State private var photoAuthStatus: PHAuthorizationStatus = Self.initialPhotoAuthStatus()
   @State private var activePresetEditorSession: PresetEditorSession?
+  @State private var presentedPresetEditorViewModel: PresetEditorViewModel?
   @State private var isShowingHostVideoPicker = false
   @State private var pendingPickedResults: [PHPickerResult] = []
   @State private var activeHostMergeSession: HostMergeSession?
@@ -350,10 +351,19 @@ struct ContentView: View {
           refreshState()
         }
       }
-      .sheet(item: $activePresetEditorSession) { session in
+      .sheet(
+        item: $activePresetEditorSession,
+        onDismiss: {
+          let dismissedViewModel = presentedPresetEditorViewModel
+          presentedPresetEditorViewModel = nil
+          Self.completePresetEditorSheetDismissal(
+            for: dismissedViewModel,
+            settings: settings
+          )
+        }
+      ) { session in
         PresetEditorView(
-          existingPreset: session.existingPreset,
-          defaultSettings: settings,
+          viewModel: session.viewModel,
           onSave: { preset in
             _ = settings.savePreset(preset)
             activePresetEditorSession = nil
@@ -520,7 +530,7 @@ struct ContentView: View {
     Section {
       ForEach(settings.savedPresets) { preset in
         Button {
-          activePresetEditorSession = .edit(preset)
+          presentPresetEditor(for: preset)
         } label: {
           HStack(alignment: .center, spacing: 12) {
             SettingIcon(
@@ -551,7 +561,7 @@ struct ContentView: View {
         .buttonStyle(.plain)
         .contextMenu {
           Button {
-            activePresetEditorSession = .edit(preset)
+            presentPresetEditor(for: preset)
           } label: {
             Label("Edit Preset", systemImage: "pencil")
           }
@@ -568,7 +578,7 @@ struct ContentView: View {
       }
 
       Button {
-        activePresetEditorSession = .createNew()
+        presentPresetEditor(for: nil)
       } label: {
         SettingActionLabel(
           title: HostAppContent.newPresetButtonTitle,
@@ -798,6 +808,29 @@ struct ContentView: View {
   private func dismissHostMergeSession(id: UUID) {
     if activeHostMergeSession?.id == id {
       activeHostMergeSession = nil
+    }
+  }
+
+  private func presentPresetEditor(for existingPreset: MergePreset?) {
+    let session: PresetEditorSession
+    if let existingPreset {
+      session = .edit(existingPreset, defaultSettings: settings)
+    } else {
+      session = .createNew(defaultSettings: settings)
+    }
+
+    presentedPresetEditorViewModel = session.viewModel
+    activePresetEditorSession = session
+  }
+
+  @MainActor
+  static func completePresetEditorSheetDismissal(
+    for viewModel: PresetEditorViewModel?,
+    settings: AppSettings
+  ) {
+    viewModel?.handleDismissalWithoutCommit()
+    if !PresetEditorViewModel.hasActiveDraftSession {
+      settings.pruneUnreferencedPresetAudio()
     }
   }
 

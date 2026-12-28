@@ -226,4 +226,158 @@ struct MergePresetTests {
     #expect(settings.savePreset(updatedB) == true)
     #expect(!FileManager.default.fileExists(atPath: pathB))
   }
+
+  @Test("PresetEditorViewModel and sheet dismissal clean up staged draft audio on swipe-down and in-flight cancellation while preserving saved preset audio")
+  func presetEditorSwipeDownDismissalAndInFlightCancellationPruneDraftsPreservingSavedAudio()
+    async throws
+  {
+    let (defaults, audioDir, store, cleanup) = makeIsolatedEnvironment()
+    defer {
+      cleanup()
+    }
+
+    let sourceDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("montage-preset-draft-src-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: sourceDir, withIntermediateDirectories: true)
+    defer {
+      try? FileManager.default.removeItem(at: sourceDir)
+    }
+
+    let savedSource = sourceDir.appendingPathComponent("Saved Theme.wav")
+    let draftSource1 = sourceDir.appendingPathComponent("Draft One.wav")
+    let draftSource2 = sourceDir.appendingPathComponent("Draft Two.wav")
+    let inFlightSource = sourceDir.appendingPathComponent("InFlight Draft.wav")
+    try writeSyntheticWave(to: savedSource)
+    try writeSyntheticWave(to: draftSource1)
+    try writeSyntheticWave(to: draftSource2)
+    try writeSyntheticWave(to: inFlightSource)
+
+    let settings = AppSettings(defaults: defaults, presetAudioStore: store)
+    let savedImported = try await store.importPresetAudio(from: savedSource)
+    let savedPreset = MergePreset(
+      name: "Saved Trip",
+      backgroundMusic: .customFile(
+        relativeFilename: savedImported.relativeFilename,
+        displayName: savedImported.displayName
+      )
+    )
+    #expect(settings.savePreset(savedPreset) == true)
+    let savedAudioPath = audioDir.appendingPathComponent(savedImported.relativeFilename).path
+    #expect(FileManager.default.fileExists(atPath: savedAudioPath) == true)
+
+    // 1. New Preset session: stage two custom audio files, open AudioFilePickerView over the
+    // editor (verifying no premature cleanup), then interactively swipe-dismiss without Cancel/Save.
+    let newSession = PresetEditorSession.createNew(defaultSettings: settings)
+    await newSession.viewModel.handlePickedAudioFile(draftSource1)?.value
+    let firstDraftFilename = try #require(newSession.viewModel.backgroundMusic.customRelativeFilename)
+    let firstDraftPath = audioDir.appendingPathComponent(firstDraftFilename).path
+    #expect(FileManager.default.fileExists(atPath: firstDraftPath) == true)
+
+    // Presenting AudioFilePickerView over PresetEditorView must NOT prune the active draft.
+    newSession.viewModel.isShowingAudioPicker = true
+    #expect(PresetEditorViewModel.hasActiveDraftSession == true)
+    #expect(FileManager.default.fileExists(atPath: firstDraftPath) == true)
+
+    await newSession.viewModel.handlePickedAudioFile(draftSource2)?.value
+    let secondDraftFilename = try #require(
+      newSession.viewModel.backgroundMusic.customRelativeFilename
+    )
+    let secondDraftPath = audioDir.appendingPathComponent(secondDraftFilename).path
+    #expect(FileManager.default.fileExists(atPath: secondDraftPath) == true)
+
+    // Interactive swipe-down dismissal triggers ContentView's sheet onDismiss handler without
+    // tapping Cancel or Save.
+    ContentView.completePresetEditorSheetDismissal(
+      for: newSession.viewModel,
+      settings: settings
+    )
+    #expect(FileManager.default.fileExists(atPath: firstDraftPath) == false)
+    #expect(FileManager.default.fileExists(atPath: secondDraftPath) == false)
+    #expect(FileManager.default.fileExists(atPath: savedAudioPath) == true)
+
+    // 2. Edit Preset session: stage a replacement custom audio file on Saved Trip, then
+    // swipe-dismiss without saving. Replacement draft is removed; Saved Trip's audio stays intact.
+    let editSession = PresetEditorSession.edit(savedPreset, defaultSettings: settings)
+    await editSession.viewModel.handlePickedAudioFile(draftSource1)?.value
+    let replacementDraftFilename = try #require(
+      editSession.viewModel.backgroundMusic.customRelativeFilename
+    )
+    let replacementDraftPath = audioDir.appendingPathComponent(replacementDraftFilename).path
+    #expect(replacementDraftFilename != savedImported.relativeFilename)
+    #expect(FileManager.default.fileExists(atPath: replacementDraftPath) == true)
+
+    ContentView.completePresetEditorSheetDismissal(
+      for: editSession.viewModel,
+      settings: settings
+    )
+    #expect(FileManager.default.fileExists(atPath: replacementDraftPath) == false)
+    #expect(FileManager.default.fileExists(atPath: savedAudioPath) == true)
+
+    // 3. Swipe-down dismissal while audioImportTask is still running deletes the late-finishing
+    // imported file and leaves zero orphans behind.
+    let gatedStore = GatedPresetAudioStore(wrapping: store)
+    let inFlightVM = PresetEditorViewModel(
+      existingPreset: nil,
+      defaultSettings: settings,
+      presetAudioStore: gatedStore
+    )
+    let importTask = inFlightVM.handlePickedAudioFile(inFlightSource)
+    await gatedStore.waitUntilCopyCompleted()
+    #expect(inFlightVM.isImportingAudio == true)
+
+    ContentView.completePresetEditorSheetDismissal(
+      for: inFlightVM,
+      settings: settings
+    )
+    gatedStore.releaseImportCompletion()
+    await importTask?.value
+
+    let remainingFiles = try FileManager.default.contentsOfDirectory(
+      at: audioDir,
+      includingPropertiesForKeys: nil,
+      options: [.skipsHiddenFiles]
+    ).map(\.lastPathComponent)
+    #expect(remainingFiles == [savedImported.relativeFilename])
+  }
+}
+
+private nonisolated final class GatedPresetAudioStore: PresetAudioStoring, @unchecked Sendable {
+  private let wrapped: PresetAudioStore
+  private let (copiedStream, copiedContinuation) = AsyncStream<Void>.makeStream()
+  private let (releaseStream, releaseContinuation) = AsyncStream<Void>.makeStream()
+
+  init(wrapping wrapped: PresetAudioStore) {
+    self.wrapped = wrapped
+  }
+
+  var directoryURL: URL {
+    return wrapped.directoryURL
+  }
+
+  func importPresetAudio(
+    from sourceURL: URL
+  ) async throws -> (relativeFilename: String, displayName: String) {
+    let imported = try await wrapped.importPresetAudio(from: sourceURL)
+    copiedContinuation.yield()
+    var iterator = releaseStream.makeAsyncIterator()
+    _ = await iterator.next()
+    return imported
+  }
+
+  func deletePresetAudio(relativeFilename: String) {
+    wrapped.deletePresetAudio(relativeFilename: relativeFilename)
+  }
+
+  func pruneUnreferencedFiles(referencedFilenames: Set<String>) {
+    wrapped.pruneUnreferencedFiles(referencedFilenames: referencedFilenames)
+  }
+
+  func waitUntilCopyCompleted() async {
+    var iterator = copiedStream.makeAsyncIterator()
+    _ = await iterator.next()
+  }
+
+  func releaseImportCompletion() {
+    releaseContinuation.yield()
+  }
 }

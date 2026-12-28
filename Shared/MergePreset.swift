@@ -295,14 +295,20 @@ public nonisolated final class PresetAudioStore: PresetAudioStoring {
 
     try ensureDirectoryExists()
     let destinationURL = directoryURL.appendingPathComponent(relativeFilename, isDirectory: false)
+    var didCompleteImport = false
+    defer {
+      if !didCompleteImport {
+        deletePresetAudio(relativeFilename: relativeFilename)
+      }
+    }
 
     do {
       try FileManager.default.copyItem(at: sourceURL, to: destinationURL)
     } catch {
-      deletePresetAudio(relativeFilename: relativeFilename)
       throw AudioImportError.unreadableAudioFile
     }
 
+    try Task.checkCancellation()
     Self.removeDocumentPickerInboxCopyIfNeeded(at: sourceURL)
 
     do {
@@ -318,20 +324,17 @@ public nonisolated final class PresetAudioStore: PresetAudioStoring {
         duration.isNumeric,
         duration.seconds >= StagedAudioFileImporter.minimumAudioDurationSeconds
       else {
-        deletePresetAudio(relativeFilename: relativeFilename)
         throw AudioImportError.unreadableAudioFile
       }
     } catch is CancellationError {
-      deletePresetAudio(relativeFilename: relativeFilename)
       throw CancellationError()
     } catch let importError as AudioImportError {
-      deletePresetAudio(relativeFilename: relativeFilename)
       throw importError
     } catch {
-      deletePresetAudio(relativeFilename: relativeFilename)
       throw AudioImportError.unreadableAudioFile
     }
 
+    didCompleteImport = true
     return (relativeFilename: relativeFilename, displayName: displayName)
   }
 

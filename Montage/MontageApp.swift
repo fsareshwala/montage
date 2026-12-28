@@ -11,6 +11,9 @@ import SwiftUI
 
           await Task.detached(priority: .utility) {
             VideoMergeEngine.cleanupStaleTemporaryFiles()
+            if !PresetEditorViewModel.hasActiveDraftSession {
+              AppSettings.pruneUnreferencedSharedPresetAudio()
+            }
           }.value
         }
     }

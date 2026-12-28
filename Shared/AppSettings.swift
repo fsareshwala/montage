@@ -632,7 +632,7 @@ public final class AppSettings: ObservableObject {
 
   private let defaults: UserDefaults
   private let ratingPromptStore: RatingPromptStore
-  private let presetAudioStore: any PresetAudioStoring
+  let presetAudioStore: any PresetAudioStoring
 
   /// Persistent App Group directory where custom preset audio tracks live.
   public var presetAudioDirectoryURL: URL {
@@ -911,7 +911,8 @@ public final class AppSettings: ObservableObject {
     }
   }
 
-  private func pruneUnreferencedPresetAudio() {
+  /// Prunes any files in `MontagePresetAudio/` not referenced by `savedPresets`.
+  public func pruneUnreferencedPresetAudio() {
     var referenced: Set<String> = []
     for preset in savedPresets {
       if let filename = preset.backgroundMusic.customRelativeFilename {
@@ -920,6 +921,24 @@ public final class AppSettings: ObservableObject {
     }
 
     presetAudioStore.pruneUnreferencedFiles(referencedFilenames: referenced)
+  }
+
+  /// Prunes unreferenced files from the shared App Group `PresetAudioStore` off the main actor
+  /// during app launch cleanup.
+  public nonisolated static func pruneUnreferencedSharedPresetAudio() {
+    let suite = UserDefaults(suiteName: appGroupIdentifier) ?? .standard
+    var referenced: Set<String> = []
+    if let presetData = suite.data(forKey: Keys.savedPresets),
+      let decoded = try? JSONDecoder().decode([MergePreset].self, from: presetData)
+    {
+      for preset in decoded {
+        if let filename = preset.backgroundMusic.customRelativeFilename {
+          referenced.insert(filename)
+        }
+      }
+    }
+
+    PresetAudioStore.shared.pruneUnreferencedFiles(referencedFilenames: referenced)
   }
 
   /// Increments the persisted completed-merge count in the shared App Group store.

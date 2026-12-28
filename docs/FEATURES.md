@@ -321,8 +321,9 @@ Repo-root-relative specs, defaults, rationale, and file maps (`AGENTS.md §2–�
   and never reshuffles Share Sheet clips). Host **Merge Presets** (**New Preset** copies
   `AppSettings` with `name = ""` and `.none` music, `" · "`-joined `summaryLine` ->
   `PresetEditorView`); `PresetAudioStore` stores custom audio in `MontagePresetAudio/` by relative
-  filename (pruning discarded drafts/unreferenced files, `.none` fallback). Share Sheet **Preset**
-  row (`§1`) applies preset fields or resets per-merge controls on **None**.
+  filename (pruning discarded drafts on Cancel, Save, interactive swipe-down dismissal, and
+  `MontageApp` launch sweeps, with `.none` fallback). Share Sheet **Preset** row (`§1`) applies
+  preset fields or resets per-merge controls on **None**.
 - **Native Apple Shortcuts (`AppIntents` — `Merge Media`):** Headless `MergeMediaIntent` (`iOS 16+`,
   `MontageShortcutsProvider` `"Create Montage"` phrases `iOS 17+` in `Montage/MontageShortcuts.swift`)
   taking uncapped `[IntentFile]` (URLs or `ShortcutData-<UUID>`; videos, `.pvt` Live Photos, photos
@@ -339,7 +340,8 @@ Repo-root-relative specs, defaults, rationale, and file maps (`AGENTS.md §2–�
 - **Rationale:** Mixes photos, surfaces best moments, ducks music, reuses presets, and automates via
   Shortcuts without timeline/Share Extension bloat.
 - **Files:** `Montage/` (`PresetEditorView.swift`, `MontageShortcuts.swift`, `ContentView.swift`,
-  `PrivacyPolicyView.swift`), `ShareExtension/Info.plist`, `Shared/` (`AppSettings.swift`,
+  `MontageApp.swift`, `PrivacyPolicyView.swift`), `ShareExtension/Info.plist`, `Shared/`
+  (`AppSettings.swift`,
   `MergePreset.swift`, `VideoLibraryPickerView.swift`, `AudioFilePickerView.swift`,
   `BackgroundMusicBed.swift`, `ClipItem.swift`, `SmartHighlightAnalyzer.swift`,
   `MediaCompatibility.swift`, `BlurredFillVideoCompositor.swift`, `ClipPreviewViewController.swift`,
