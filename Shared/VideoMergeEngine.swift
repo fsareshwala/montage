@@ -771,7 +771,7 @@ public actor VideoMergeEngine {
         guard
           updatedClip.scaledSegments != clips[index].scaledSegments,
           !updatedClip.isStaticPhoto,
-          updatedClip.manualTrimRange == nil
+          !updatedClip.hasManualTrimOverride
         else {
           continue
         }

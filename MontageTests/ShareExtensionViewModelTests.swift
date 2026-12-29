@@ -3447,6 +3447,369 @@ struct ClipListSnapshotStateTests {
     #expect(offActionTitles == ["Trim Clip…", "Mute Clip", "Remove Clip"])
   }
 
+  @Test("Explicit full-span Highlight override persists across foreground and save-time PhotoKit Slo-Mo unlock and Highlight duration switches")
+  func fullSpanHighlightOverridePersistsAcrossForegroundAndSaveTimeSloMoUnlockAndModeSwitches()
+    async throws
+  {
+    let suiteName = "com.sareshwala.faraaz.montage.tests.fullspan-slomo.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defaults.removePersistentDomain(forName: suiteName)
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let longSlowedSegments = [
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: .zero,
+          duration: CMTime(seconds: 0.5, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 0.5, preferredTimescale: 600)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(seconds: 0.5, preferredTimescale: 600),
+          duration: CMTime(seconds: 5.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 20.0, preferredTimescale: 600)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(seconds: 5.5, preferredTimescale: 600),
+          duration: CMTime(seconds: 0.5, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 0.5, preferredTimescale: 600)
+      ),
+    ]
+    let shortSlowedSegments = [
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: .zero,
+          duration: CMTime(seconds: 0.5, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 0.5, preferredTimescale: 600)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(seconds: 0.5, preferredTimescale: 600),
+          duration: CMTime(seconds: 3.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 13.0, preferredTimescale: 600)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(seconds: 3.5, preferredTimescale: 600),
+          duration: CMTime(seconds: 0.5, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 0.5, preferredTimescale: 600)
+      ),
+    ]
+
+    // 1. Foreground Settings PhotoKit unlock: expanding a 6.0s .notDetermined HFR clip to 0...6.0s
+    // under 5s Highlight Mode preserves the full 0...21.0s slowed clip on foreground unlock.
+    let fgSettings = AppSettings(defaults: defaults)
+    fgSettings.autoTrimEnabled = false
+    fgSettings.highlightMode = .fiveSeconds
+
+    let fgLongHFR = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/session/fg_hfr_long.mov"),
+      duration: 6.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      nominalFrameRate: 240
+    )
+    let fgCompanion = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/session/fg_companion.mov"),
+      duration: 12.0,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+    let fgAnalyzer = DurationAwareHighlightAnalyzer()
+    let fgEngine = MockVideoMergeEngine(
+      initialClips: [fgLongHFR, fgCompanion],
+      initialPhotoAuthorizationStatus: .notDetermined,
+      prepareClipsHandler: { clips in
+        let resolved = clips.map { clip in
+          if clip.id == fgLongHFR.id {
+            return
+              clip
+              .updatingPhotoAsset(
+                localIdentifier: "ASSET-FG-HFR-LONG",
+                creationDate: nil,
+                location: nil
+              )
+              .updatingScaledSegments(longSlowedSegments)
+          } else {
+            return clip.updatingPhotoAsset(
+              localIdentifier: "ASSET-FG-COMPANION",
+              creationDate: nil,
+              location: nil
+            )
+          }
+        }
+        return (.authorized, resolved)
+      }
+    )
+
+    let fgVM = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: fgSettings,
+      engine: fgEngine,
+      highlightAnalyzer: fgAnalyzer,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+    await fgVM.loadSharedClips()
+    for _ in 0..<40 {
+      if !fgVM.isAnalyzingHighlights {
+        break
+      }
+
+      try? await Task.sleep(for: .milliseconds(10))
+    }
+
+    #expect(fgVM.clipState.clips[0].isHighlightTrimmed == true)
+    #expect(abs(fgVM.clipState.clips[0].duration - 5.0) <= 0.01)
+
+    let fgTrimVM = ClipTrimViewModel(
+      clip: fgVM.clipState.clips[0],
+      automaticTrimProvider: { speed in
+        return fgVM.automaticHighlightTrimRange(for: fgLongHFR, playbackSpeed: speed)
+      }
+    )
+    fgTrimVM.updateStart(0)
+    fgTrimVM.updateEnd(6.0)
+    fgVM.applyClipTrimEdit(
+      trimRange: fgTrimVM.resolvedManualTrimRange,
+      playbackSpeed: .normal,
+      forClipWithID: fgLongHFR.id
+    )
+    fgTrimVM.stopAndReleasePlayer()
+
+    #expect(fgVM.clipState.clips[0].suppressesHighlightTrim == true)
+    #expect(abs(fgVM.clipState.clips[0].duration - 6.0) <= 0.01)
+
+    // Grant PhotoKit access in Settings and return to foreground.
+    fgEngine.setPhotoLibraryAuthorizationStatus(.authorized)
+    await fgVM.refreshSettingsFromForeground()?.value
+    for _ in 0..<40 {
+      if !fgVM.isAnalyzingHighlights {
+        break
+      }
+
+      try? await Task.sleep(for: .milliseconds(10))
+    }
+
+    let unlockedFgClip = fgVM.clipState.clips[0]
+    #expect(unlockedFgClip.hasTimeScaling == true)
+    #expect(unlockedFgClip.suppressesHighlightTrim == true)
+    #expect(unlockedFgClip.isHighlightTrimmed == false)
+    #expect(unlockedFgClip.isManuallyTrimmed == false)
+    #expect(unlockedFgClip.hasActiveTrimRange == false)
+    #expect(abs(unlockedFgClip.untrimmedDuration - 21.0) <= 0.01)
+    #expect(abs(unlockedFgClip.duration - 21.0) <= 0.01)
+    #expect(fgAnalyzer.analyzedDurations(for: fgLongHFR.id) == [6.0])
+    #expect(abs(fgVM.clipState.clips[1].duration - 5.0) <= 0.01)
+
+    // Reset Trim remains available on the 21.0s unlocked clip in both context menu and ClipTrimView,
+    // and tapping Reset Trim analyzes and restores a 5.0s slowed Highlight window.
+    let listController = ClipListCollectionViewController()
+    listController.loadViewIfNeeded()
+    listController.apply(
+      ClipListCollectionView(
+        clipState: fgVM.clipState,
+        configuration: fgVM.configuration,
+        errorMessage: fgVM.displayedErrorMessage,
+        isInteractionDisabled: false,
+        isAddingClips: false,
+        isScrollDisabled: false,
+        canAddMoreClips: true,
+        onReorder: { _ in },
+        onRemove: { _ in },
+        onToggleMute: { _ in },
+        onAddClips: {}
+      )
+    )
+    let unlockedMenu = listController.makeContextMenu(for: unlockedFgClip)
+    let unlockedMenuTitles = unlockedMenu.children.compactMap { element in
+      return (element as? UIAction)?.title
+    }
+    #expect(unlockedMenuTitles == ["Trim Clip…", "Reset Trim", "Mute Clip", "Remove Clip"])
+
+    let unlockedTrimVM = ClipTrimViewModel(
+      clip: unlockedFgClip,
+      automaticTrimProvider: { speed in
+        return fgVM.automaticHighlightTrimRange(for: unlockedFgClip, playbackSpeed: speed)
+      }
+    )
+    #expect(unlockedTrimVM.hasActiveTrim == true)
+    #expect(abs(unlockedTrimVM.startSeconds - 0) <= 0.001)
+    #expect(abs(unlockedTrimVM.endSeconds - 21.0) <= 0.001)
+    unlockedTrimVM.stopAndReleasePlayer()
+
+    fgVM.resetManualTrim(forClipWithID: fgLongHFR.id)
+    for _ in 0..<40 {
+      if !fgVM.isAnalyzingHighlights {
+        break
+      }
+
+      try? await Task.sleep(for: .milliseconds(10))
+    }
+
+    #expect(fgVM.clipState.clips[0].suppressesHighlightTrim == false)
+    #expect(fgVM.clipState.clips[0].isHighlightTrimmed == true)
+    #expect(abs(fgVM.clipState.clips[0].duration - 5.0) <= 0.01)
+
+    // 2. Save-time PhotoKit unlock: expanding a 6.0s .notDetermined HFR clip to 0...6.0s preserves
+    // the full 0...21.0s slowed clip during startMerge() while non-overridden HFR clips re-trim to 5.0s.
+    let saveLongHFR = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/session/save_hfr_long.mov"),
+      duration: 6.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      nominalFrameRate: 240
+    )
+    let saveShortHFR = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/session/save_hfr_short.mov"),
+      duration: 4.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      nominalFrameRate: 240
+    )
+    let saveAnalyzer = DurationAwareHighlightAnalyzer()
+    let saveEngine = MockVideoMergeEngine(
+      initialClips: [saveLongHFR, saveShortHFR],
+      initialPhotoAuthorizationStatus: .notDetermined,
+      prepareClipsHandler: { clips in
+        let resolved = clips.map { clip in
+          if clip.id == saveLongHFR.id {
+            return
+              clip
+              .updatingPhotoAsset(
+                localIdentifier: "ASSET-SAVE-HFR-LONG",
+                creationDate: nil,
+                location: nil
+              )
+              .updatingScaledSegments(longSlowedSegments)
+          } else {
+            return
+              clip
+              .updatingPhotoAsset(
+                localIdentifier: "ASSET-SAVE-HFR-SHORT",
+                creationDate: nil,
+                location: nil
+              )
+              .updatingScaledSegments(shortSlowedSegments)
+          }
+        }
+        return (.authorized, resolved)
+      }
+    )
+
+    let saveVM = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: fgSettings,
+      engine: saveEngine,
+      highlightAnalyzer: saveAnalyzer,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+    await saveVM.loadSharedClips()
+    for _ in 0..<40 {
+      if !saveVM.isAnalyzingHighlights {
+        break
+      }
+
+      try? await Task.sleep(for: .milliseconds(10))
+    }
+
+    #expect(saveVM.clipState.clips[0].isHighlightTrimmed == true)
+    saveVM.applyManualTrim(ClipTrimRange(start: 0, end: 6.0), forClipWithID: saveLongHFR.id)
+    #expect(saveVM.clipState.clips[0].suppressesHighlightTrim == true)
+
+    await saveVM.startMerge()?.value
+    let mergedClips = await saveEngine.lastMergedClips
+    #expect(mergedClips.count == 2)
+    #expect(mergedClips[0].suppressesHighlightTrim == true)
+    #expect(mergedClips[0].hasActiveTrimRange == false)
+    #expect(abs(mergedClips[0].duration - 21.0) <= 0.01)
+    #expect(mergedClips[1].isHighlightTrimmed == true)
+    #expect(abs(mergedClips[1].duration - 5.0) <= 0.01)
+    #expect(saveAnalyzer.analyzedDurations(for: saveLongHFR.id) == [6.0])
+    #expect(saveAnalyzer.analyzedDurations(for: saveShortHFR.id) == [14.0])
+
+    // 3. Switching Highlight Mode 5s -> 10s -> 3s on a 7.0s full-span-overridden clip preserves
+    // explicit full-clip suppression across mode switches while hiding Reset Trim at 10s (where
+    // resetting would be a no-op) and re-exposing Reset Trim at 3s!
+    let modeClip = makeClip(
+      name: "mode_7s",
+      duration: 7.0,
+      size: CGSize(width: 1080, height: 1920)
+    )
+    let modeCompanion = makeClip(
+      name: "mode_companion",
+      duration: 15.0,
+      size: CGSize(width: 1080, height: 1920)
+    )
+    let modeVM = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: fgSettings,
+      engine: MockVideoMergeEngine(initialClips: [modeClip, modeCompanion]),
+      highlightAnalyzer: DurationAwareHighlightAnalyzer(),
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+    await modeVM.loadSharedClips()
+    for _ in 0..<40 {
+      if !modeVM.isAnalyzingHighlights {
+        break
+      }
+
+      try? await Task.sleep(for: .milliseconds(10))
+    }
+
+    #expect(abs(modeVM.clipState.clips[0].duration - 5.0) <= 0.01)
+    modeVM.applyManualTrim(ClipTrimRange(start: 0, end: 7.0), forClipWithID: modeClip.id)
+    #expect(modeVM.clipState.clips[0].suppressesHighlightTrim == true)
+    #expect(modeVM.clipState.clips[0].canResetTrim(for: .fiveSeconds) == true)
+
+    // Switch 5s -> 10s: 7.0s <= 10.0s so Reset Trim hides (never a no-op), while suppression persists.
+    await modeVM.setHighlightModeForMerge(.tenSeconds)?.value
+    let atTenSeconds = modeVM.clipState.clips[0]
+    #expect(atTenSeconds.suppressesHighlightTrim == true)
+    #expect(atTenSeconds.highlightTrimRange == nil)
+    #expect(atTenSeconds.canResetTrim(for: .tenSeconds) == false)
+    #expect(abs(atTenSeconds.duration - 7.0) <= 0.01)
+    let trimVMAtTen = ClipTrimViewModel(
+      clip: atTenSeconds,
+      automaticTrimProvider: { speed in
+        return modeVM.automaticHighlightTrimRange(for: atTenSeconds, playbackSpeed: speed)
+      }
+    )
+    #expect(trimVMAtTen.hasActiveTrim == false)
+    trimVMAtTen.stopAndReleasePlayer()
+
+    // Switch 10s -> 3s: full-clip override is still active (stays 7.0s instead of cutting to 3.0s)
+    // and Reset Trim reappears!
+    await modeVM.setHighlightModeForMerge(.threeSeconds)?.value
+    let atThreeSeconds = modeVM.clipState.clips[0]
+    #expect(atThreeSeconds.suppressesHighlightTrim == true)
+    #expect(atThreeSeconds.isHighlightTrimmed == false)
+    #expect(atThreeSeconds.canResetTrim(for: .threeSeconds) == true)
+    #expect(abs(atThreeSeconds.duration - 7.0) <= 0.01)
+    #expect(abs(modeVM.clipState.clips[1].duration - 3.0) <= 0.01)
+
+    // Applying a partial manual trim clears suppressesHighlightTrim, and turning Highlight Mode Off
+    // clears suppressesHighlightTrim while keeping partial manual trims intact.
+    modeVM.applyManualTrim(ClipTrimRange(start: 1.0, end: 5.0), forClipWithID: modeClip.id)
+    #expect(modeVM.clipState.clips[0].suppressesHighlightTrim == false)
+    #expect(modeVM.clipState.clips[0].isManuallyTrimmed == true)
+    #expect(abs(modeVM.clipState.clips[0].duration - 4.0) <= 0.01)
+
+    _ = modeVM.setHighlightModeForMerge(.off)
+    #expect(modeVM.clipState.clips[0].isManuallyTrimmed == true)
+    #expect(abs(modeVM.clipState.clips[0].duration - 4.0) <= 0.01)
+  }
+
   @Test("Background Music manages built-in moods, custom audio imports, error handling, and cleanup on dismiss")
   func backgroundMusicAndCustomAudioLifecycle() async {
     let suiteName = "com.sareshwala.faraaz.montage.tests.music.\(UUID().uuidString)"

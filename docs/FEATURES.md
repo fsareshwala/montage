@@ -98,10 +98,10 @@ Repo-root-relative specs, defaults, rationale, and file maps (`AGENTS.md §2–�
   (`AGENTS.md §3`); uniform/Auto-Trim-excluded merges bypass; OFF uses black bars.
 - **Slo-Mo ramps:** Resolves unbaked PhotoKit `.videoHighFrameRate` (`>= 90` fps) `AVComposition`
   (`TimeScaledSegment`)—including HFR sans `PHPicker` ID whose raw capture `<` `PHAsset.duration`
-  (segment sum `<= 0.4s` skips baked Slo-Mo)—clamps/slices across `ClipItem` (remaps manual trims
-  and clears/recomputes automatic Highlight trims on unlock), scales video + audio via
-  `scaleTimeRange`. Save/foreground grants reconcile durations and Highlight windows in
-  `ShareClipListState` so new `§6` warnings pause.
+  (segment sum `<= 0.4s` skips baked Slo-Mo)—clamps/slices across `ClipItem` (remaps manual trims,
+  preserves explicit full-span Highlight suppression, and clears/recomputes automatic Highlight
+  trims on unlock), scales video + audio via `scaleTimeRange`. Save/foreground grants reconcile
+  durations and Highlight windows in `ShareClipListState` so new `§6` warnings pause.
 - **HDR/SDR:** `VideoColorProfile` classifies `HLG`/`PQ` `HDR` vs `SDR` via `CMFormatDescription`
   across kept clips (`§6`); mixed HDR+SDR blocks passthrough, exporting Rec. 2020 HLG via
   `AVAssetExportPresetHEVCHighestQuality` (`perFrameHDRDisplayMetadataPolicy = .propagate` on
@@ -298,9 +298,11 @@ Repo-root-relative specs, defaults, rationale, and file maps (`AGENTS.md §2–�
   - `ClipHighlightProfile.bestWindow(targetDuration:)` scans `0.25s` steps (`0.72` penalty on
     first/last `0.75s` when slack `>= 2.0s`, center tie-break); single-clip **Trim and Save** needs
     `untrimmedDuration > target + 0.01s`; photos shorten to `3.0s` only for `3 seconds` (`4.0s`
-    else). `manualTrimRange` overrides `highlightTrimRange`—including explicit full-span manual
-    overrides (**Reset Trim** restores the speed-scaled Highlight window or clears stale `1×`
-    trims);
+    else). `manualTrimRange` and `suppressesHighlightTrim` override `highlightTrimRange`—preserving
+    explicit full-span manual overrides across Slo-Mo unlocks, speed changes, and non-`Off`
+    Highlight duration switches until **Reset Trim** (shown whenever resetting changes the clip,
+    restoring the speed-scaled Highlight window or clearing stale `1×` trims), a partial manual
+    trim, or Highlight Mode `Off`;
     `sourceTargetDuration` scales the selected `1×` source window by `ClipSpeed.multiplier` (`5s`
     Highlight at `2×` selects `10s` of source footage so output plays for `5s`, reusing cached
     `ClipHighlightProfile`); pending rows show `sparkles` `Finding highlight…`, clips `<=` target

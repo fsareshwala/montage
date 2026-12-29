@@ -757,28 +757,46 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
       merged = merged.withPlaybackSpeed(existing.playbackSpeed)
     }
 
-    if let existingTrim = existing.manualTrimRange, merged.manualTrimRange == nil {
-      if !existing.hasTimeScaling,
-        merged.hasTimeScaling,
-        let segments = merged.scaledSegments
-      {
-        let mappedStart = TimeScaledSegment.targetOffset(
-          forSourceOffset: existingTrim.start,
-          in: segments
-        )
-        let mappedEnd = TimeScaledSegment.targetOffset(
-          forSourceOffset: existingTrim.end,
-          in: segments
-        )
-        let mappedTrim = ClipTrimRange.normalized(
-          start: mappedStart,
-          end: mappedEnd,
-          untrimmedDuration: merged.untrimmedDuration
-        )
-        merged = merged.withManualTrim(mappedTrim)
-      } else {
-        merged = merged.withManualTrim(existingTrim)
+    if existing.hasManualTrimOverride {
+      if !merged.hasManualTrimOverride {
+        if let existingTrim = existing.manualTrimRange {
+          if !existing.hasTimeScaling,
+            merged.hasTimeScaling,
+            let segments = merged.scaledSegments
+          {
+            let mappedStart = TimeScaledSegment.targetOffset(
+              forSourceOffset: existingTrim.start,
+              in: segments
+            )
+            let mappedEnd = TimeScaledSegment.targetOffset(
+              forSourceOffset: existingTrim.end,
+              in: segments
+            )
+            let mappedTrim = ClipTrimRange.normalized(
+              start: mappedStart,
+              end: mappedEnd,
+              untrimmedDuration: merged.untrimmedDuration,
+              allowsFullSpan: existing.suppressesHighlightTrim
+            )
+            merged = merged.withManualTrim(
+              mappedTrim,
+              allowsFullSpanOverride: existing.suppressesHighlightTrim
+            )
+          } else {
+            merged = merged.withManualTrim(
+              existingTrim,
+              allowsFullSpanOverride: existing.suppressesHighlightTrim
+            )
+          }
+        } else if existing.suppressesHighlightTrim {
+          merged = merged.withManualTrim(
+            ClipTrimRange(start: 0, end: merged.untrimmedDuration),
+            allowsFullSpanOverride: true
+          )
+        }
       }
+    } else if merged.hasManualTrimOverride {
+      merged = merged.withManualTrim(nil)
     }
 
     if existing.scaledSegments != merged.scaledSegments {
@@ -859,13 +877,17 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
   @discardableResult
   public mutating func setManualTrim(
     _ trimRange: ClipTrimRange?,
+    allowsFullSpanOverride: Bool = false,
     forClipWithID id: UUID
   ) -> ClipItem? {
     guard let index = clips.firstIndex(where: { $0.id == id }) else {
       return nil
     }
 
-    let updated = clips[index].withManualTrim(trimRange)
+    let updated = clips[index].withManualTrim(
+      trimRange,
+      allowsFullSpanOverride: allowsFullSpanOverride
+    )
     clips[index] = updated
     return updated
   }
@@ -902,10 +924,12 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
     }
   }
 
-  /// Clears every automatic highlight trim window while preserving manual trims.
+  /// Clears every automatic highlight trim window and explicit full-span Highlight override
+  /// while preserving boundary-cutting manual trims.
   public mutating func clearAllHighlightTrims() {
-    for index in clips.indices where clips[index].highlightTrimRange != nil {
-      clips[index] = clips[index].withHighlightTrim(nil)
+    for index in clips.indices
+    where clips[index].highlightTrimRange != nil || clips[index].suppressesHighlightTrim {
+      clips[index] = clips[index].clearingHighlightTrimAndSuppression()
     }
   }
 }
@@ -1076,6 +1100,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
   public let untrimmedMediaDuration: CMTime
   public let manualTrimRange: ClipTrimRange?
   public let highlightTrimRange: ClipTrimRange?
+  public let suppressesHighlightTrim: Bool
   public let sourceVideoTimeRange: CMTimeRange
   public let thumbnail: UIImage?
   public let naturalSize: CGSize
@@ -1111,6 +1136,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     scaledSegments: [TimeScaledSegment]? = nil,
     manualTrimRange: ClipTrimRange? = nil,
     highlightTrimRange: ClipTrimRange? = nil,
+    suppressesHighlightTrim: Bool = false,
     isStaticPhoto: Bool = false,
     kenBurnsAnchor: KenBurnsAnchor? = nil
   ) {
@@ -1134,6 +1160,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       scaledSegments: scaledSegments,
       manualTrimRange: manualTrimRange,
       highlightTrimRange: highlightTrimRange,
+      suppressesHighlightTrim: suppressesHighlightTrim,
       isStaticPhoto: isStaticPhoto,
       kenBurnsAnchor: kenBurnsAnchor,
       hasAttemptedSloMoEnrichment: scaledSegments != nil
@@ -1160,6 +1187,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     scaledSegments: [TimeScaledSegment]? = nil,
     manualTrimRange: ClipTrimRange? = nil,
     highlightTrimRange: ClipTrimRange? = nil,
+    suppressesHighlightTrim: Bool = false,
     isStaticPhoto: Bool = false,
     kenBurnsAnchor: KenBurnsAnchor? = nil,
     hasAttemptedSloMoEnrichment: Bool
@@ -1231,19 +1259,54 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
         untrimmedDuration: baseUntrimmedDuration
       )
     }
-    let allowsFullSpanManualOverride = normalizedHighlight != nil
-    let normalizedTrim = manualTrimRange.flatMap { range in
+    let partialManualTrim = manualTrimRange.flatMap { range in
       return ClipTrimRange.normalized(
         start: range.start,
         end: range.end,
         untrimmedDuration: baseUntrimmedDuration,
-        allowsFullSpan: allowsFullSpanManualOverride
+        allowsFullSpan: false
       )
     }
+    let fullSpanManualCandidate = manualTrimRange.flatMap { range in
+      return ClipTrimRange.normalized(
+        start: range.start,
+        end: range.end,
+        untrimmedDuration: baseUntrimmedDuration,
+        allowsFullSpan: true
+      )
+    }
+    let resolvedSuppressesHighlightTrim: Bool
+    let normalizedTrim: ClipTrimRange?
+    if isStaticPhoto {
+      resolvedSuppressesHighlightTrim = false
+      normalizedTrim = nil
+    } else if let partialManualTrim {
+      resolvedSuppressesHighlightTrim = false
+      normalizedTrim = partialManualTrim
+    } else if suppressesHighlightTrim
+      || (fullSpanManualCandidate != nil && normalizedHighlight != nil)
+    {
+      resolvedSuppressesHighlightTrim = true
+      if let fullSpanManualCandidate {
+        normalizedTrim = fullSpanManualCandidate
+      } else {
+        normalizedTrim = ClipTrimRange.normalized(
+          start: 0,
+          end: baseUntrimmedDuration,
+          untrimmedDuration: baseUntrimmedDuration,
+          allowsFullSpan: true
+        )
+      }
+    } else {
+      resolvedSuppressesHighlightTrim = false
+      normalizedTrim = nil
+    }
+
     self.untrimmedDuration = baseUntrimmedDuration
     self.untrimmedMediaDuration = baseUntrimmedMediaDuration
     self.manualTrimRange = normalizedTrim
     self.highlightTrimRange = normalizedHighlight
+    self.suppressesHighlightTrim = resolvedSuppressesHighlightTrim
 
     let effectivePlaybackSpeed: ClipSpeed
     if isStaticPhoto {
@@ -1261,6 +1324,8 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       } else {
         effectiveTrim = nil
       }
+    } else if resolvedSuppressesHighlightTrim {
+      effectiveTrim = nil
     } else {
       effectiveTrim = normalizedHighlight
     }
@@ -1383,6 +1448,10 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       }
     }
 
+    if suppressesHighlightTrim {
+      return nil
+    }
+
     if let highlightTrimRange,
       highlightTrimRange.trimsBoundaries(forUntrimmedDuration: untrimmedDuration)
     {
@@ -1405,11 +1474,42 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
   /// Indicates whether the user has applied either a boundary-cutting manual trim or an
   /// explicit full-span Highlight Mode override to this clip.
   public var hasManualTrimOverride: Bool {
-    if manualTrimRange != nil {
+    if manualTrimRange != nil || suppressesHighlightTrim {
       return true
     } else {
       return false
     }
+  }
+
+  /// Indicates whether automatic Highlight Mode would trim this clip under `highlightMode`
+  /// at its current playback speed in the absence of a manual override.
+  public func canApplyHighlightTrim(for highlightMode: HighlightMode) -> Bool {
+    if isStaticPhoto {
+      return false
+    }
+
+    guard let sourceTarget = highlightMode.sourceTargetDuration(for: playbackSpeed) else {
+      return false
+    }
+
+    return untrimmedDuration > sourceTarget + ClipTrimRange.boundaryTolerance
+  }
+
+  /// Indicates whether Reset Trim should be offered for this clip—either to clear a
+  /// boundary-cutting manual trim or to lift an explicit full-span Highlight override when
+  /// automatic Highlight Mode would otherwise trim the clip.
+  public func canResetTrim(for highlightMode: HighlightMode = .off) -> Bool {
+    if isManuallyTrimmed {
+      return true
+    }
+
+    if suppressesHighlightTrim {
+      if highlightTrimRange != nil || canApplyHighlightTrim(for: highlightMode) {
+        return true
+      }
+    }
+
+    return false
   }
 
   /// Indicates whether the user has applied a manual start/end trim range that cuts frames
@@ -1516,6 +1616,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       scaledSegments: scaledSegments,
       manualTrimRange: manualTrimRange,
       highlightTrimRange: highlightTrimRange,
+      suppressesHighlightTrim: suppressesHighlightTrim,
       isStaticPhoto: isStaticPhoto,
       kenBurnsAnchor: kenBurnsAnchor,
       hasAttemptedSloMoEnrichment: hasAttemptedSloMoEnrichment
@@ -1544,6 +1645,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       scaledSegments: scaledSegments,
       manualTrimRange: manualTrimRange,
       highlightTrimRange: highlightTrimRange,
+      suppressesHighlightTrim: suppressesHighlightTrim,
       isStaticPhoto: isStaticPhoto,
       kenBurnsAnchor: kenBurnsAnchor,
       hasAttemptedSloMoEnrichment: hasAttemptedSloMoEnrichment
@@ -1584,6 +1686,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       scaledSegments: scaledSegments,
       manualTrimRange: manualTrimRange,
       highlightTrimRange: highlightTrimRange,
+      suppressesHighlightTrim: suppressesHighlightTrim,
       isStaticPhoto: isStaticPhoto,
       kenBurnsAnchor: kenBurnsAnchor,
       hasAttemptedSloMoEnrichment: hasAttemptedSloMoEnrichment
@@ -1592,8 +1695,48 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
 
   /// Returns a copy of this clip with `manualTrimRange` applied non-destructively against the
   /// clip's untrimmed duration while preserving identity and metadata.
-  public func withManualTrim(_ trimRange: ClipTrimRange?) -> ClipItem {
-    ClipItem(
+  public func withManualTrim(
+    _ trimRange: ClipTrimRange?,
+    allowsFullSpanOverride: Bool = false
+  ) -> ClipItem {
+    let nextSuppressesHighlightTrim: Bool
+    let nextManualTrimRange: ClipTrimRange?
+    if isStaticPhoto {
+      nextSuppressesHighlightTrim = false
+      nextManualTrimRange = nil
+    } else if let trimRange {
+      let partial = ClipTrimRange.normalized(
+        start: trimRange.start,
+        end: trimRange.end,
+        untrimmedDuration: untrimmedDuration,
+        allowsFullSpan: false
+      )
+      if let partial {
+        nextSuppressesHighlightTrim = false
+        nextManualTrimRange = partial
+      } else {
+        let fullSpan = ClipTrimRange.normalized(
+          start: trimRange.start,
+          end: trimRange.end,
+          untrimmedDuration: untrimmedDuration,
+          allowsFullSpan: true
+        )
+        if let fullSpan,
+          allowsFullSpanOverride || highlightTrimRange != nil || suppressesHighlightTrim
+        {
+          nextSuppressesHighlightTrim = true
+          nextManualTrimRange = fullSpan
+        } else {
+          nextSuppressesHighlightTrim = false
+          nextManualTrimRange = nil
+        }
+      }
+    } else {
+      nextSuppressesHighlightTrim = false
+      nextManualTrimRange = nil
+    }
+
+    return ClipItem(
       id: id,
       fileURL: fileURL,
       assetLocalIdentifier: assetLocalIdentifier,
@@ -1611,8 +1754,9 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       isMuted: isMuted,
       playbackSpeed: playbackSpeed,
       scaledSegments: scaledSegments,
-      manualTrimRange: trimRange,
+      manualTrimRange: nextManualTrimRange,
       highlightTrimRange: highlightTrimRange,
+      suppressesHighlightTrim: nextSuppressesHighlightTrim,
       isStaticPhoto: isStaticPhoto,
       kenBurnsAnchor: kenBurnsAnchor,
       hasAttemptedSloMoEnrichment: hasAttemptedSloMoEnrichment
@@ -1642,6 +1786,44 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       scaledSegments: scaledSegments,
       manualTrimRange: manualTrimRange,
       highlightTrimRange: trimRange,
+      suppressesHighlightTrim: suppressesHighlightTrim,
+      isStaticPhoto: isStaticPhoto,
+      kenBurnsAnchor: kenBurnsAnchor,
+      hasAttemptedSloMoEnrichment: hasAttemptedSloMoEnrichment
+    )
+  }
+
+  /// Returns a copy of this clip with both automatic `highlightTrimRange` and explicit full-span
+  /// Highlight suppression cleared while preserving any boundary-cutting manual trim.
+  public func clearingHighlightTrimAndSuppression() -> ClipItem {
+    let retainedManualTrim: ClipTrimRange?
+    if isManuallyTrimmed {
+      retainedManualTrim = manualTrimRange
+    } else {
+      retainedManualTrim = nil
+    }
+
+    return ClipItem(
+      id: id,
+      fileURL: fileURL,
+      assetLocalIdentifier: assetLocalIdentifier,
+      hasResolvedPhotoAsset: hasResolvedPhotoAsset,
+      duration: untrimmedDuration,
+      mediaDuration: untrimmedMediaDuration,
+      sourceVideoTimeRange: sourceVideoTimeRange,
+      thumbnail: thumbnail,
+      naturalSize: naturalSize,
+      preferredTransform: preferredTransform,
+      creationDate: creationDate,
+      location: location,
+      filename: filename,
+      nominalFrameRate: nominalFrameRate,
+      isMuted: isMuted,
+      playbackSpeed: playbackSpeed,
+      scaledSegments: scaledSegments,
+      manualTrimRange: retainedManualTrim,
+      highlightTrimRange: nil,
+      suppressesHighlightTrim: false,
       isStaticPhoto: isStaticPhoto,
       kenBurnsAnchor: kenBurnsAnchor,
       hasAttemptedSloMoEnrichment: hasAttemptedSloMoEnrichment
@@ -1682,11 +1864,19 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
         resolvedManualTrim = ClipTrimRange.normalized(
           start: mappedStart,
           end: mappedEnd,
-          untrimmedDuration: totalTarget.seconds
+          untrimmedDuration: totalTarget.seconds,
+          allowsFullSpan: suppressesHighlightTrim
         )
       } else {
         resolvedManualTrim = existingTrim
       }
+    } else if suppressesHighlightTrim {
+      resolvedManualTrim = ClipTrimRange.normalized(
+        start: 0,
+        end: totalTarget.seconds,
+        untrimmedDuration: totalTarget.seconds,
+        allowsFullSpan: true
+      )
     } else {
       resolvedManualTrim = nil
     }
@@ -1718,6 +1908,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       scaledSegments: clamped,
       manualTrimRange: resolvedManualTrim,
       highlightTrimRange: resolvedHighlightTrim,
+      suppressesHighlightTrim: suppressesHighlightTrim,
       isStaticPhoto: isStaticPhoto,
       kenBurnsAnchor: kenBurnsAnchor,
       hasAttemptedSloMoEnrichment: true
@@ -1749,6 +1940,7 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
       scaledSegments: scaledSegments,
       manualTrimRange: manualTrimRange,
       highlightTrimRange: highlightTrimRange,
+      suppressesHighlightTrim: suppressesHighlightTrim,
       isStaticPhoto: isStaticPhoto,
       kenBurnsAnchor: kenBurnsAnchor,
       hasAttemptedSloMoEnrichment: true

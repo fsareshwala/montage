@@ -219,6 +219,7 @@ struct ClipListSnapshotState: Equatable {
         && leftClip.duration == rightClip.duration
         && leftClip.manualTrimRange == rightClip.manualTrimRange
         && leftClip.highlightTrimRange == rightClip.highlightTrimRange
+        && leftClip.suppressesHighlightTrim == rightClip.suppressesHighlightTrim
         && leftClip.isMuted == rightClip.isMuted
         && leftClip.playbackSpeed == rightClip.playbackSpeed
         && leftClip.creationDate == rightClip.creationDate
@@ -365,6 +366,7 @@ struct ClipRowContentConfiguration: UIContentConfiguration, Equatable {
       && lhs.clip.duration == rhs.clip.duration
       && lhs.clip.manualTrimRange == rhs.clip.manualTrimRange
       && lhs.clip.highlightTrimRange == rhs.clip.highlightTrimRange
+      && lhs.clip.suppressesHighlightTrim == rhs.clip.suppressesHighlightTrim
       && lhs.clip.creationDate == rhs.clip.creationDate
       && lhs.clip.hasTimeScaling == rhs.clip.hasTimeScaling
       && lhs.clip.isStaticPhoto == rhs.clip.isStaticPhoto

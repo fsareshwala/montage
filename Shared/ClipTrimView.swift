@@ -239,7 +239,9 @@ final class ClipTrimViewModel: ObservableObject {
 
   var resolvedTrimRange: ClipTrimRange? {
     let allowsFullSpan: Bool
-    if hasManualTrimOverride, automaticTrimRange(for: playbackSpeed) != nil {
+    if hasManualTrimOverride,
+      automaticTrimRange(for: playbackSpeed) != nil || clip.suppressesHighlightTrim
+    {
       allowsFullSpan = true
     } else {
       allowsFullSpan = false
@@ -261,7 +263,8 @@ final class ClipTrimViewModel: ObservableObject {
       return nil
     }
 
-    let allowsFullSpan = automaticTrimRange(for: playbackSpeed) != nil
+    let allowsFullSpan =
+      automaticTrimRange(for: playbackSpeed) != nil || clip.suppressesHighlightTrim
     return ClipTrimRange.normalized(
       start: startSeconds,
       end: endSeconds,

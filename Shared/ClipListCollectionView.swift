@@ -416,7 +416,9 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
           )
         }
 
-        if displayState.configuration.clip.hasManualTrimOverride {
+        if displayState.configuration.clip.canResetTrim(
+          for: displayState.configuration.highlightMode
+        ) {
           customActions.append(
             UIAccessibilityCustomAction(name: "Reset Trim") { [weak self] _ in
               guard let self else {
@@ -938,7 +940,7 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     }
 
     var actions: [UIMenuElement] = [trimAction]
-    if clip.hasManualTrimOverride {
+    if clip.canResetTrim(for: configuration.highlightMode) {
       let resetTrimAction = UIAction(
         title: "Reset Trim",
         image: UIImage(systemName: "arrow.counterclockwise")

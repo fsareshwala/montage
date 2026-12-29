@@ -7072,6 +7072,129 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     #expect(abs(mergeResult.outputDuration - 12.0) < 0.25)
   }
 
+  @Test("VideoMergeEngine.mergeAndSave preserves explicit full-span Highlight override across save-time PhotoKit Slo-Mo unlock")
+  func mergeAndSavePreservesFullSpanHighlightOverrideAcrossSaveTimeSloMoUnlock() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let rawURL1 = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "hfr_fullspan_1.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 4.0,
+      fps: 120,
+      color: .red,
+      includeAudio: true
+    )
+    let rawURL2 = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "hfr_auto_2.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 4.0,
+      fps: 120,
+      color: .blue,
+      includeAudio: true
+    )
+
+    // Both unbaked HFR clips start at 4.0s raw 1x under .notDetermined PhotoKit access with 3s
+    // Highlight Mode (so both initially receive a 3.0s 1x highlightTrimRange).
+    // Clip 1 is expanded by the user to full 0...4.0s; Clip 2 stays on automatic Highlight Mode.
+    let overriddenHFR = ClipItem(
+      fileURL: rawURL1,
+      duration: 4.0,
+      naturalSize: CGSize(width: 160, height: 90),
+      nominalFrameRate: 120,
+      highlightTrimRange: ClipTrimRange(start: 0.5, end: 3.5)
+    ).withManualTrim(ClipTrimRange(start: 0, end: 4.0))
+
+    let automaticHFR = ClipItem(
+      fileURL: rawURL2,
+      duration: 4.0,
+      naturalSize: CGSize(width: 160, height: 90),
+      nominalFrameRate: 120,
+      highlightTrimRange: ClipTrimRange(start: 0.5, end: 3.5)
+    )
+
+    #expect(overriddenHFR.suppressesHighlightTrim == true)
+    #expect(overriddenHFR.hasActiveTrimRange == false)
+    #expect(automaticHFR.isHighlightTrimmed == true)
+
+    // Save-time PhotoKit unlock resolves both 4.0s raw HFR clips to 10.0s slowed ramps:
+    // 1x [0..0.5] -> 0.5s, slowed [0.5..3.5] -> 9.0s, 1x [3.5..4.0] -> 0.5s (total 10.0s).
+    let slowedSegments = [
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: .zero,
+          duration: CMTime(seconds: 0.5, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 0.5, preferredTimescale: 600)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(seconds: 0.5, preferredTimescale: 600),
+          duration: CMTime(seconds: 3.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 9.0, preferredTimescale: 600)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(seconds: 3.5, preferredTimescale: 600),
+          duration: CMTime(seconds: 0.5, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 0.5, preferredTimescale: 600)
+      ),
+    ]
+
+    let exportedURL = dir.appendingPathComponent("exported_slomo_fullspan.mov")
+    let photoLibrary = MockPhotoLibraryController(
+      initialStatus: .notDetermined,
+      promptResult: .authorized,
+      resolver: { clips in
+        return clips.map { clip in
+          if clip.id == overriddenHFR.id {
+            return clip.updatingPhotoAsset(
+              localIdentifier: "PH-HFR-OVERRIDDEN",
+              creationDate: nil,
+              location: nil
+            )
+          } else {
+            return clip.updatingPhotoAsset(
+              localIdentifier: "PH-HFR-AUTO",
+              creationDate: nil,
+              location: nil
+            )
+          }
+        }
+      },
+      sloMoSegmentsByIdentifier: [
+        "PH-HFR-OVERRIDDEN": slowedSegments,
+        "PH-HFR-AUTO": slowedSegments,
+      ],
+      saveCopyDestination: exportedURL
+    )
+    let engine = VideoMergeEngine(photoLibrary: photoLibrary)
+    let config = MergeConfiguration(
+      transitionStyle: .none,
+      autoTrimEnabled: false,
+      highlightMode: .threeSeconds
+    )
+
+    // Overridden Clip 1 must export its full 10.0s slowed duration while Clip 2 recomputes a 3.0s
+    // slowed Highlight window -> ~13.0s combined output (NOT 6.0s!).
+    let result = try await engine.mergeAndSave(
+      clips: [overriddenHFR, automaticHFR],
+      configuration: config
+    )
+    #expect(abs(result.outputDuration - 13.0) < 0.35)
+    #expect(abs(result.trimmedDuration - 7.0) < 0.35)
+
+    let exportedAsset = AVURLAsset(url: exportedURL)
+    let exportedSeconds = try await exportedAsset.load(.duration).seconds
+    #expect(abs(exportedSeconds - 13.0) < 0.35)
+  }
+
   private static func maxLuminance(in image: CGImage, rect: CGRect) -> UInt8 {
     let minX = max(0, Int(rect.minX.rounded(.down)))
     let maxX = min(image.width, Int(rect.maxX.rounded(.up)))

@@ -16,6 +16,7 @@ nonisolated struct PreviewClipInput: Equatable, Sendable {
   let mediaDuration: CMTime
   let manualTrimRange: ClipTrimRange?
   let highlightTrimRange: ClipTrimRange?
+  let suppressesHighlightTrim: Bool
   let sourceVideoTimeRange: CMTimeRange
   let naturalSize: CGSize
   let preferredTransform: CGAffineTransform
@@ -36,6 +37,7 @@ nonisolated struct PreviewClipInput: Equatable, Sendable {
     self.mediaDuration = clip.mediaDuration
     self.manualTrimRange = clip.manualTrimRange
     self.highlightTrimRange = clip.highlightTrimRange
+    self.suppressesHighlightTrim = clip.suppressesHighlightTrim
     self.sourceVideoTimeRange = clip.sourceVideoTimeRange
     self.naturalSize = clip.naturalSize
     self.preferredTransform = clip.preferredTransform
@@ -72,6 +74,10 @@ nonisolated struct PreviewClipInput: Equatable, Sendable {
     }
 
     if lhs.highlightTrimRange != rhs.highlightTrimRange {
+      return false
+    }
+
+    if lhs.suppressesHighlightTrim != rhs.suppressesHighlightTrim {
       return false
     }
 
