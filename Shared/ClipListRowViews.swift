@@ -314,7 +314,7 @@ struct ClipRowContentConfiguration: UIContentConfiguration, Equatable {
   /// Subtitle badge text describing this clip's active or pending Highlight Mode window,
   /// reconciled with any Auto-Trim tail cut or complete removal so both features never conflict.
   var highlightBadgeText: String? {
-    if clip.isStaticPhoto || clip.isManuallyTrimmed {
+    if clip.isStaticPhoto || clip.hasManualTrimOverride {
       return nil
     }
 

@@ -564,7 +564,9 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
       }
     }
 
-    if let sourceTarget = configuration.highlightMode.sourceTargetDuration(for: clip.playbackSpeed) {
+    if !clip.hasManualTrimOverride,
+      let sourceTarget = configuration.highlightMode.sourceTargetDuration(for: clip.playbackSpeed)
+    {
       let maxPotentialUntrimmedDuration =
         clip.untrimmedDuration * VideoMergeEngine.maxSloMoStretchFactor
       let minimumHighlightDuration = sourceTarget + ClipTrimRange.boundaryTolerance
@@ -574,14 +576,6 @@ public nonisolated struct ShareClipListState: Sendable, Equatable {
     }
 
     return false
-  }
-
-  private var hasSingleClipManualTrim: Bool {
-    if clips.count == 1, clips[0].isManuallyTrimmed {
-      return true
-    } else {
-      return false
-    }
   }
 
   private var hasSingleClipActiveTrim: Bool {
@@ -937,6 +931,22 @@ public nonisolated struct ClipTrimRange: Sendable, Equatable {
     self.end = end
   }
 
+  /// Indicates whether this range trims frames off either boundary of `untrimmedDuration`
+  /// beyond `boundaryTolerance`.
+  public func trimsBoundaries(forUntrimmedDuration untrimmedDuration: TimeInterval) -> Bool {
+    guard untrimmedDuration.isFinite, untrimmedDuration > 0 else {
+      return false
+    }
+
+    let trimsStart = start > Self.boundaryTolerance
+    let trimsEnd = end < untrimmedDuration - Self.boundaryTolerance
+    if trimsStart || trimsEnd {
+      return true
+    } else {
+      return false
+    }
+  }
+
   /// Clamps `start` and `end` against `untrimmedDuration` and `minimumDuration`, returning `nil`
   /// when the clip is too short to trim or when `allowsFullSpan` is `false` and the window matches
   /// the full untrimmed clip.
@@ -1244,7 +1254,17 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
 
     self.playbackSpeed = effectivePlaybackSpeed
 
-    let effectiveTrim = normalizedTrim ?? normalizedHighlight
+    let effectiveTrim: ClipTrimRange?
+    if let normalizedTrim {
+      if normalizedTrim.trimsBoundaries(forUntrimmedDuration: baseUntrimmedDuration) {
+        effectiveTrim = normalizedTrim
+      } else {
+        effectiveTrim = nil
+      }
+    } else {
+      effectiveTrim = normalizedHighlight
+    }
+
     if effectivePlaybackSpeed == .normal {
       if let effectiveTrim {
         self.duration = effectiveTrim.duration
@@ -1351,17 +1371,29 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     return nominalFrameRate >= 90
   }
 
-  /// Effective sub-clip trim window, preferring an explicit manual trim over an automatic
-  /// highlight trim.
+  /// Effective sub-clip trim window that cuts frames from the untrimmed timeline, preferring
+  /// an explicit manual trim over an automatic highlight trim and returning `nil` when a
+  /// full-span manual override restores the full untrimmed clip.
   public var activeTrimRange: ClipTrimRange? {
     if let manualTrimRange {
-      return manualTrimRange
-    } else {
+      if manualTrimRange.trimsBoundaries(forUntrimmedDuration: untrimmedDuration) {
+        return manualTrimRange
+      } else {
+        return nil
+      }
+    }
+
+    if let highlightTrimRange,
+      highlightTrimRange.trimsBoundaries(forUntrimmedDuration: untrimmedDuration)
+    {
       return highlightTrimRange
+    } else {
+      return nil
     }
   }
 
-  /// Indicates whether either a manual trim or an automatic highlight trim is active.
+  /// Indicates whether either a manual trim or an automatic highlight trim actively cuts
+  /// frames from this clip's untrimmed boundaries.
   public var hasActiveTrimRange: Bool {
     if activeTrimRange != nil {
       return true
@@ -1370,8 +1402,9 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     }
   }
 
-  /// Indicates whether the user has applied a manual start/end trim range to this clip.
-  public var isManuallyTrimmed: Bool {
+  /// Indicates whether the user has applied either a boundary-cutting manual trim or an
+  /// explicit full-span Highlight Mode override to this clip.
+  public var hasManualTrimOverride: Bool {
     if manualTrimRange != nil {
       return true
     } else {
@@ -1379,13 +1412,25 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
     }
   }
 
+  /// Indicates whether the user has applied a manual start/end trim range that cuts frames
+  /// off this clip's untrimmed boundaries.
+  public var isManuallyTrimmed: Bool {
+    guard let manualTrimRange else {
+      return false
+    }
+
+    return manualTrimRange.trimsBoundaries(forUntrimmedDuration: untrimmedDuration)
+  }
+
   /// Indicates whether an automatic highlight trim is currently governing this video clip.
   public var isHighlightTrimmed: Bool {
     if isStaticPhoto {
       return false
-    } else if manualTrimRange != nil {
+    } else if hasManualTrimOverride {
       return false
-    } else if highlightTrimRange != nil {
+    } else if let highlightTrimRange,
+      highlightTrimRange.trimsBoundaries(forUntrimmedDuration: untrimmedDuration)
+    {
       return true
     } else {
       return false
@@ -1418,16 +1463,21 @@ public nonisolated struct ClipItem: Identifiable, Sendable {
 
   /// Total seconds shaved off the clip by manual trimming in the clip's natural `1×` timeline.
   public var manuallyTrimmedDuration: TimeInterval {
-    guard let manualTrimRange else {
+    guard isManuallyTrimmed, let manualTrimRange else {
       return 0
     }
 
     return max(0, untrimmedDuration - manualTrimRange.duration)
   }
 
-  /// Compact badge describing the active manual trim window (e.g. `0:02–0:14`), if trimmed.
+  /// Compact badge describing the active manual trim window (e.g. `0:02–0:14`), if frames
+  /// are manually trimmed off the clip.
   public var formattedManualTrimBadge: String? {
-    return manualTrimRange?.formattedBadge(untrimmedDuration: untrimmedDuration)
+    guard isManuallyTrimmed, let manualTrimRange else {
+      return nil
+    }
+
+    return manualTrimRange.formattedBadge(untrimmedDuration: untrimmedDuration)
   }
 
   /// Compact badge describing the active automatic highlight window (e.g. `0:04–0:09`), if active.

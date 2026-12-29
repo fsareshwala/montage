@@ -147,7 +147,7 @@ final class ClipTrimViewModel: ObservableObject {
   ) {
     self.clip = clip
     self.automaticTrimProvider = automaticTrimProvider
-    self.hasManualTrimOverride = clip.manualTrimRange != nil
+    self.hasManualTrimOverride = clip.hasManualTrimOverride
     let initialStart = clip.activeTrimRange?.start ?? 0
     let initialEnd = clip.activeTrimRange?.end ?? clip.untrimmedDuration
     self.startSeconds = initialStart

@@ -3239,10 +3239,13 @@ struct ClipListSnapshotStateTests {
       playbackSpeed: highlightTrimVM.playbackSpeed,
       forClipWithID: longClip.id
     )
-    #expect(vm.clipState.clips[0].isManuallyTrimmed == true)
+    #expect(vm.clipState.clips[0].hasManualTrimOverride == true)
+    #expect(vm.clipState.clips[0].isManuallyTrimmed == false)
+    #expect(vm.clipState.clips[0].hasActiveTrimRange == false)
+    #expect(vm.clipState.clips[0].activeTrimRange == nil)
     #expect(vm.clipState.clips[0].isHighlightTrimmed == false)
     #expect(abs(vm.clipState.clips[0].duration - 20.0) <= 0.01)
-    #expect(vm.clipState.clips[0].formattedManualTrimBadge == "0:00–0:20")
+    #expect(vm.clipState.clips[0].formattedManualTrimBadge == nil)
     highlightTrimVM.stopAndReleasePlayer()
 
     // Re-open ClipTrimViewModel on the full-span manually overridden clip, switch to 2x, and tap
@@ -3256,6 +3259,8 @@ struct ClipListSnapshotStateTests {
       }
     )
     #expect(reopenTrimVM.hasActiveTrim == true)
+    #expect(abs(reopenTrimVM.startSeconds - 0) <= 0.001)
+    #expect(abs(reopenTrimVM.endSeconds - 20.0) <= 0.001)
     reopenTrimVM.setPlaybackSpeed(.double)
     reopenTrimVM.resetTrim()
     #expect(reopenTrimVM.hasActiveTrim == false)
@@ -3267,11 +3272,179 @@ struct ClipListSnapshotStateTests {
       playbackSpeed: reopenTrimVM.playbackSpeed,
       forClipWithID: longClip.id
     )
+    #expect(vm.clipState.clips[0].hasManualTrimOverride == false)
     #expect(vm.clipState.clips[0].isManuallyTrimmed == false)
     #expect(vm.clipState.clips[0].isHighlightTrimmed == true)
     #expect(abs((vm.clipState.clips[0].highlightTrimRange?.duration ?? 0) - 10.0) <= 0.01)
     #expect(abs(vm.clipState.clips[0].duration - 5.0) <= 0.01)
     reopenTrimVM.stopAndReleasePlayer()
+  }
+
+  @Test("Full-span Highlight override is not treated as an active media cut on single 1x or sped-up clips, keeps Reset Trim in context menu, and clears when Highlight Mode turns Off")
+  func fullSpanHighlightOverrideBlocksNoOpSingleClipSavePreservesSpeedOnlyLabelsAndClearsOnHighlightOff()
+    async throws
+  {
+    let suiteName = "com.sareshwala.faraaz.montage.tests.fullspan-single.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defaults.removePersistentDomain(forName: suiteName)
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let settings = AppSettings(defaults: defaults)
+    settings.autoTrimEnabled = false
+    settings.highlightMode = .fiveSeconds
+    settings.deleteSourceClipsAfterMerge = true
+
+    let singleClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/session/single_fullspan.mov"),
+      assetLocalIdentifier: "PH-SINGLE-FULLSPAN",
+      hasResolvedPhotoAsset: false,
+      duration: 12.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      nominalFrameRate: 240
+    )
+    var scores = Array(repeating: 0.15, count: 24)
+    for index in 6..<16 {
+      scores[index] = 0.95
+    }
+
+    let stubAnalyzer = StubHighlightAnalyzer(
+      profilesByClipID: [
+        singleClip.id: ClipHighlightProfile(untrimmedDuration: 12.0, binScores: scores),
+      ]
+    )
+    let mockEngine = MockVideoMergeEngine(
+      initialClips: [singleClip],
+      initialPhotoAuthorizationStatus: .notDetermined
+    )
+    let vm = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: mockEngine,
+      highlightAnalyzer: stubAnalyzer,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+    await vm.loadSharedClips()
+    for _ in 0..<40 {
+      if !vm.isAnalyzingHighlights {
+        break
+      }
+
+      try? await Task.sleep(for: .milliseconds(10))
+    }
+
+    // Initially governed by 5.0s Highlight Mode -> Trim and Save enabled.
+    #expect(vm.clipState.clips[0].isHighlightTrimmed == true)
+    #expect(vm.clipState.clips[0].hasActiveTrimRange == true)
+    #expect(vm.canSave == true)
+    #expect(vm.clipState.actionButtonTitle(for: vm.configuration) == "Trim and Save")
+
+    // 1. Expand Trim Clip handles to full 0...12.0s at 1x speed:
+    // No frames are cut, so Trim and Save disables, single-clip notice appears, no scissors or
+    // highlight badge appears on the row, and startMerge() / canProcess(clips:) reject the no-op!
+    let trimVM = ClipTrimViewModel(
+      clip: vm.clipState.clips[0],
+      automaticTrimProvider: { speed in
+        return vm.automaticHighlightTrimRange(for: singleClip, playbackSpeed: speed)
+      }
+    )
+    trimVM.updateStart(0)
+    trimVM.updateEnd(12.0)
+    #expect(trimVM.hasActiveTrim == true)
+    vm.applyClipTrimEdit(
+      trimRange: trimVM.resolvedManualTrimRange,
+      playbackSpeed: .normal,
+      forClipWithID: singleClip.id
+    )
+    trimVM.stopAndReleasePlayer()
+
+    let overridden1x = vm.clipState.clips[0]
+    #expect(overridden1x.hasManualTrimOverride == true)
+    #expect(overridden1x.isManuallyTrimmed == false)
+    #expect(overridden1x.isHighlightTrimmed == false)
+    #expect(overridden1x.hasActiveTrimRange == false)
+    #expect(overridden1x.activeTrimRange == nil)
+    #expect(overridden1x.subClipTrimmedDuration == 0)
+    #expect(overridden1x.formattedManualTrimBadge == nil)
+    #expect(vm.configuration.canProcess(clips: [overridden1x]) == false)
+    #expect(vm.canSave == false)
+    #expect(vm.startMerge() == nil)
+    #expect(settings.completedMergeCount == 0)
+    #expect(await mockEngine.deletedSourceAssetIdentifiers.isEmpty == true)
+
+    let singleNotice = try #require(vm.displayedErrorMessage)
+    #expect(singleNotice.contains("Select at least 2 videos to merge"))
+    expectValidUserFacingCopy(singleNotice)
+
+    let snapshot1x = ClipListSnapshotState(
+      clipState: vm.clipState,
+      configuration: vm.configuration,
+      analyzingHighlightClipIDs: vm.analyzingHighlightClipIDs,
+      errorMessage: vm.displayedErrorMessage,
+      isInteractionDisabled: vm.isInteractionDisabled,
+      isAddingClips: vm.isAddingClips,
+      canAddMoreClips: vm.canAddMoreClips
+    )
+    let rowConfig1x = try #require(snapshot1x.clipDisplayState(for: singleClip.id)?.configuration)
+    #expect(rowConfig1x.highlightBadgeText == nil)
+    #expect(rowConfig1x.clip.formattedManualTrimBadge == nil)
+
+    // Verify ClipListCollectionViewController context menu still exposes Reset Trim.
+    let listController = ClipListCollectionViewController()
+    listController.loadViewIfNeeded()
+    let menuWithOverride = listController.makeContextMenu(for: overridden1x)
+    let overrideActionTitles = menuWithOverride.children.compactMap { element in
+      return (element as? UIAction)?.title
+    }
+    #expect(
+      overrideActionTitles == ["Trim Clip…", "Reset Trim", "Mute Clip", "Remove Clip"]
+    )
+
+    // 2. Speeding up the full-span-overridden single clip to 1.5x or 2x reports speed-only
+    // single-clip save ("Save Video" + playbackSpeed icon + "Exporting clip…").
+    vm.setClipPlaybackSpeed(forClipWithID: singleClip.id, speed: .onePointFive)
+    #expect(vm.canSave == true)
+    #expect(vm.displayedErrorMessage == nil)
+    #expect(vm.clipState.isSpeedOnlySingleClip(for: vm.configuration) == true)
+    #expect(vm.clipState.actionButtonTitle(for: vm.configuration) == "Save Video")
+    #expect(
+      vm.clipState.actionButtonSymbol(for: vm.configuration)
+        == SystemSymbolCompatibility.shared.playbackSpeed
+    )
+    #expect(
+      MergePhase.merging(0.5).statusText(
+        forClipCount: 1,
+        isSpeedOnlySingleClip: vm.clipState.isSpeedOnlySingleClip(for: vm.configuration)
+      ) == "Exporting clip…"
+    )
+
+    // 3. Reset Trim restores the automatic Highlight window, and re-applying full-span override
+    // then turning Highlight Mode Off clears the full-span override back to default untrimmed state.
+    vm.setClipPlaybackSpeed(forClipWithID: singleClip.id, speed: .normal)
+    vm.resetManualTrim(forClipWithID: singleClip.id)
+    #expect(vm.clipState.clips[0].hasManualTrimOverride == false)
+    #expect(vm.clipState.clips[0].isHighlightTrimmed == true)
+    #expect(vm.canSave == true)
+    #expect(vm.clipState.actionButtonTitle(for: vm.configuration) == "Trim and Save")
+
+    vm.applyManualTrim(ClipTrimRange(start: 0, end: 12.0), forClipWithID: singleClip.id)
+    #expect(vm.clipState.clips[0].hasManualTrimOverride == true)
+    #expect(vm.canSave == false)
+
+    _ = vm.setHighlightModeForMerge(.off)
+    let clearedClip = vm.clipState.clips[0]
+    #expect(clearedClip.hasManualTrimOverride == false)
+    #expect(clearedClip.manualTrimRange == nil)
+    #expect(clearedClip.highlightTrimRange == nil)
+    #expect(clearedClip.hasActiveTrimRange == false)
+    let menuAfterOff = listController.makeContextMenu(for: clearedClip)
+    let offActionTitles = menuAfterOff.children.compactMap { element in
+      return (element as? UIAction)?.title
+    }
+    #expect(offActionTitles == ["Trim Clip…", "Mute Clip", "Remove Clip"])
   }
 
   @Test("Background Music manages built-in moods, custom audio imports, error handling, and cleanup on dismiss")

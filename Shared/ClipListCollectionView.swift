@@ -416,7 +416,7 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
           )
         }
 
-        if displayState.configuration.clip.isManuallyTrimmed {
+        if displayState.configuration.clip.hasManualTrimOverride {
           customActions.append(
             UIAccessibilityCustomAction(name: "Reset Trim") { [weak self] _ in
               guard let self else {
@@ -938,7 +938,7 @@ final class ClipListCollectionViewController: UIViewController, UICollectionView
     }
 
     var actions: [UIMenuElement] = [trimAction]
-    if clip.isManuallyTrimmed {
+    if clip.hasManualTrimOverride {
       let resetTrimAction = UIAction(
         title: "Reset Trim",
         image: UIImage(systemName: "arrow.counterclockwise")

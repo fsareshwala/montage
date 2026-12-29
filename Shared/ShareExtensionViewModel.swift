@@ -1898,7 +1898,7 @@ final class ShareExtensionViewModel: ObservableObject {
     analyzingHighlightClipIDs = Set(
       clipsNeedingAnalysis
         .filter { clip in
-          if clip.isStaticPhoto || clip.isManuallyTrimmed {
+          if clip.isStaticPhoto || clip.hasManualTrimOverride {
             return false
           } else {
             return true

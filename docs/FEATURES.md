@@ -47,7 +47,8 @@ Repo-root-relative specs, defaults, rationale, and file maps (`AGENTS.md §2–�
   `activeTrimRange`—inheriting `highlightTrimRange`—`ClipTrimTrack`, `<= 8` `120x120` thumbs,
   `1.0s` min, tenths, VoiceOver `0.5s` steps, coalesced seeks, **Reset Trim** when manually
   trimmed/adjusted—restoring automatic Highlight or full range, while full-span drag over an active
-  Highlight window persists an explicit full-clip manual override; kept duration becomes
+  Highlight window persists an explicit full-clip manual override without treating the untrimmed
+  clip as a media cut or blocking passthrough; boundary cuts set kept duration as
   headline + `0:XX–0:YY` scissors badge or tenths `0:XX.X–0:YY.Y`), **Reset Trim**, **Speed**
   submenu (`1×`, `1.5×`, `2×`; `ClipSpeed`, `SystemSymbolCompatibility.playbackSpeed`, `1×` hides
   badge, `1.5×`/`2×` show badge + scaled duration + `AVAudioTimePitchAlgorithm.timeDomain` preview /

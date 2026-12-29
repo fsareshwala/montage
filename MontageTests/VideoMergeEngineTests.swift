@@ -6968,6 +6968,110 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     #expect(matched[0].assetLocalIdentifier == "PH-SPEED-MATCH")
   }
 
+  @Test("Full-span Highlight Mode override rejects single-clip 1x no-op export and preserves multi-clip lossless passthrough")
+  func fullSpanHighlightOverrideRejectsSingleClipNoOpAndPreservesMultiClipPassthrough()
+    async throws
+  {
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let url1 = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "fullspan_pt1.mov",
+      size: CGSize(width: 320, height: 180),
+      duration: 6.0,
+      fps: 15,
+      color: .red,
+      includeAudio: true
+    )
+    let url2 = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "fullspan_pt2.mov",
+      size: CGSize(width: 320, height: 180),
+      duration: 6.0,
+      fps: 15,
+      color: .blue,
+      includeAudio: true
+    )
+
+    let highlightConfig = MergeConfiguration(
+      transitionStyle: .none,
+      autoTrimEnabled: false,
+      blurredBackgroundFillEnabled: true,
+      dateAndLocationStampsEnabled: false,
+      highlightMode: .threeSeconds,
+      backgroundMusic: .none
+    )
+
+    let highlightClip1 = makeClipItem(from: url1, duration: 6.0)
+      .withHighlightTrim(ClipTrimRange(start: 1.5, end: 4.5))
+    let highlightClip2 = makeClipItem(from: url2, duration: 6.0)
+      .withHighlightTrim(ClipTrimRange(start: 1.0, end: 4.0))
+
+    let fullSpanClip1 = highlightClip1.withManualTrim(ClipTrimRange(start: 0, end: 6.0))
+    let fullSpanClip2 = highlightClip2.withManualTrim(ClipTrimRange(start: 0, end: 6.0))
+
+    let exportedURL = dir.appendingPathComponent("exported_fullspan_passthrough.mov")
+    let photoLibrary = MockPhotoLibraryController(
+      initialStatus: .authorized,
+      promptResult: .authorized,
+      resolver: { clips in
+        return clips
+      },
+      saveCopyDestination: exportedURL
+    )
+    let engine = VideoMergeEngine(photoLibrary: photoLibrary)
+
+    // 1. Single 1x clip with full-span Highlight override is rejected instead of re-encoding a no-op.
+    #expect(highlightConfig.canProcess(clips: [fullSpanClip1]) == false)
+    do {
+      _ = try await engine.mergeAndSave(
+        clips: [fullSpanClip1],
+        configuration: highlightConfig
+      )
+      Issue.record("Expected insufficientClips for single 1x clip with full-span Highlight override")
+    } catch VideoMergeError.insufficientClips {
+      // Expected
+    }
+
+    do {
+      _ = try await engine.mergeToFile(
+        clips: [fullSpanClip1],
+        configuration: highlightConfig,
+        outputURL: dir.appendingPathComponent("single_noop.mov")
+      )
+      Issue.record("Expected insufficientClips for single 1x clip mergeToFile with full-span Highlight override")
+    } catch VideoMergeError.insufficientClips {
+      // Expected
+    }
+
+    // 2. Active Highlight trims disqualify passthrough, whereas expanding both clips back to
+    // 0...untrimmedDuration restores lossless AVAssetExportPresetPassthrough eligibility.
+    #expect(
+      try await engine.canUsePassthroughExport(
+        clips: [highlightClip1, highlightClip2],
+        configuration: highlightConfig
+      ) == false
+    )
+    #expect(
+      try await engine.canUsePassthroughExport(
+        clips: [fullSpanClip1, fullSpanClip2],
+        configuration: highlightConfig
+      ) == true
+    )
+
+    let mergeResult = try await engine.mergeAndSave(
+      clips: [fullSpanClip1, fullSpanClip2],
+      configuration: highlightConfig
+    )
+    #expect(mergeResult.wasPassthroughEligible == true)
+    #expect(mergeResult.exportPreset == .passthrough)
+    #expect(mergeResult.trimmedDuration == 0)
+    #expect(abs(mergeResult.outputDuration - 12.0) < 0.25)
+  }
+
   private static func maxLuminance(in image: CGImage, rect: CGRect) -> UInt8 {
     let minX = max(0, Int(rect.minX.rounded(.down)))
     let maxX = min(image.width, Int(rect.maxX.rounded(.up)))

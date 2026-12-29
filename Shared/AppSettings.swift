@@ -385,7 +385,8 @@ public nonisolated struct MergeConfiguration: Sendable, Equatable {
   }
 
   /// Returns `true` when the provided clips can be processed: 2 or more clips to merge, or
-  /// 1 clip eligible for Auto-Trim or carrying a manual or highlight trim range.
+  /// 1 clip eligible for Auto-Trim, carrying a boundary-cutting manual or highlight trim,
+  /// or sped up.
   public func canProcess(clips: [ClipItem]) -> Bool {
     if clips.count >= 2 {
       return true
