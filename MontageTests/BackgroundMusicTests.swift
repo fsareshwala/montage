@@ -54,6 +54,78 @@ struct BackgroundMusicTests {
     }
   }
 
+  @Test("PCM16 WAV encoder and in-place loop synthesis produce bit-for-bit identical RIFF headers and sample bytes")
+  func wavePCM16EncodingMatchesReferenceHeaderAndSamplesBitForBit() throws {
+    let edgeSamples: [Float] = [-1.5, -1.0, -0.5, -0.1234567, 0.0, 0.1234567, 0.5, 1.0, 1.5]
+    let encodedEdge = BackgroundMusicLibrary.encodeWavePCM16(
+      samples: edgeSamples,
+      sampleRate: 32_000
+    )
+    let referenceEdge = Self.referenceEncodeWavePCM16(samples: edgeSamples, sampleRate: 32_000)
+    #expect(encodedEdge.count == 44 + (edgeSamples.count * 2))
+    #expect(encodedEdge == referenceEdge)
+
+    for mood in BuiltInMusicMood.allCases {
+      let samples = BackgroundMusicLibrary.synthesizeLoop(for: mood)
+      #expect(samples.count == 512_000)
+
+      let directWaveData = BackgroundMusicLibrary.synthesizeWavePCM16Data(for: mood)
+      let twoStepWaveData = BackgroundMusicLibrary.encodeWavePCM16(
+        samples: samples,
+        sampleRate: BackgroundMusicLibrary.sampleRate
+      )
+      let referenceWaveData = Self.referenceEncodeWavePCM16(
+        samples: samples,
+        sampleRate: BackgroundMusicLibrary.sampleRate
+      )
+      #expect(directWaveData.count == 44 + (512_000 * 2))
+      #expect(directWaveData == twoStepWaveData)
+      #expect(directWaveData == referenceWaveData)
+    }
+  }
+
+  private static func referenceEncodeWavePCM16(samples: [Float], sampleRate: Int) -> Data {
+    let numChannels: UInt16 = 1
+    let bitsPerSample: UInt16 = 16
+    let blockAlign = numChannels * (bitsPerSample / 8)
+    let byteRate = UInt32(sampleRate) * UInt32(blockAlign)
+    let dataSize = UInt32(samples.count * Int(blockAlign))
+    let chunkSize = UInt32(36) + dataSize
+
+    var data = Data(capacity: 44 + Int(dataSize))
+    data.append(contentsOf: "RIFF".utf8)
+    referenceAppendLittleEndian(chunkSize, to: &data)
+    data.append(contentsOf: "WAVE".utf8)
+    data.append(contentsOf: "fmt ".utf8)
+    referenceAppendLittleEndian(UInt32(16), to: &data)
+    referenceAppendLittleEndian(UInt16(1), to: &data)
+    referenceAppendLittleEndian(numChannels, to: &data)
+    referenceAppendLittleEndian(UInt32(sampleRate), to: &data)
+    referenceAppendLittleEndian(byteRate, to: &data)
+    referenceAppendLittleEndian(blockAlign, to: &data)
+    referenceAppendLittleEndian(bitsPerSample, to: &data)
+    data.append(contentsOf: "data".utf8)
+    referenceAppendLittleEndian(dataSize, to: &data)
+
+    for sample in samples {
+      let clamped = max(-1.0, min(1.0, sample))
+      let pcm = Int16((clamped * 32767.0).rounded())
+      referenceAppendLittleEndian(UInt16(bitPattern: pcm), to: &data)
+    }
+
+    return data
+  }
+
+  private static func referenceAppendLittleEndian<T: FixedWidthInteger>(
+    _ value: T,
+    to data: inout Data
+  ) {
+    var little = value.littleEndian
+    withUnsafeBytes(of: &little) { pointer in
+      data.append(contentsOf: pointer)
+    }
+  }
+
   @Test("Ducking planner pre-rolls, bridges short gaps, fades out, and produces non-overlapping ramps")
   func duckingPlannerPreRollsBridgesShortGapsAndBuildsNonOverlappingRamps() {
     // 1. Silent/photo-only montage uses higher bed volume + fade-in + 1.5s fade-out.

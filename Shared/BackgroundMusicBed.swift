@@ -45,8 +45,7 @@ public nonisolated final class BackgroundMusicLibrary: Sendable {
         return targetURL
       }
 
-      let samples = Self.synthesizeLoop(for: mood)
-      let waveData = Self.encodeWavePCM16(samples: samples, sampleRate: Self.sampleRate)
+      let waveData = Self.synthesizeWavePCM16Data(for: mood)
       try waveData.write(to: targetURL, options: [.atomic])
       return targetURL
     }
@@ -65,6 +64,44 @@ public nonisolated final class BackgroundMusicLibrary: Sendable {
   }
 
   static func synthesizeLoop(for mood: BuiltInMusicMood) -> [Float] {
+    let rendered = renderCrossfadedLoopBuffer(for: mood)
+    return [Float](unsafeUninitializedCapacity: rendered.sampleCount) {
+      destination,
+      initializedCount
+    in
+      rendered.buffer.withUnsafeBufferPointer { source in
+        guard let sourceBase = source.baseAddress, let destinationBase = destination.baseAddress
+        else {
+          initializedCount = 0
+          return
+        }
+
+        for index in 0..<rendered.sampleCount {
+          let scaled = max(-1.0, min(1.0, sourceBase[index] * rendered.gain))
+          destinationBase[index] = Float(scaled)
+        }
+
+        initializedCount = rendered.sampleCount
+      }
+    }
+  }
+
+  static func synthesizeWavePCM16Data(for mood: BuiltInMusicMood) -> Data {
+    let rendered = renderCrossfadedLoopBuffer(for: mood)
+    return rendered.buffer.withUnsafeBufferPointer { source in
+      return encodeWavePCM16(
+        sampleCount: rendered.sampleCount,
+        sampleRate: sampleRate
+      ) { index in
+        let scaled = max(-1.0, min(1.0, source[index] * rendered.gain))
+        return Float(scaled)
+      }
+    }
+  }
+
+  private static func renderCrossfadedLoopBuffer(
+    for mood: BuiltInMusicMood
+  ) -> (buffer: [Double], sampleCount: Int, gain: Double) {
     let sampleCount = Int((loopDurationSeconds * Double(sampleRate)).rounded())
     let fadeSamples = Int((crossfadeDurationSeconds * Double(sampleRate)).rounded())
     let extendedCount = sampleCount + fadeSamples
@@ -82,18 +119,18 @@ public nonisolated final class BackgroundMusicLibrary: Sendable {
       renderCalmAmbient(into: &buffer)
     }
 
-    // Crossfade the trailing tail into the opening segment so looping sample N-1 -> 0 is click-free.
-    var looped = Array(buffer.prefix(sampleCount))
+    // Crossfade the trailing tail into the opening segment in-place so looping sample N-1 -> 0 is
+    // click-free without copying a second 512,000-sample Double buffer.
     for index in 0..<fadeSamples {
       let progress = Double(index) / Double(max(1, fadeSamples))
       let headWeight = 0.5 - (0.5 * cos(.pi * progress))
       let tailWeight = 1.0 - headWeight
-      looped[index] = (buffer[sampleCount + index] * tailWeight) + (buffer[index] * headWeight)
+      buffer[index] = (buffer[sampleCount + index] * tailWeight) + (buffer[index] * headWeight)
     }
 
     var maxAmplitude = 0.0
-    for sample in looped {
-      let magnitude = abs(sample)
+    for index in 0..<sampleCount {
+      let magnitude = abs(buffer[index])
       if magnitude > maxAmplitude {
         maxAmplitude = magnitude
       }
@@ -106,10 +143,7 @@ public nonisolated final class BackgroundMusicLibrary: Sendable {
       gain = 0.0
     }
 
-    return looped.map { sample in
-      let scaled = max(-1.0, min(1.0, sample * gain))
-      return Float(scaled)
-    }
+    return (buffer, sampleCount, gain)
   }
 
   private static func renderWarmAcoustic(into buffer: inout [Double]) {
@@ -392,42 +426,96 @@ public nonisolated final class BackgroundMusicLibrary: Sendable {
   }
 
   static func encodeWavePCM16(samples: [Float], sampleRate: Int) -> Data {
+    return samples.withUnsafeBufferPointer { source in
+      return encodeWavePCM16(
+        sampleCount: samples.count,
+        sampleRate: sampleRate
+      ) { index in
+        return source[index]
+      }
+    }
+  }
+
+  private static func encodeWavePCM16(
+    sampleCount: Int,
+    sampleRate: Int,
+    sampleAt: (Int) -> Float
+  ) -> Data {
     let numChannels: UInt16 = 1
     let bitsPerSample: UInt16 = 16
     let blockAlign = numChannels * (bitsPerSample / 8)
     let byteRate = UInt32(sampleRate) * UInt32(blockAlign)
-    let dataSize = UInt32(samples.count * Int(blockAlign))
+    let dataSize = UInt32(sampleCount * Int(blockAlign))
     let chunkSize = UInt32(36) + dataSize
+    let totalBytes = 44 + Int(dataSize)
 
-    var data = Data(capacity: 44 + Int(dataSize))
-    data.append(contentsOf: "RIFF".utf8)
-    appendLittleEndian(chunkSize, to: &data)
-    data.append(contentsOf: "WAVE".utf8)
-    data.append(contentsOf: "fmt ".utf8)
-    appendLittleEndian(UInt32(16), to: &data)
-    appendLittleEndian(UInt16(1), to: &data)
-    appendLittleEndian(numChannels, to: &data)
-    appendLittleEndian(UInt32(sampleRate), to: &data)
-    appendLittleEndian(byteRate, to: &data)
-    appendLittleEndian(blockAlign, to: &data)
-    appendLittleEndian(bitsPerSample, to: &data)
-    data.append(contentsOf: "data".utf8)
-    appendLittleEndian(dataSize, to: &data)
+    var data = Data(count: totalBytes)
+    data.withUnsafeMutableBytes { rawBuffer in
+      guard let base = rawBuffer.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+        return
+      }
 
-    for sample in samples {
-      let clamped = max(-1.0, min(1.0, sample))
-      let pcm = Int16((clamped * 32767.0).rounded())
-      appendLittleEndian(UInt16(bitPattern: pcm), to: &data)
+      writeASCII4(0x52, 0x49, 0x46, 0x46, to: base, at: 0)
+      writeUInt32LE(chunkSize, to: base, at: 4)
+      writeASCII4(0x57, 0x41, 0x56, 0x45, to: base, at: 8)
+      writeASCII4(0x66, 0x6D, 0x74, 0x20, to: base, at: 12)
+      writeUInt32LE(16, to: base, at: 16)
+      writeUInt16LE(1, to: base, at: 20)
+      writeUInt16LE(numChannels, to: base, at: 22)
+      writeUInt32LE(UInt32(sampleRate), to: base, at: 24)
+      writeUInt32LE(byteRate, to: base, at: 28)
+      writeUInt16LE(blockAlign, to: base, at: 32)
+      writeUInt16LE(bitsPerSample, to: base, at: 34)
+      writeASCII4(0x64, 0x61, 0x74, 0x61, to: base, at: 36)
+      writeUInt32LE(dataSize, to: base, at: 40)
+
+      var offset = 44
+      for index in 0..<sampleCount {
+        let sample = sampleAt(index)
+        let clamped = max(-1.0, min(1.0, sample))
+        let pcm = Int16((clamped * 32767.0).rounded())
+        writeUInt16LE(UInt16(bitPattern: pcm), to: base, at: offset)
+        offset += 2
+      }
     }
 
     return data
   }
 
-  private static func appendLittleEndian<T: FixedWidthInteger>(_ value: T, to data: inout Data) {
-    var little = value.littleEndian
-    withUnsafeBytes(of: &little) { pointer in
-      data.append(contentsOf: pointer)
-    }
+  private static func writeASCII4(
+    _ b0: UInt8,
+    _ b1: UInt8,
+    _ b2: UInt8,
+    _ b3: UInt8,
+    to base: UnsafeMutablePointer<UInt8>,
+    at offset: Int
+  ) {
+    base[offset] = b0
+    base[offset + 1] = b1
+    base[offset + 2] = b2
+    base[offset + 3] = b3
+  }
+
+  private static func writeUInt16LE(
+    _ value: UInt16,
+    to base: UnsafeMutablePointer<UInt8>,
+    at offset: Int
+  ) {
+    let little = value.littleEndian
+    base[offset] = UInt8(truncatingIfNeeded: little)
+    base[offset + 1] = UInt8(truncatingIfNeeded: little >> 8)
+  }
+
+  private static func writeUInt32LE(
+    _ value: UInt32,
+    to base: UnsafeMutablePointer<UInt8>,
+    at offset: Int
+  ) {
+    let little = value.littleEndian
+    base[offset] = UInt8(truncatingIfNeeded: little)
+    base[offset + 1] = UInt8(truncatingIfNeeded: little >> 8)
+    base[offset + 2] = UInt8(truncatingIfNeeded: little >> 16)
+    base[offset + 3] = UInt8(truncatingIfNeeded: little >> 24)
   }
 }
 
