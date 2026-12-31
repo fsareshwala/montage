@@ -433,6 +433,215 @@ struct BackgroundMusicTests {
     #expect(preCutBedRMS > 0.07)
   }
 
+  @Test("Vocal source analysis cache produces identical ducking bins across gain changes, speed/Slo-Mo mappings, and file replacements")
+  func vocalSourceAnalysisCacheMatchesUncachedAcrossGainSpeedSloMoAndReplacement() async throws {
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("montage-vocal-cache-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer {
+      VideoMergeEngine.evictCachedMediaAnalysis(for: tempDir)
+      try? FileManager.default.removeItem(at: tempDir)
+    }
+
+    let burstURL = tempDir.appendingPathComponent("cached_burst.mov")
+    try await Self.writeSyntheticVideo(
+      to: burstURL,
+      durationSeconds: 4.0,
+      loudRange: 1.0...2.5
+    )
+
+    let asset = AVURLAsset(url: burstURL)
+    let audioTrack = try #require(try await asset.loadTracks(withMediaType: .audio).first)
+    let fullSourceRange = CMTimeRange(
+      start: .zero,
+      duration: CMTime(seconds: 4.0, preferredTimescale: 600)
+    )
+
+    // 1. Initial analysis populates 1 scoped cache entry (0 hits); repeat analysis hits it (1 hit).
+    let baseInput = BackgroundMusicVocalDetector.ClipAudioInput(
+      asset: asset,
+      audioTrack: audioTrack,
+      sourceTimeRange: fullSourceRange,
+      scaledSegments: nil,
+      timelineRange: fullSourceRange,
+      linearGain: 1.0
+    )
+    let firstCachedBins = try await BackgroundMusicVocalDetector.detectVocalActiveBins(
+      for: [baseInput],
+      totalDuration: 4.0,
+      useCache: true
+    )
+    let statsAfterFirst = BackgroundMusicVocalDetector.cacheStats(for: burstURL)
+    #expect(statsAfterFirst.entryCount == 1)
+    #expect(statsAfterFirst.hitCount == 0)
+
+    let secondCachedBins = try await BackgroundMusicVocalDetector.detectVocalActiveBins(
+      for: [baseInput],
+      totalDuration: 4.0,
+      useCache: true
+    )
+    let uncachedBaseBins = try await BackgroundMusicVocalDetector.detectVocalActiveBins(
+      for: [baseInput],
+      totalDuration: 4.0,
+      useCache: false
+    )
+    let statsAfterSecond = BackgroundMusicVocalDetector.cacheStats(for: burstURL)
+    #expect(statsAfterSecond.entryCount == 1)
+    #expect(statsAfterSecond.hitCount == 1)
+    #expect(firstCachedBins == uncachedBaseBins)
+    #expect(secondCachedBins == uncachedBaseBins)
+
+    // 2. Attenuated linearGain (e.g. 0.5x and 0.05x) projects cached source chunks identically
+    //    without re-decoding PCM or re-running SoundAnalysis.
+    for gain: Float in [0.5, 0.25, 0.05] {
+      let gainedInput = BackgroundMusicVocalDetector.ClipAudioInput(
+        asset: asset,
+        audioTrack: audioTrack,
+        sourceTimeRange: fullSourceRange,
+        scaledSegments: nil,
+        timelineRange: fullSourceRange,
+        linearGain: gain
+      )
+      let beforeStats = BackgroundMusicVocalDetector.cacheStats(for: burstURL)
+      let cachedGainedBins = try await BackgroundMusicVocalDetector.detectVocalActiveBins(
+        for: [gainedInput],
+        totalDuration: 4.0,
+        useCache: true
+      )
+      let uncachedGainedBins = try await BackgroundMusicVocalDetector.detectVocalActiveBins(
+        for: [gainedInput],
+        totalDuration: 4.0,
+        useCache: false
+      )
+      let afterStats = BackgroundMusicVocalDetector.cacheStats(for: burstURL)
+      #expect(afterStats.entryCount == beforeStats.entryCount)
+      #expect(afterStats.hitCount == beforeStats.hitCount + 1)
+      #expect(cachedGainedBins == uncachedGainedBins)
+    }
+
+    // 3. 2x playback speed and Slo-Mo TimeScaledSegment timeline shifts also hit cache and match
+    //    uncached vocal bins bit-for-bit.
+    let doubleSpeedSegments = [
+      TimeScaledSegment(
+        sourceRange: fullSourceRange,
+        targetDuration: CMTime(seconds: 2.0, preferredTimescale: 600)
+      ),
+    ]
+    let doubleSpeedInput = BackgroundMusicVocalDetector.ClipAudioInput(
+      asset: asset,
+      audioTrack: audioTrack,
+      sourceTimeRange: fullSourceRange,
+      scaledSegments: doubleSpeedSegments,
+      timelineRange: CMTimeRange(
+        start: CMTime(seconds: 1.0, preferredTimescale: 600),
+        duration: CMTime(seconds: 2.0, preferredTimescale: 600)
+      ),
+      linearGain: 0.75
+    )
+    let beforeSpeedStats = BackgroundMusicVocalDetector.cacheStats(for: burstURL)
+    let cachedSpeedBins = try await BackgroundMusicVocalDetector.detectVocalActiveBins(
+      for: [doubleSpeedInput],
+      totalDuration: 3.0,
+      useCache: true
+    )
+    let uncachedSpeedBins = try await BackgroundMusicVocalDetector.detectVocalActiveBins(
+      for: [doubleSpeedInput],
+      totalDuration: 3.0,
+      useCache: false
+    )
+    let afterSpeedStats = BackgroundMusicVocalDetector.cacheStats(for: burstURL)
+    #expect(afterSpeedStats.entryCount == beforeSpeedStats.entryCount)
+    #expect(afterSpeedStats.hitCount == beforeSpeedStats.hitCount + 1)
+    #expect(cachedSpeedBins == uncachedSpeedBins)
+
+    let sloMoSegments = [
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: .zero,
+          duration: CMTime(seconds: 1.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 1.0, preferredTimescale: 600)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(seconds: 1.0, preferredTimescale: 600),
+          duration: CMTime(seconds: 2.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 6.0, preferredTimescale: 600)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(seconds: 3.0, preferredTimescale: 600),
+          duration: CMTime(seconds: 1.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 1.0, preferredTimescale: 600)
+      ),
+    ]
+    let sloMoInput = BackgroundMusicVocalDetector.ClipAudioInput(
+      asset: asset,
+      audioTrack: audioTrack,
+      sourceTimeRange: fullSourceRange,
+      scaledSegments: sloMoSegments,
+      timelineRange: CMTimeRange(
+        start: .zero,
+        duration: CMTime(seconds: 8.0, preferredTimescale: 600)
+      ),
+      linearGain: 0.8
+    )
+    let beforeSloMoStats = BackgroundMusicVocalDetector.cacheStats(for: burstURL)
+    let cachedSloMoBins = try await BackgroundMusicVocalDetector.detectVocalActiveBins(
+      for: [sloMoInput],
+      totalDuration: 8.0,
+      useCache: true
+    )
+    let uncachedSloMoBins = try await BackgroundMusicVocalDetector.detectVocalActiveBins(
+      for: [sloMoInput],
+      totalDuration: 8.0,
+      useCache: false
+    )
+    let afterSloMoStats = BackgroundMusicVocalDetector.cacheStats(for: burstURL)
+    #expect(afterSloMoStats.entryCount == beforeSloMoStats.entryCount)
+    #expect(afterSloMoStats.hitCount == beforeSloMoStats.hitCount + 1)
+    #expect(cachedSloMoBins == uncachedSloMoBins)
+
+    // 4. Replacing the file at the exact same path changes StagedMediaFileStamp and records a new
+    //    cache entry instead of reusing the stale loud-burst entry.
+    let beforeReplaceStats = BackgroundMusicVocalDetector.cacheStats(for: burstURL)
+    try FileManager.default.removeItem(at: burstURL)
+    try await Self.writeSyntheticVideo(
+      to: burstURL,
+      durationSeconds: 4.0,
+      loudRange: nil
+    )
+    let replacedAsset = AVURLAsset(url: burstURL)
+    let replacedTrack = try #require(try await replacedAsset.loadTracks(withMediaType: .audio).first)
+    let replacedInput = BackgroundMusicVocalDetector.ClipAudioInput(
+      asset: replacedAsset,
+      audioTrack: replacedTrack,
+      sourceTimeRange: fullSourceRange,
+      scaledSegments: nil,
+      timelineRange: fullSourceRange,
+      linearGain: 1.0
+    )
+    let silentBinsAfterReplace = try await BackgroundMusicVocalDetector.detectVocalActiveBins(
+      for: [replacedInput],
+      totalDuration: 4.0,
+      useCache: true
+    )
+    let afterReplaceStats = BackgroundMusicVocalDetector.cacheStats(for: burstURL)
+    #expect(afterReplaceStats.entryCount == beforeReplaceStats.entryCount + 1)
+    #expect(afterReplaceStats.hitCount == beforeReplaceStats.hitCount)
+    #expect(
+      silentBinsAfterReplace.allSatisfy { active in
+        if active {
+          return false
+        } else {
+          return true
+        }
+      } == true
+    )
+  }
+
   // MARK: - Helpers
 
   private static func expectStrictlyNonOverlapping(_ ramps: [BackgroundMusicDuckingPlanner.VolumeRampSegment]) {

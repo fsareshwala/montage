@@ -7584,6 +7584,179 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     #expect(Int(blueLetterboxBar.b) > Int(blueLetterboxBar.r) + 70)
   }
 
+  @Test("VideoMergeEngine caches staged track metadata, loudness dBFS, and vocal ducking across preview rebuilds and export, and invalidates on file edits or cleanup")
+  func stagedMediaCachesReuseAcrossPreviewsAndExportAndEvictOnMutationOrCleanup() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      VideoMergeEngine.evictCachedMediaAnalysis(for: dir)
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    // Create 3 clips: a loud clip, a quiet clip (> 6 dB spread to trigger outlier leveling),
+    // and a silent audio-track clip (exercising cached `nil` loudness dBFS!).
+    let loudURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "cache_loud.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 2.0,
+      color: .red,
+      includeAudio: true,
+      audioSineAmplitude: 0.85
+    )
+    let quietURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "cache_quiet.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 2.0,
+      color: .blue,
+      includeAudio: true,
+      audioSineAmplitude: 0.08
+    )
+    let silentURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "cache_silent.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 2.0,
+      color: .green,
+      includeAudio: true,
+      audioSineAmplitude: 0.0
+    )
+
+    let clips = [
+      makeClipItem(from: loudURL, duration: 2.0),
+      makeClipItem(from: quietURL, duration: 2.0),
+      makeClipItem(from: silentURL, duration: 2.0),
+    ]
+    let engine = VideoMergeEngine()
+
+    // 1. First preview build with Warm Acoustic music populates all 3 caches for `dir`.
+    let warmPreviewConfig = MergeConfiguration(
+      transitionStyle: .none,
+      blurredBackgroundFillEnabled: true,
+      backgroundMusic: .builtIn(.warmAcoustic)
+    )
+    let preview1 = try await engine.makePreviewComposition(
+      clips: clips,
+      configuration: warmPreviewConfig
+    )
+    #expect(abs(preview1.outputDuration - 6.0) < 0.2)
+    #expect(VideoMergeEngine.baseTrackCacheStats(for: dir).entryCount == 3)
+    #expect(VideoMergeEngine.baseTrackCacheStats(for: dir).hitCount == 0)
+    #expect(VideoMergeEngine.loudnessCacheStats(for: dir).entryCount == 3)
+    #expect(VideoMergeEngine.loudnessCacheStats(for: dir).hitCount == 0)
+    #expect(BackgroundMusicVocalDetector.cacheStats(for: dir).entryCount == 3)
+    #expect(BackgroundMusicVocalDetector.cacheStats(for: dir).hitCount == 0)
+
+    // 2. Subsequent preview rebuilds (changing Transition Style, Blurred Fill, and switching
+    //    Background Music mood to Sunny Upbeat) plus final mergeToFile export hit all 3 caches
+    //    with zero new entries.
+    let sunnyCrossDissolveConfig = MergeConfiguration(
+      transitionStyle: .crossDissolve,
+      blurredBackgroundFillEnabled: false,
+      backgroundMusic: .builtIn(.sunnyUpbeat)
+    )
+    let preview2 = try await engine.makePreviewComposition(
+      clips: clips,
+      configuration: sunnyCrossDissolveConfig
+    )
+    #expect(abs(preview2.outputDuration - 5.0) < 0.2)
+    #expect(VideoMergeEngine.baseTrackCacheStats(for: dir).entryCount == 3)
+    #expect(VideoMergeEngine.baseTrackCacheStats(for: dir).hitCount == 3)
+    #expect(VideoMergeEngine.loudnessCacheStats(for: dir).entryCount == 3)
+    #expect(VideoMergeEngine.loudnessCacheStats(for: dir).hitCount == 3)
+    #expect(BackgroundMusicVocalDetector.cacheStats(for: dir).entryCount == 3)
+    #expect(BackgroundMusicVocalDetector.cacheStats(for: dir).hitCount == 3)
+
+    let cachedExportURL = dir.appendingPathComponent("cached_export.mov")
+    let cachedDuration = try await engine.mergeToFile(
+      clips: clips,
+      configuration: sunnyCrossDissolveConfig,
+      outputURL: cachedExportURL
+    )
+    #expect(VideoMergeEngine.baseTrackCacheStats(for: dir).entryCount == 3)
+    #expect(VideoMergeEngine.baseTrackCacheStats(for: dir).hitCount == 6)
+    #expect(VideoMergeEngine.loudnessCacheStats(for: dir).entryCount == 3)
+    #expect(VideoMergeEngine.loudnessCacheStats(for: dir).hitCount == 6)
+    #expect(BackgroundMusicVocalDetector.cacheStats(for: dir).entryCount == 3)
+    #expect(BackgroundMusicVocalDetector.cacheStats(for: dir).hitCount == 6)
+
+    // Compare against a fresh uncached export (evicting only `dir`) to confirm identical output.
+    VideoMergeEngine.evictCachedMediaAnalysis(for: dir)
+    #expect(VideoMergeEngine.baseTrackCacheStats(for: dir).entryCount == 0)
+    let uncachedExportURL = dir.appendingPathComponent("uncached_export.mov")
+    let uncachedDuration = try await engine.mergeToFile(
+      clips: clips,
+      configuration: sunnyCrossDissolveConfig,
+      outputURL: uncachedExportURL
+    )
+    #expect(abs(cachedDuration - uncachedDuration) < 0.02)
+
+    let cachedExportAsset = AVURLAsset(url: cachedExportURL)
+    let uncachedExportAsset = AVURLAsset(url: uncachedExportURL)
+    let cachedAudioTrack = try #require(
+      try await cachedExportAsset.loadTracks(withMediaType: .audio).first
+    )
+    let uncachedAudioTrack = try #require(
+      try await uncachedExportAsset.loadTracks(withMediaType: .audio).first
+    )
+    let fullExportRange = CMTimeRange(
+      start: .zero,
+      duration: CMTime(seconds: 5.0, preferredTimescale: 600)
+    )
+    let cachedMergedLoudness = try #require(
+      try VideoMergeEngine.measureClipLoudnessDBFS(
+        asset: cachedExportAsset,
+        audioTrack: cachedAudioTrack,
+        timeRange: fullExportRange,
+        useCache: false
+      )
+    )
+    let uncachedMergedLoudness = try #require(
+      try VideoMergeEngine.measureClipLoudnessDBFS(
+        asset: uncachedExportAsset,
+        audioTrack: uncachedAudioTrack,
+        timeRange: fullExportRange,
+        useCache: false
+      )
+    )
+    #expect(abs(cachedMergedLoudness - uncachedMergedLoudness) < 0.05)
+
+    // 3. Replacing a clip at the exact same path invalidates its file stamp and inserts a new entry.
+    let quietEntriesBeforeReplace = VideoMergeEngine.loudnessCacheStats(for: quietURL).entryCount
+    let quietHitsBeforeReplace = VideoMergeEngine.loudnessCacheStats(for: quietURL).hitCount
+    try FileManager.default.removeItem(at: quietURL)
+    _ = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "cache_quiet.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 2.0,
+      color: .blue,
+      includeAudio: true,
+      audioSineAmplitude: 0.75
+    )
+    _ = try await engine.makePreviewComposition(
+      clips: clips,
+      configuration: warmPreviewConfig
+    )
+    #expect(
+      VideoMergeEngine.loudnessCacheStats(for: quietURL).entryCount == quietEntriesBeforeReplace + 1
+    )
+    #expect(VideoMergeEngine.loudnessCacheStats(for: quietURL).hitCount == quietHitsBeforeReplace)
+
+    // 4. cleanupTemporaryFile and cleanupTemporaryFiles deterministically evict cached entries.
+    #expect(VideoMergeEngine.baseTrackCacheStats(for: loudURL).entryCount == 1)
+    engine.cleanupTemporaryFile(for: clips[0])
+    #expect(VideoMergeEngine.baseTrackCacheStats(for: loudURL).entryCount == 0)
+    #expect(VideoMergeEngine.loudnessCacheStats(for: loudURL).entryCount == 0)
+    #expect(BackgroundMusicVocalDetector.cacheStats(for: loudURL).entryCount == 0)
+    #expect(VideoMergeEngine.baseTrackCacheStats(for: quietURL).entryCount >= 1)
+
+    engine.cleanupTemporaryFiles(for: clips)
+    #expect(VideoMergeEngine.baseTrackCacheStats(for: dir).entryCount == 0)
+    #expect(VideoMergeEngine.loudnessCacheStats(for: dir).entryCount == 0)
+    #expect(BackgroundMusicVocalDetector.cacheStats(for: dir).entryCount == 0)
+  }
+
   private static func makeSolidBGRABuffer(
     width: Int,
     height: Int,

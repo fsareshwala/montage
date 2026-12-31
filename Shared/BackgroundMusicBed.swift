@@ -934,18 +934,184 @@ public nonisolated enum BackgroundMusicDuckingPlanner {
   }
 }
 
+// MARK: - Staged Media File Stamp & Bounded LRU Cache
+
+/// Identifies a specific immutable revision of an on-disk staged media file so cached track
+/// metadata, loudness measurements, and vocal source analyses automatically invalidate if a file
+/// is modified or replaced at the same path.
+nonisolated struct StagedMediaFileStamp: Hashable, Sendable {
+  let canonicalPath: String
+  let fileSize: UInt64
+  let modificationDate: Date
+  let inode: UInt64
+
+  static func canonicalPath(for fileURL: URL) -> String {
+    let standardized = fileURL.standardizedFileURL
+    if FileManager.default.fileExists(atPath: standardized.path) {
+      return standardized.resolvingSymlinksInPath().path
+    }
+
+    let parentResolved = standardized.deletingLastPathComponent().resolvingSymlinksInPath()
+    return parentResolved.appendingPathComponent(standardized.lastPathComponent).path
+  }
+
+  static func resolve(for fileURL: URL) -> StagedMediaFileStamp? {
+    guard fileURL.isFileURL else {
+      return nil
+    }
+
+    let resolvedPath = canonicalPath(for: fileURL)
+    guard
+      let attributes = try? FileManager.default.attributesOfItem(atPath: resolvedPath),
+      let sizeNumber = attributes[.size] as? NSNumber,
+      let modificationDate = attributes[.modificationDate] as? Date
+    else {
+      return nil
+    }
+
+    let rawSize = sizeNumber.int64Value
+    guard rawSize >= 0 else {
+      return nil
+    }
+
+    let inodeNumber = attributes[.systemFileNumber] as? NSNumber
+    let inode = inodeNumber?.uint64Value ?? 0
+    return StagedMediaFileStamp(
+      canonicalPath: resolvedPath,
+      fileSize: UInt64(rawSize),
+      modificationDate: modificationDate,
+      inode: inode
+    )
+  }
+
+  func matchesPathOrDirectory(_ targetCanonicalPath: String) -> Bool {
+    if canonicalPath == targetCanonicalPath {
+      return true
+    }
+
+    let directoryPrefix: String
+    if targetCanonicalPath.hasSuffix("/") {
+      directoryPrefix = targetCanonicalPath
+    } else {
+      directoryPrefix = targetCanonicalPath + "/"
+    }
+
+    return canonicalPath.hasPrefix(directoryPrefix)
+  }
+}
+
+/// Thread-safe, bounded LRU cache used to memoize compact media metadata and audio analyses across
+/// live preview rebuilds and final export within a Share Sheet or host app session.
+nonisolated final class BoundedMediaAnalysisCache<Key: Hashable & Sendable, Value>:
+  @unchecked Sendable
+{
+  private nonisolated struct CacheEntry {
+    let value: Value
+    var hitCount: Int
+  }
+
+  nonisolated struct ScopedCacheStats: Sendable, Equatable {
+    let entryCount: Int
+    let hitCount: Int
+  }
+
+  private let maxEntries: Int
+  private let lock = NSLock()
+  private var entriesByKey: [Key: CacheEntry] = [:]
+  private var accessOrder: [Key] = []
+
+  init(maxEntries: Int = 64) {
+    self.maxEntries = max(1, maxEntries)
+  }
+
+  var count: Int {
+    return lock.withLock {
+      return entriesByKey.count
+    }
+  }
+
+  func stats(where predicate: (Key) -> Bool) -> ScopedCacheStats {
+    return lock.withLock {
+      var matchingEntries = 0
+      var matchingHits = 0
+      for (key, entry) in entriesByKey where predicate(key) {
+        matchingEntries += 1
+        matchingHits += entry.hitCount
+      }
+
+      return ScopedCacheStats(entryCount: matchingEntries, hitCount: matchingHits)
+    }
+  }
+
+  func value(for key: Key) -> Value? {
+    return lock.withLock {
+      guard var entry = entriesByKey[key] else {
+        return nil
+      }
+
+      entry.hitCount += 1
+      entriesByKey[key] = entry
+      if let existingIndex = accessOrder.firstIndex(of: key) {
+        accessOrder.remove(at: existingIndex)
+      }
+
+      accessOrder.append(key)
+      return entry.value
+    }
+  }
+
+  func insert(_ value: Value, for key: Key) {
+    lock.withLock {
+      let preservedHits = entriesByKey[key]?.hitCount ?? 0
+      if let existingIndex = accessOrder.firstIndex(of: key) {
+        accessOrder.remove(at: existingIndex)
+      } else if accessOrder.count >= maxEntries, !accessOrder.isEmpty {
+        let evictedKey = accessOrder.removeFirst()
+        entriesByKey.removeValue(forKey: evictedKey)
+      }
+
+      entriesByKey[key] = CacheEntry(value: value, hitCount: preservedHits)
+      accessOrder.append(key)
+    }
+  }
+
+  func evictEntries(where shouldEvict: (Key) -> Bool) {
+    lock.withLock {
+      var retainedOrder: [Key] = []
+      retainedOrder.reserveCapacity(accessOrder.count)
+      for key in accessOrder {
+        if shouldEvict(key) {
+          entriesByKey.removeValue(forKey: key)
+        } else {
+          retainedOrder.append(key)
+        }
+      }
+
+      accessOrder = retainedOrder
+    }
+  }
+
+  func removeAll() {
+    lock.withLock {
+      entriesByKey.removeAll()
+      accessOrder.removeAll()
+    }
+  }
+}
+
 // MARK: - Foreground Vocal Activity Detector
 
 /// Sequential, low-memory foreground audio analyzer combining 16 kHz mono Float32 PCM loudness
 /// with Apple's `SoundAnalysis` classifier to drive automatic background music ducking.
 public nonisolated enum BackgroundMusicVocalDetector {
-  public struct ClipAudioInput: @unchecked Sendable {
+  public nonisolated struct ClipAudioInput: @unchecked Sendable {
     public let asset: AVAsset
     public let audioTrack: AVAssetTrack
     public let sourceTimeRange: CMTimeRange
     public let scaledSegments: [TimeScaledSegment]?
     public let timelineRange: CMTimeRange
     public let linearGain: Float
+    let fileStamp: StagedMediaFileStamp?
 
     public init(
       asset: AVAsset,
@@ -961,7 +1127,73 @@ public nonisolated enum BackgroundMusicVocalDetector {
       self.scaledSegments = scaledSegments
       self.timelineRange = timelineRange
       self.linearGain = linearGain
+      self.fileStamp = nil
     }
+
+    init(
+      asset: AVAsset,
+      audioTrack: AVAssetTrack,
+      sourceTimeRange: CMTimeRange,
+      scaledSegments: [TimeScaledSegment]?,
+      timelineRange: CMTimeRange,
+      linearGain: Float,
+      fileStamp: StagedMediaFileStamp?
+    ) {
+      self.asset = asset
+      self.audioTrack = audioTrack
+      self.sourceTimeRange = sourceTimeRange
+      self.scaledSegments = scaledSegments
+      self.timelineRange = timelineRange
+      self.linearGain = linearGain
+      self.fileStamp = fileStamp
+    }
+  }
+
+  nonisolated struct SourceEnergyChunk: Sendable, Equatable {
+    let startFrame16k: Int32
+    let sampleCount: Int32
+    let unscaledMeanSquare: Double
+  }
+
+  nonisolated struct VocalSourceInterval: Sendable, Equatable {
+    let startSourceSeconds: TimeInterval
+    let endSourceSeconds: TimeInterval
+  }
+
+  nonisolated struct CachedVocalSourceAnalysis: Sendable, Equatable {
+    let chunks: [SourceEnergyChunk]
+    let vocalIntervals: [VocalSourceInterval]
+  }
+
+  nonisolated struct VocalSourceCacheKey: Hashable, Sendable {
+    let fileStamp: StagedMediaFileStamp
+    let sourceStartTick600: Int64
+    let sourceDurationTick600: Int64
+    let maxSourceFrames16k: Int64
+  }
+
+  static let sourceAnalysisCache = BoundedMediaAnalysisCache<
+    VocalSourceCacheKey,
+    CachedVocalSourceAnalysis
+  >(maxEntries: 64)
+
+  static func evictCachedAnalyses(matchingPath targetCanonicalPath: String) {
+    sourceAnalysisCache.evictEntries { key in
+      return key.fileStamp.matchesPathOrDirectory(targetCanonicalPath)
+    }
+  }
+
+  static func cacheStats(
+    for fileOrDirectoryURL: URL
+  ) -> BoundedMediaAnalysisCache<VocalSourceCacheKey, CachedVocalSourceAnalysis>.ScopedCacheStats {
+    let canonical = StagedMediaFileStamp.canonicalPath(for: fileOrDirectoryURL)
+    return sourceAnalysisCache.stats { key in
+      return key.fileStamp.matchesPathOrDirectory(canonical)
+    }
+  }
+
+  static func clearSourceAnalysisCache() {
+    sourceAnalysisCache.removeAll()
   }
 
   public static let audioSampleRate: Double = 16_000
@@ -1002,6 +1234,18 @@ public nonisolated enum BackgroundMusicVocalDetector {
     for clips: [ClipAudioInput],
     totalDuration: TimeInterval
   ) async throws -> [Bool] {
+    return try await detectVocalActiveBins(
+      for: clips,
+      totalDuration: totalDuration,
+      useCache: true
+    )
+  }
+
+  static func detectVocalActiveBins(
+    for clips: [ClipAudioInput],
+    totalDuration: TimeInterval,
+    useCache: Bool
+  ) async throws -> [Bool] {
     guard totalDuration.isFinite, totalDuration > 0, !clips.isEmpty else {
       return []
     }
@@ -1011,7 +1255,13 @@ public nonisolated enum BackgroundMusicVocalDetector {
 
     for clip in clips {
       try Task.checkCancellation()
-      try analyzeClip(clip, binCount: binCount, totalDuration: totalDuration, into: &activeBins)
+      try analyzeClip(
+        clip,
+        binCount: binCount,
+        totalDuration: totalDuration,
+        useCache: useCache,
+        into: &activeBins
+      )
     }
 
     return activeBins
@@ -1036,15 +1286,12 @@ public nonisolated enum BackgroundMusicVocalDetector {
     _ clip: ClipAudioInput,
     binCount: Int,
     totalDuration: TimeInterval,
+    useCache: Bool,
     into activeBins: inout [Bool]
   ) throws {
     let timelineStart = max(0, clip.timelineRange.start.seconds)
     let timelineEnd = min(totalDuration, max(timelineStart, clip.timelineRange.end.seconds))
     guard timelineEnd > timelineStart + 0.01 else {
-      return
-    }
-
-    guard let reader = try? AVAssetReader(asset: clip.asset) else {
       return
     }
 
@@ -1061,12 +1308,92 @@ public nonisolated enum BackgroundMusicVocalDetector {
       return
     }
 
+    let quantizedSourceDuration = CMTime(
+      seconds: sourceDuration,
+      preferredTimescale: MergeConfiguration.compositionTimescale
+    )
+    let maxSourceFrames = AVAudioFramePosition(
+      max(1, Int64(ceil(sourceDuration * audioSampleRate)))
+    )
+
+    let resolvedStamp: StagedMediaFileStamp?
+    if let explicitStamp = clip.fileStamp {
+      resolvedStamp = explicitStamp
+    } else if let urlAsset = clip.asset as? AVURLAsset {
+      resolvedStamp = StagedMediaFileStamp.resolve(for: urlAsset.url)
+    } else {
+      resolvedStamp = nil
+    }
+
+    var cacheKey: VocalSourceCacheKey?
+    if let resolvedStamp {
+      let start600 = CMTimeConvertScale(
+        clip.sourceTimeRange.start,
+        timescale: MergeConfiguration.compositionTimescale,
+        method: .roundHalfAwayFromZero
+      )
+      let duration600 = CMTimeConvertScale(
+        quantizedSourceDuration,
+        timescale: MergeConfiguration.compositionTimescale,
+        method: .roundHalfAwayFromZero
+      )
+      if start600.isValid, duration600.isValid {
+        cacheKey = VocalSourceCacheKey(
+          fileStamp: resolvedStamp,
+          sourceStartTick600: start600.value,
+          sourceDurationTick600: duration600.value,
+          maxSourceFrames16k: Int64(maxSourceFrames)
+        )
+      }
+    }
+
+    let sourceAnalysis: CachedVocalSourceAnalysis
+    if useCache, let cacheKey, let cached = sourceAnalysisCache.value(for: cacheKey) {
+      sourceAnalysis = cached
+    } else {
+      guard
+        let extracted = try extractSourceAnalysis(
+          for: clip,
+          sourceDuration: sourceDuration,
+          quantizedSourceDuration: quantizedSourceDuration,
+          maxSourceFrames: maxSourceFrames
+        )
+      else {
+        return
+      }
+
+      try Task.checkCancellation()
+      if useCache, let cacheKey {
+        sourceAnalysisCache.insert(extracted, for: cacheKey)
+      }
+
+      sourceAnalysis = extracted
+    }
+
+    projectSourceAnalysis(
+      sourceAnalysis,
+      for: clip,
+      sourceDuration: sourceDuration,
+      timelineStart: timelineStart,
+      timelineEnd: timelineEnd,
+      binCount: binCount,
+      into: &activeBins
+    )
+  }
+
+  private static func extractSourceAnalysis(
+    for clip: ClipAudioInput,
+    sourceDuration: TimeInterval,
+    quantizedSourceDuration: CMTime,
+    maxSourceFrames: AVAudioFramePosition
+  ) throws -> CachedVocalSourceAnalysis? {
+    guard let reader = try? AVAssetReader(asset: clip.asset) else {
+      return nil
+    }
+
     reader.timeRange = CMTimeRange(
       start: clip.sourceTimeRange.start,
-      duration: CMTime(
-        seconds: sourceDuration,
-        preferredTimescale: MergeConfiguration.compositionTimescale
-      )
+      duration: quantizedSourceDuration
     )
 
     let outputSettings: [String: Any] = [
@@ -1081,12 +1408,12 @@ public nonisolated enum BackgroundMusicVocalDetector {
     let trackOutput = AVAssetReaderTrackOutput(track: clip.audioTrack, outputSettings: outputSettings)
     trackOutput.alwaysCopiesSampleData = false
     guard reader.canAdd(trackOutput) else {
-      return
+      return nil
     }
 
     reader.add(trackOutput)
     guard reader.startReading() else {
-      return
+      return nil
     }
 
     guard
@@ -1098,43 +1425,27 @@ public nonisolated enum BackgroundMusicVocalDetector {
       )
     else {
       reader.cancelReading()
-      return
+      return nil
     }
 
     let analyzer = SNAudioStreamAnalyzer(format: analysisFormat)
-    let observer = VocalDuckingSoundObserver(
-      binCount: binCount,
-      timelineStart: timelineStart,
-      timelineEnd: timelineEnd,
-      scaledSegments: clip.scaledSegments
-    )
+    let rawObserver = RawVocalSourceObserver()
     var hasSoundRequest = false
     if let request = try? SNClassifySoundRequest(classifierIdentifier: .version1) {
       request.windowDuration = CMTime(seconds: 0.75, preferredTimescale: 600)
       request.overlapFactor = 0.5
-      if (try? analyzer.add(request, withObserver: observer)) != nil {
+      if (try? analyzer.add(request, withObserver: rawObserver)) != nil {
         hasSoundRequest = true
       }
     }
 
-    let rmsSums = UnsafeMutablePointer<Double>.allocate(capacity: binCount)
-    let rmsCounts = UnsafeMutablePointer<Int>.allocate(capacity: binCount)
-    rmsSums.initialize(repeating: 0, count: binCount)
-    rmsCounts.initialize(repeating: 0, count: binCount)
-    defer {
-      rmsSums.deinitialize(count: binCount)
-      rmsSums.deallocate()
-      rmsCounts.deinitialize(count: binCount)
-      rmsCounts.deallocate()
-    }
+    let estimatedChunks = max(1, Int(maxSourceFrames / 512) + 2)
+    var chunks: [SourceEnergyChunk] = []
+    chunks.reserveCapacity(estimatedChunks)
 
     var chunkBuffer: [Float] = []
     chunkBuffer.reserveCapacity(chunkSampleCount)
     var totalFramesProcessed: AVAudioFramePosition = 0
-    let gainScale = Double(max(0.0, min(1.0, clip.linearGain)))
-    let maxSourceFrames = AVAudioFramePosition(
-      max(1, Int64(ceil(sourceDuration * audioSampleRate)))
-    )
 
     let processChunk: ([Float], AVAudioFramePosition) -> Void = { samples, startFrame in
       guard !samples.isEmpty else {
@@ -1150,19 +1461,6 @@ public nonisolated enum BackgroundMusicVocalDetector {
           break
         }
 
-        let playbackOffset = Self.playbackOffset(
-          forSourceSeconds: sourceSeconds,
-          scaledSegments: clip.scaledSegments
-        )
-        let timelineSeconds = timelineStart + playbackOffset
-        guard timelineSeconds < timelineEnd else {
-          break
-        }
-
-        let binIndex = min(
-          binCount - 1,
-          max(0, Int(floor(timelineSeconds / BackgroundMusicDuckingPlanner.binDuration)))
-        )
         let remaining = samples.count - sampleOffset
         let remainingBeforeCap = Int(
           max(
@@ -1171,14 +1469,21 @@ public nonisolated enum BackgroundMusicVocalDetector {
           )
         )
         let take = min(remaining, min(512, remainingBeforeCap))
-        var sumSquares = 0.0
+        var unscaledSumSquares = 0.0
         for local in 0..<take {
-          let scaled = Double(samples[sampleOffset + local]) * gainScale
-          sumSquares += scaled * scaled
+          let sample = Double(samples[sampleOffset + local])
+          unscaledSumSquares += sample * sample
         }
 
-        rmsSums[binIndex] += sumSquares
-        rmsCounts[binIndex] += take
+        let clampedStartFrame = Int32(clamping: frameIndex)
+        let clampedTake = Int32(clamping: take)
+        chunks.append(
+          SourceEnergyChunk(
+            startFrame16k: clampedStartFrame,
+            sampleCount: clampedTake,
+            unscaledMeanSquare: unscaledSumSquares / Double(take)
+          )
+        )
         sampleOffset += take
         validSampleCount = sampleOffset
       }
@@ -1199,10 +1504,12 @@ public nonisolated enum BackgroundMusicVocalDetector {
       }
     }
 
-    withExtendedLifetime(observer) {
+    var endedCleanly = true
+    withExtendedLifetime(rawObserver) {
       while reader.status == .reading {
         if Task.isCancelled {
           reader.cancelReading()
+          endedCleanly = false
           break
         }
 
@@ -1282,11 +1589,92 @@ public nonisolated enum BackgroundMusicVocalDetector {
       }
     }
 
+    if reader.status == .failed {
+      endedCleanly = false
+    }
+
     if reader.status == .reading {
       reader.cancelReading()
     }
 
     try Task.checkCancellation()
+    guard endedCleanly else {
+      return nil
+    }
+
+    return CachedVocalSourceAnalysis(
+      chunks: chunks,
+      vocalIntervals: rawObserver.snapshotIntervals()
+    )
+  }
+
+  static func projectSourceAnalysis(
+    _ analysis: CachedVocalSourceAnalysis,
+    for clip: ClipAudioInput,
+    sourceDuration: TimeInterval,
+    timelineStart: TimeInterval,
+    timelineEnd: TimeInterval,
+    binCount: Int,
+    into activeBins: inout [Bool]
+  ) {
+    guard binCount > 0, timelineEnd > timelineStart + 0.01 else {
+      return
+    }
+
+    let rmsSums = UnsafeMutablePointer<Double>.allocate(capacity: binCount)
+    let rmsCounts = UnsafeMutablePointer<Int>.allocate(capacity: binCount)
+    rmsSums.initialize(repeating: 0, count: binCount)
+    rmsCounts.initialize(repeating: 0, count: binCount)
+    defer {
+      rmsSums.deinitialize(count: binCount)
+      rmsSums.deallocate()
+      rmsCounts.deinitialize(count: binCount)
+      rmsCounts.deallocate()
+    }
+
+    let gainScale = Double(max(0.0, min(1.0, clip.linearGain)))
+    let gainSquared = gainScale * gainScale
+
+    for chunk in analysis.chunks {
+      guard chunk.sampleCount > 0 else {
+        continue
+      }
+
+      let sourceSeconds = Double(chunk.startFrame16k) / audioSampleRate
+      guard sourceSeconds < sourceDuration else {
+        break
+      }
+
+      let playbackOffset = Self.playbackOffset(
+        forSourceSeconds: sourceSeconds,
+        scaledSegments: clip.scaledSegments
+      )
+      let timelineSeconds = timelineStart + playbackOffset
+      guard timelineSeconds < timelineEnd else {
+        break
+      }
+
+      let binIndex = min(
+        binCount - 1,
+        max(0, Int(floor(timelineSeconds / BackgroundMusicDuckingPlanner.binDuration)))
+      )
+      let sampleCount = Int(chunk.sampleCount)
+      rmsSums[binIndex] += chunk.unscaledMeanSquare * Double(sampleCount) * gainSquared
+      rmsCounts[binIndex] += sampleCount
+    }
+
+    let observer = VocalDuckingSoundObserver(
+      binCount: binCount,
+      timelineStart: timelineStart,
+      timelineEnd: timelineEnd,
+      scaledSegments: clip.scaledSegments
+    )
+    for interval in analysis.vocalIntervals {
+      observer.recordVocalSourceRange(
+        startSource: interval.startSourceSeconds,
+        endSource: interval.endSourceSeconds
+      )
+    }
 
     let vocalClassificationBins = observer.snapshotFlags()
     for index in 0..<binCount {
@@ -1449,6 +1837,55 @@ nonisolated final class VocalDuckingSoundObserver: NSObject, SNResultsObserving,
   func snapshotFlags() -> [Bool] {
     return lock.withLock {
       return flags
+    }
+  }
+}
+
+private nonisolated final class RawVocalSourceObserver: NSObject, SNResultsObserving,
+  @unchecked Sendable
+{
+  private let lock = NSLock()
+  private var intervals: [BackgroundMusicVocalDetector.VocalSourceInterval] = []
+
+  func request(_ request: SNRequest, didProduce result: SNResult) {
+    guard let classificationResult = result as? SNClassificationResult else {
+      return
+    }
+
+    let hasVocal = classificationResult.classifications.contains { classification in
+      return BackgroundMusicVocalDetector.isVocalClassification(
+        identifier: classification.identifier,
+        confidence: classification.confidence
+      )
+    }
+    guard hasVocal else {
+      return
+    }
+
+    let range = classificationResult.timeRange
+    let startSource = max(0, range.start.seconds)
+    let endSource = max(startSource, range.end.seconds)
+    lock.withLock {
+      intervals.append(
+        BackgroundMusicVocalDetector.VocalSourceInterval(
+          startSourceSeconds: startSource,
+          endSourceSeconds: endSource
+        )
+      )
+    }
+  }
+
+  func request(_ request: SNRequest, didFailWithError error: Error) {
+    // Gracefully fall back to RMS foreground loudness detection.
+  }
+
+  func requestDidComplete(_ request: SNRequest) {
+    // No action needed.
+  }
+
+  func snapshotIntervals() -> [BackgroundMusicVocalDetector.VocalSourceInterval] {
+    return lock.withLock {
+      return intervals
     }
   }
 }

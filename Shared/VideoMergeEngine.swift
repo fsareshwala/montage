@@ -337,6 +337,77 @@ public actor VideoMergeEngine {
     pattern: #"^([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)?(?:CRS[A-Za-z0-9_.-]+)?$"#
   )
 
+  nonisolated struct CachedBaseTrackMetadata: @unchecked Sendable {
+    let asset: AVURLAsset
+    let videoTrack: AVAssetTrack
+    let rawAudioTrack: AVAssetTrack?
+    let assetDuration: CMTime
+    let rawVideoTimeRange: CMTimeRange
+    let videoSegments: [AVAssetTrackSegment]
+    let naturalSize: CGSize
+    let preferredTransform: CGAffineTransform
+    let nominalFrameRate: Float
+    let videoCodecType: FourCharCode?
+    let colorProfile: VideoColorProfile
+    let audioCodecType: FourCharCode?
+    let activeAudioTimeRange: CMTimeRange?
+  }
+
+  nonisolated struct LoudnessCacheKey: Hashable, Sendable {
+    let fileStamp: StagedMediaFileStamp
+    let startTick600: Int64
+    let durationTick600: Int64
+  }
+
+  nonisolated struct CachedLoudnessValue: Sendable {
+    let dbfs: Double?
+  }
+
+  nonisolated static let baseTrackMetadataCache = BoundedMediaAnalysisCache<
+    StagedMediaFileStamp,
+    CachedBaseTrackMetadata
+  >(maxEntries: 64)
+
+  nonisolated static let loudnessDBFSCache = BoundedMediaAnalysisCache<
+    LoudnessCacheKey,
+    CachedLoudnessValue
+  >(maxEntries: 64)
+
+  nonisolated static func evictCachedMediaAnalysis(for fileOrDirectoryURL: URL) {
+    let targetCanonicalPath = StagedMediaFileStamp.canonicalPath(for: fileOrDirectoryURL)
+    baseTrackMetadataCache.evictEntries { key in
+      return key.matchesPathOrDirectory(targetCanonicalPath)
+    }
+    loudnessDBFSCache.evictEntries { key in
+      return key.fileStamp.matchesPathOrDirectory(targetCanonicalPath)
+    }
+    BackgroundMusicVocalDetector.evictCachedAnalyses(matchingPath: targetCanonicalPath)
+  }
+
+  nonisolated static func baseTrackCacheStats(
+    for fileOrDirectoryURL: URL
+  ) -> BoundedMediaAnalysisCache<StagedMediaFileStamp, CachedBaseTrackMetadata>.ScopedCacheStats {
+    let canonical = StagedMediaFileStamp.canonicalPath(for: fileOrDirectoryURL)
+    return baseTrackMetadataCache.stats { key in
+      return key.matchesPathOrDirectory(canonical)
+    }
+  }
+
+  nonisolated static func loudnessCacheStats(
+    for fileOrDirectoryURL: URL
+  ) -> BoundedMediaAnalysisCache<LoudnessCacheKey, CachedLoudnessValue>.ScopedCacheStats {
+    let canonical = StagedMediaFileStamp.canonicalPath(for: fileOrDirectoryURL)
+    return loudnessDBFSCache.stats { key in
+      return key.fileStamp.matchesPathOrDirectory(canonical)
+    }
+  }
+
+  nonisolated static func clearMediaAnalysisCaches() {
+    baseTrackMetadataCache.removeAll()
+    loudnessDBFSCache.removeAll()
+    BackgroundMusicVocalDetector.clearSourceAnalysisCache()
+  }
+
   private let assetExporter: any VideoAssetExporting
   private let photoLibrary: any PhotoLibraryControlling
   private let livePhotoExtractor: any LivePhotoVideoExtracting
@@ -499,6 +570,7 @@ public actor VideoMergeEngine {
   /// Removes the temporary input video file for a single removed clip without touching
   /// sibling files in the session directory.
   public nonisolated func cleanupTemporaryFile(for clip: ClipItem) {
+    Self.evictCachedMediaAnalysis(for: clip.fileURL)
     let parentDir = clip.fileURL.deletingLastPathComponent()
     guard parentDir.pathComponents.contains(Self.inputDirectoryName) else {
       return
@@ -511,6 +583,7 @@ public actor VideoMergeEngine {
   public nonisolated func cleanupTemporaryFiles(for clips: [ClipItem]) {
     var parentDirs: Set<URL> = []
     for clip in clips {
+      Self.evictCachedMediaAnalysis(for: clip.fileURL)
       let parentDir = clip.fileURL.deletingLastPathComponent()
       guard parentDir.pathComponents.contains(Self.inputDirectoryName) else {
         continue
@@ -521,6 +594,7 @@ public actor VideoMergeEngine {
     }
 
     for dir in parentDirs {
+      Self.evictCachedMediaAnalysis(for: dir)
       Self.unregisterActiveSessionDirectory(dir)
       try? FileManager.default.removeItem(at: dir)
     }
@@ -576,6 +650,7 @@ public actor VideoMergeEngine {
             continue
           }
 
+          evictCachedMediaAnalysis(for: entry)
           try? FileManager.default.removeItem(at: entry)
           lastHeartbeatWriteByDirectory.withLock { timestamps in
             _ = timestamps.removeValue(forKey: canonicalEntry)
@@ -589,6 +664,7 @@ public actor VideoMergeEngine {
 
         let timestamp = values.contentModificationDate ?? values.creationDate
         if let timestamp, timestamp < cutoff {
+          evictCachedMediaAnalysis(for: entry)
           try? FileManager.default.removeItem(at: entry)
           lastHeartbeatWriteByDirectory.withLock { timestamps in
             _ = timestamps.removeValue(forKey: canonicalEntry)
@@ -918,6 +994,7 @@ public actor VideoMergeEngine {
     try FileManager.default.createDirectory(at: sessionDir, withIntermediateDirectories: true)
     Self.registerActiveSessionDirectory(sessionDir)
     defer {
+      Self.evictCachedMediaAnalysis(for: sessionDir)
       Self.unregisterActiveSessionDirectory(sessionDir)
       try? FileManager.default.removeItem(at: sessionDir)
     }
@@ -1316,9 +1393,11 @@ public actor VideoMergeEngine {
   // MARK: - Private Composition Builder
 
   private struct LoadedTrackInfo {
+    let fileStamp: StagedMediaFileStamp?
     let asset: AVURLAsset
     let videoTrack: AVAssetTrack
     let audioTrack: AVAssetTrack?
+    let activeAudioTimeRange: CMTimeRange?
     let videoTimeRange: CMTimeRange
     let scaledSegments: [TimeScaledSegment]?
     let hasTrimRange: Bool
@@ -1771,6 +1850,82 @@ public actor VideoMergeEngine {
     )
   }
 
+  private func loadBaseTrackMetadata(
+    for fileURL: URL,
+    fileStamp: StagedMediaFileStamp?
+  ) async throws -> CachedBaseTrackMetadata {
+    if let fileStamp, let cached = Self.baseTrackMetadataCache.value(for: fileStamp) {
+      return cached
+    }
+
+    let asset = AVURLAsset(url: fileURL)
+    guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
+      throw VideoMergeError.unreadableVideo
+    }
+
+    let rawAudioTrack = try await asset.loadTracks(withMediaType: .audio).first
+
+    let (
+      trackTimeRange,
+      naturalSize,
+      preferredTransform,
+      frameRate,
+      videoFormats
+    ) = try await videoTrack.load(
+      .timeRange,
+      .naturalSize,
+      .preferredTransform,
+      .nominalFrameRate,
+      .formatDescriptions
+    )
+    let trackSegments = (try? await videoTrack.load(.segments)) ?? []
+    let assetDuration = try await asset.load(.duration)
+
+    let audioCodecType: FourCharCode?
+    let activeAudioTimeRange: CMTimeRange?
+    if let rawAudioTrack {
+      async let audioFormatsTask = rawAudioTrack.load(.formatDescriptions)
+      async let rawAudioRangeTask = rawAudioTrack.load(.timeRange)
+      async let audioSegmentsTask = rawAudioTrack.load(.segments)
+      let audioFormats = (try? await audioFormatsTask) ?? []
+      audioCodecType = singleMediaSubType(from: audioFormats)
+      if let rawAudioRange = try? await rawAudioRangeTask {
+        let audioSegments = (try? await audioSegmentsTask) ?? []
+        activeAudioTimeRange = Self.activeTrackTimeRange(
+          trackTimeRange: rawAudioRange,
+          segments: audioSegments
+        )
+      } else {
+        activeAudioTimeRange = nil
+      }
+    } else {
+      audioCodecType = nil
+      activeAudioTimeRange = nil
+    }
+
+    try Task.checkCancellation()
+    let metadata = CachedBaseTrackMetadata(
+      asset: asset,
+      videoTrack: videoTrack,
+      rawAudioTrack: rawAudioTrack,
+      assetDuration: assetDuration,
+      rawVideoTimeRange: trackTimeRange,
+      videoSegments: trackSegments,
+      naturalSize: naturalSize,
+      preferredTransform: preferredTransform,
+      nominalFrameRate: frameRate,
+      videoCodecType: singleMediaSubType(from: videoFormats),
+      colorProfile: VideoColorProfile.detect(from: videoFormats),
+      audioCodecType: audioCodecType,
+      activeAudioTimeRange: activeAudioTimeRange
+    )
+    if let fileStamp {
+      Self.baseTrackMetadataCache.insert(metadata, for: fileStamp)
+    }
+
+    return metadata
+  }
+
   private func loadTrackInfos(for clips: [ClipItem]) async throws -> [LoadedTrackInfo] {
     var trackInfos: [LoadedTrackInfo] = []
     trackInfos.reserveCapacity(clips.count)
@@ -1778,49 +1933,29 @@ public actor VideoMergeEngine {
     for clip in clips {
       try Task.checkCancellation()
 
-      let asset = AVURLAsset(url: clip.fileURL)
-      guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
-        throw VideoMergeError.unreadableVideo
-      }
+      let fileStamp = StagedMediaFileStamp.resolve(for: clip.fileURL)
+      let baseMetadata = try await loadBaseTrackMetadata(for: clip.fileURL, fileStamp: fileStamp)
 
       let effectiveAudioTrack: AVAssetTrack?
+      let effectiveAudioCodecType: FourCharCode?
+      let effectiveActiveAudioRange: CMTimeRange?
       if clip.isMuted {
         effectiveAudioTrack = nil
+        effectiveAudioCodecType = nil
+        effectiveActiveAudioRange = nil
       } else {
-        effectiveAudioTrack = try await asset.loadTracks(withMediaType: .audio).first
-      }
-
-      let (
-        trackTimeRange,
-        naturalSize,
-        preferredTransform,
-        frameRate,
-        videoFormats
-      ) = try await videoTrack.load(
-        .timeRange,
-        .naturalSize,
-        .preferredTransform,
-        .nominalFrameRate,
-        .formatDescriptions
-      )
-      let trackSegments = (try? await videoTrack.load(.segments)) ?? []
-      let assetDuration = try await asset.load(.duration)
-
-      let audioCodecType: FourCharCode?
-      if let effectiveAudioTrack {
-        let audioFormats = try? await effectiveAudioTrack.load(.formatDescriptions)
-        audioCodecType = singleMediaSubType(from: audioFormats ?? [])
-      } else {
-        audioCodecType = nil
+        effectiveAudioTrack = baseMetadata.rawAudioTrack
+        effectiveAudioCodecType = baseMetadata.audioCodecType
+        effectiveActiveAudioRange = baseMetadata.activeAudioTimeRange
       }
 
       // Prefer the video track's active non-empty presentation range to avoid leading/trailing blank frames.
       guard
         let videoTimeRange = Self.resolvedVideoTimeRange(
           for: clip,
-          trackTimeRange: trackTimeRange,
-          segments: trackSegments,
-          assetDuration: assetDuration
+          trackTimeRange: baseMetadata.rawVideoTimeRange,
+          segments: baseMetadata.videoSegments,
+          assetDuration: baseMetadata.assetDuration
         )
       else {
         throw VideoMergeError.unreadableVideo
@@ -1929,21 +2064,23 @@ public actor VideoMergeEngine {
 
       trackInfos.append(
         LoadedTrackInfo(
-          asset: asset,
-          videoTrack: videoTrack,
+          fileStamp: fileStamp,
+          asset: baseMetadata.asset,
+          videoTrack: baseMetadata.videoTrack,
           audioTrack: effectiveAudioTrack,
+          activeAudioTimeRange: effectiveActiveAudioRange,
           videoTimeRange: finalVideoTimeRange,
           scaledSegments: finalScaledSegments,
           hasTrimRange: clip.hasActiveTrimRange,
           isStaticPhoto: clip.isStaticPhoto,
           staticPhotoBackgroundCacheID: staticPhotoBackgroundCacheID,
           kenBurnsAnchor: clip.kenBurnsAnchor,
-          naturalSize: naturalSize,
-          preferredTransform: preferredTransform,
-          nominalFrameRate: frameRate,
-          videoCodecType: singleMediaSubType(from: videoFormats),
-          audioCodecType: audioCodecType,
-          colorProfile: VideoColorProfile.detect(from: videoFormats)
+          naturalSize: baseMetadata.naturalSize,
+          preferredTransform: baseMetadata.preferredTransform,
+          nominalFrameRate: baseMetadata.nominalFrameRate,
+          videoCodecType: baseMetadata.videoCodecType,
+          audioCodecType: effectiveAudioCodecType,
+          colorProfile: baseMetadata.colorProfile
         )
       )
     }
@@ -2252,7 +2389,8 @@ public actor VideoMergeEngine {
           sourceTimeRange: clampedSourceRange,
           scaledSegments: info.scaledSegments,
           timelineRange: clampedTimelineRange,
-          linearGain: gain
+          linearGain: gain,
+          fileStamp: info.fileStamp
         )
       )
     }
@@ -2316,6 +2454,7 @@ public actor VideoMergeEngine {
 
   private func insertClampedAudio(
     from sourceAudio: AVAssetTrack?,
+    preloadedActiveAudioRange: CMTimeRange?,
     matchingVideoRange videoRange: CMTimeRange,
     into destinationTrack: AVMutableCompositionTrack?,
     at insertionTime: CMTime
@@ -2327,6 +2466,7 @@ public actor VideoMergeEngine {
     guard
       let placement = try await clampedAudioPlacement(
         for: sourceAudio,
+        preloadedActiveAudioRange: preloadedActiveAudioRange,
         matchingVideoRange: videoRange,
         at: insertionTime
       )
@@ -2364,6 +2504,7 @@ public actor VideoMergeEngine {
       let videoEnd = CMTimeAdd(insertionStart, sourceRange.duration)
       try await insertClampedAudio(
         from: info.audioTrack,
+        preloadedActiveAudioRange: info.activeAudioTimeRange,
         matchingVideoRange: sourceRange,
         into: destinationAudioTrack,
         at: insertionStart
@@ -2423,6 +2564,7 @@ public actor VideoMergeEngine {
       if let sourceAudio = info.audioTrack, let destinationAudioTrack {
         if let placement = try await clampedAudioPlacement(
           for: sourceAudio,
+          preloadedActiveAudioRange: info.activeAudioTimeRange,
           matchingVideoRange: effectiveSource,
           targetVideoDuration: effectiveTargetDuration,
           at: segmentCursor
@@ -3397,6 +3539,7 @@ public actor VideoMergeEngine {
         asset: info.asset,
         audioTrack: audioTrack,
         timeRange: measurementRange,
+        fileStamp: info.fileStamp,
         isCancelled: isCancelled
       )
       levels.append(level)
@@ -3477,6 +3620,8 @@ public actor VideoMergeEngine {
     asset: AVAsset,
     audioTrack: AVAssetTrack,
     timeRange: CMTimeRange,
+    fileStamp: StagedMediaFileStamp? = nil,
+    useCache: Bool = true,
     isCancelled: () -> Bool = { return Task.isCancelled }
   ) throws -> Double? {
     if isCancelled() {
@@ -3486,14 +3631,52 @@ public actor VideoMergeEngine {
     guard
       timeRange.isValid,
       timeRange.duration.isNumeric,
-      CMTimeCompare(timeRange.duration, .zero) > 0,
-      let reader = try? AVAssetReader(asset: asset)
+      CMTimeCompare(timeRange.duration, .zero) > 0
     else {
       return nil
     }
 
     let maxSampledDuration = CMTime(seconds: 60.0, preferredTimescale: compositionTimescale)
     let sampledDuration = CMTimeMinimum(timeRange.duration, maxSampledDuration)
+
+    let resolvedStamp: StagedMediaFileStamp?
+    if let fileStamp {
+      resolvedStamp = fileStamp
+    } else if let urlAsset = asset as? AVURLAsset {
+      resolvedStamp = StagedMediaFileStamp.resolve(for: urlAsset.url)
+    } else {
+      resolvedStamp = nil
+    }
+
+    var cacheKey: LoudnessCacheKey?
+    if let resolvedStamp {
+      let start600 = CMTimeConvertScale(
+        timeRange.start,
+        timescale: compositionTimescale,
+        method: .roundHalfAwayFromZero
+      )
+      let duration600 = CMTimeConvertScale(
+        sampledDuration,
+        timescale: compositionTimescale,
+        method: .roundHalfAwayFromZero
+      )
+      if start600.isValid, duration600.isValid {
+        cacheKey = LoudnessCacheKey(
+          fileStamp: resolvedStamp,
+          startTick600: start600.value,
+          durationTick600: duration600.value
+        )
+      }
+    }
+
+    if useCache, let cacheKey, let cached = loudnessDBFSCache.value(for: cacheKey) {
+      return cached.dbfs
+    }
+
+    guard let reader = try? AVAssetReader(asset: asset) else {
+      return nil
+    }
+
     reader.timeRange = CMTimeRange(start: timeRange.start, duration: sampledDuration)
 
     let outputSettings: [String: Any] = [
@@ -3628,19 +3811,36 @@ public actor VideoMergeEngine {
       }
     }
 
+    if isCancelled() {
+      throw CancellationError()
+    }
+
     guard !gatedWindowMeanSquares.isEmpty else {
+      if useCache, let cacheKey {
+        loudnessDBFSCache.insert(CachedLoudnessValue(dbfs: nil), for: cacheKey)
+      }
+
       return nil
     }
 
     let overallMeanSquare =
       gatedWindowMeanSquares.reduce(0.0, +) / Double(gatedWindowMeanSquares.count)
     guard overallMeanSquare > 0 else {
+      if useCache, let cacheKey {
+        loudnessDBFSCache.insert(CachedLoudnessValue(dbfs: nil), for: cacheKey)
+      }
+
       return nil
     }
 
     let rms = sqrt(overallMeanSquare)
     let dbFS = 20.0 * log10(rms)
-    return max(-60.0, min(0.0, dbFS))
+    let clampedDBFS = max(-60.0, min(0.0, dbFS))
+    if useCache, let cacheKey {
+      loudnessDBFSCache.insert(CachedLoudnessValue(dbfs: clampedDBFS), for: cacheKey)
+    }
+
+    return clampedDBFS
   }
 
   // MARK: - PhotoKit Saving and Metadata Matching
@@ -5490,15 +5690,22 @@ public actor VideoMergeEngine {
 
   private func clampedAudioPlacement(
     for audioTrack: AVAssetTrack,
+    preloadedActiveAudioRange: CMTimeRange? = nil,
     matchingVideoRange videoRange: CMTimeRange,
     targetVideoDuration: CMTime? = nil,
     at insertionTime: CMTime
   ) async throws -> (sourceRange: CMTimeRange, destinationStart: CMTime)? {
-    async let trackRangeTask = audioTrack.load(.timeRange)
-    async let segmentsTask = audioTrack.load(.segments)
-    let rawTrackRange = try await trackRangeTask
-    let segments = (try? await segmentsTask) ?? []
-    let trackRange = Self.activeTrackTimeRange(trackTimeRange: rawTrackRange, segments: segments)
+    let trackRange: CMTimeRange
+    if let preloadedActiveAudioRange {
+      trackRange = preloadedActiveAudioRange
+    } else {
+      async let trackRangeTask = audioTrack.load(.timeRange)
+      async let segmentsTask = audioTrack.load(.segments)
+      let rawTrackRange = try await trackRangeTask
+      let segments = (try? await segmentsTask) ?? []
+      trackRange = Self.activeTrackTimeRange(trackTimeRange: rawTrackRange, segments: segments)
+    }
+
     guard trackRange.isValid, videoRange.isValid else {
       return nil
     }
