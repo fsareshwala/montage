@@ -212,10 +212,16 @@ final class ClipPreviewViewController: UIViewController {
     queuePlayer = nil
   }
 
-  nonisolated static func resolveSourceVideoTimeRange(
+  nonisolated struct LoadedSourceVideoMetadata: @unchecked Sendable {
+    let videoTrack: AVAssetTrack
+    let assetDuration: CMTime?
+    let resolvedTimeRange: CMTimeRange?
+  }
+
+  nonisolated static func loadSourceVideoMetadata(
     for clip: ClipItem,
     in sourceAsset: AVAsset
-  ) async -> CMTimeRange? {
+  ) async -> LoadedSourceVideoMetadata? {
     if Task.isCancelled {
       return nil
     }
@@ -232,19 +238,38 @@ final class ClipPreviewViewController: UIViewController {
     async let assetDurationTask = sourceAsset.load(.duration)
     async let rawVideoRangeTask = sourceVideoTrack.load(.timeRange)
     async let videoSegmentsTask = sourceVideoTrack.load(.segments)
-    if let assetDuration = try? await assetDurationTask,
+    let loadedAssetDuration = try? await assetDurationTask
+    if let assetDuration = loadedAssetDuration,
       let rawVideoRange = try? await rawVideoRangeTask
     {
       let videoSegments = (try? await videoSegmentsTask) ?? []
-      return VideoMergeEngine.resolvedVideoTimeRange(
-        for: clip,
-        trackTimeRange: rawVideoRange,
-        segments: videoSegments,
-        assetDuration: assetDuration
-      ) ?? rawVideoRange
+      let resolvedRange =
+        VideoMergeEngine.resolvedVideoTimeRange(
+          for: clip,
+          trackTimeRange: rawVideoRange,
+          segments: videoSegments,
+          assetDuration: assetDuration
+        ) ?? rawVideoRange
+      return LoadedSourceVideoMetadata(
+        videoTrack: sourceVideoTrack,
+        assetDuration: assetDuration,
+        resolvedTimeRange: resolvedRange
+      )
     }
 
-    return try? await sourceVideoTrack.load(.timeRange)
+    let fallbackRange = try? await sourceVideoTrack.load(.timeRange)
+    return LoadedSourceVideoMetadata(
+      videoTrack: sourceVideoTrack,
+      assetDuration: loadedAssetDuration,
+      resolvedTimeRange: fallbackRange
+    )
+  }
+
+  nonisolated static func resolveSourceVideoTimeRange(
+    for clip: ClipItem,
+    in sourceAsset: AVAsset
+  ) async -> CMTimeRange? {
+    return await loadSourceVideoMetadata(for: clip, in: sourceAsset)?.resolvedTimeRange
   }
 
   nonisolated static func loopTimeRange(
@@ -298,37 +323,62 @@ final class ClipPreviewViewController: UIViewController {
   /// lightweight `AVComposition` and falling back to a zero-overhead `AVURLAsset` otherwise.
   nonisolated static func makePreviewAsset(for clip: ClipItem) async -> AVAsset {
     let sourceAsset = AVURLAsset(url: clip.fileURL)
+    return await makePreviewAsset(for: clip, sourceAsset: sourceAsset)
+  }
+
+  nonisolated static func makePreviewAsset(
+    for clip: ClipItem,
+    sourceAsset: AVAsset,
+    resolvedSourceVideoTimeRange: CMTimeRange? = nil,
+    preloadedVideoTrack: AVAssetTrack? = nil,
+    preloadedAssetDuration: CMTime? = nil
+  ) async -> AVAsset {
     if Task.isCancelled {
       return sourceAsset
     }
 
-    guard let sourceVideoTrack = try? await sourceAsset.loadTracks(withMediaType: .video).first
-    else {
-      return sourceAsset
-    }
-
-    if Task.isCancelled {
-      return sourceAsset
-    }
-
-    async let assetDurationTask = sourceAsset.load(.duration)
-    async let rawVideoRangeTask = sourceVideoTrack.load(.timeRange)
-    async let videoSegmentsTask = sourceVideoTrack.load(.segments)
-    let loadedAssetDuration = try? await assetDurationTask
+    let sourceVideoTrack: AVAssetTrack
+    let loadedAssetDuration: CMTime?
     let videoTrackRange: CMTimeRange
-    if let assetDuration = loadedAssetDuration,
-      let rawVideoRange = try? await rawVideoRangeTask
-    {
-      let videoSegments = (try? await videoSegmentsTask) ?? []
-      videoTrackRange =
-        VideoMergeEngine.resolvedVideoTimeRange(
-          for: clip,
-          trackTimeRange: rawVideoRange,
-          segments: videoSegments,
-          assetDuration: assetDuration
-        ) ?? rawVideoRange
+
+    if let preloadedVideoTrack, let resolvedSourceVideoTimeRange {
+      sourceVideoTrack = preloadedVideoTrack
+      if let preloadedAssetDuration {
+        loadedAssetDuration = preloadedAssetDuration
+      } else {
+        loadedAssetDuration = try? await sourceAsset.load(.duration)
+      }
+
+      videoTrackRange = resolvedSourceVideoTimeRange
+    } else if let resolvedSourceVideoTimeRange {
+      guard let track = try? await sourceAsset.loadTracks(withMediaType: .video).first else {
+        return sourceAsset
+      }
+
+      if Task.isCancelled {
+        return sourceAsset
+      }
+
+      sourceVideoTrack = track
+      if let preloadedAssetDuration {
+        loadedAssetDuration = preloadedAssetDuration
+      } else {
+        loadedAssetDuration = try? await sourceAsset.load(.duration)
+      }
+
+      videoTrackRange = resolvedSourceVideoTimeRange
     } else {
-      videoTrackRange = (try? await sourceVideoTrack.load(.timeRange)) ?? .invalid
+      guard let metadata = await loadSourceVideoMetadata(for: clip, in: sourceAsset) else {
+        return sourceAsset
+      }
+
+      sourceVideoTrack = metadata.videoTrack
+      loadedAssetDuration = metadata.assetDuration
+      videoTrackRange = metadata.resolvedTimeRange ?? .invalid
+    }
+
+    if Task.isCancelled {
+      return sourceAsset
     }
 
     var clampedSegments: [TimeScaledSegment]

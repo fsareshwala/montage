@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import Combine
 import CoreGraphics
 import CoreMedia
 import Foundation
@@ -1366,6 +1367,129 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     let lateExportRGB = dominantRGBForOffsetTest(in: lateExportThumb)
     #expect(earlyExportRGB.red > earlyExportRGB.green + 40)
     #expect(lateExportRGB.green > lateExportRGB.red + 40)
+  }
+
+  @Test("ClipTrimViewModel isolates 30 Hz playhead ticks from objectWillChange and reuses pre-loaded source assets")
+  @MainActor
+  func clipTrimViewModelPlayheadIsolationAndPreviewAssetReuse() async throws {
+    let tempDir = try TestVideoFixtureFactory.makeTempDirectory(named: "TrimPlayheadIsolationTests")
+    defer {
+      try? FileManager.default.removeItem(at: tempDir)
+    }
+
+    let videoURL = try await TestVideoFixtureFactory.makeVideo(
+      in: tempDir,
+      filename: "trim_isolation.mov",
+      size: CGSize(width: 320, height: 180),
+      duration: 4.0,
+      fps: 15,
+      color: .blue,
+      includeAudio: true
+    )
+
+    let clip = ClipItem(
+      fileURL: videoURL,
+      duration: 4.0,
+      naturalSize: CGSize(width: 320, height: 180),
+      manualTrimRange: ClipTrimRange(start: 0.5, end: 3.5)
+    )
+    let trimVM = ClipTrimViewModel(clip: clip)
+    defer {
+      trimVM.stopAndReleasePlayer()
+    }
+
+    #expect(abs(trimVM.playheadSeconds - 0.5) < 0.001)
+    #expect(abs(trimVM.playheadModel.seconds - 0.5) < 0.001)
+
+    var viewModelWillChangeCount = 0
+    var playheadWillChangeCount = 0
+    let vmCancellable = trimVM.objectWillChange.sink { _ in
+      viewModelWillChangeCount += 1
+    }
+    let playheadCancellable = trimVM.playheadModel.objectWillChange.sink { _ in
+      playheadWillChangeCount += 1
+    }
+    defer {
+      vmCancellable.cancel()
+      playheadCancellable.cancel()
+    }
+
+    // 1. Simulated 30 Hz periodic playback ticks update playheadModel accurately without
+    //    firing ClipTrimViewModel.objectWillChange.
+    for tickIndex in 1...15 {
+      let tickSeconds = 0.5 + (Double(tickIndex) / 30.0)
+      let playerTime = trimVM.playerTime(forClipOffset: tickSeconds)
+      trimVM.handlePlaybackTick(playerTime)
+      #expect(abs(trimVM.playheadSeconds - tickSeconds) < 0.005)
+      #expect(abs(trimVM.playheadModel.seconds - tickSeconds) < 0.005)
+    }
+
+    #expect(viewModelWillChangeCount == 0)
+    #expect(playheadWillChangeCount == 15)
+
+    // Identical timestamp while paused does not emit redundant playhead invalidations.
+    let currentPlayhead = trimVM.playheadSeconds
+    trimVM.handlePlaybackTick(trimVM.playerTime(forClipOffset: currentPlayhead))
+    #expect(viewModelWillChangeCount == 0)
+    #expect(playheadWillChangeCount == 15)
+
+    // 2. Real player preparation + loop wrap-around at endSeconds still keeps viewModel quiet on ticks.
+    trimVM.prepareMediaIfNeeded()
+    await pollUntilForTesting(description: "ClipTrimViewModel player and thumbnails ready") {
+      return trimVM.player != nil && trimVM.thumbnails.count == 8
+    }
+
+    let vmChangesAfterPrepare = viewModelWillChangeCount
+    let playheadChangesBeforeLoop = playheadWillChangeCount
+    trimVM.handlePlaybackTick(trimVM.playerTime(forClipOffset: 3.49))
+    #expect(abs(trimVM.playheadSeconds - 0.5) < 0.01)
+    #expect(abs(trimVM.playheadModel.seconds - 0.5) < 0.01)
+    #expect(viewModelWillChangeCount == vmChangesAfterPrepare)
+    #expect(playheadWillChangeCount > playheadChangesBeforeLoop)
+
+    // 3. Scrubbing handle mutations still publish ClipTrimViewModel changes and sync playhead.
+    trimVM.beginScrubbing()
+    trimVM.updateStart(1.0)
+    trimVM.updateEnd(3.0)
+    trimVM.endScrubbing(resumingFromStart: false)
+    #expect(viewModelWillChangeCount > vmChangesAfterPrepare)
+    #expect(abs(trimVM.startSeconds - 1.0) < 0.001)
+    #expect(abs(trimVM.endSeconds - 3.0) < 0.001)
+    #expect(abs(trimVM.playheadSeconds - 3.0) < 0.001)
+
+    // 4. Pre-loaded sourceAsset overload reuses the passed AVURLAsset directly on untrimmed 1x clips.
+    let untrimmedClip = clip.withManualTrim(nil)
+    let preloadedAsset = AVURLAsset(url: videoURL)
+    let metadata = try #require(
+      await ClipPreviewViewController.loadSourceVideoMetadata(
+        for: untrimmedClip,
+        in: preloadedAsset
+      )
+    )
+    let reusedAsset = await ClipPreviewViewController.makePreviewAsset(
+      for: untrimmedClip,
+      sourceAsset: preloadedAsset,
+      resolvedSourceVideoTimeRange: metadata.resolvedTimeRange,
+      preloadedVideoTrack: metadata.videoTrack,
+      preloadedAssetDuration: metadata.assetDuration
+    )
+    #expect(reusedAsset === preloadedAsset)
+
+    let trimmedCompositionAsset = await ClipPreviewViewController.makePreviewAsset(
+      for: clip,
+      sourceAsset: preloadedAsset,
+      resolvedSourceVideoTimeRange: metadata.resolvedTimeRange,
+      preloadedVideoTrack: metadata.videoTrack,
+      preloadedAssetDuration: metadata.assetDuration
+    )
+    #expect((trimmedCompositionAsset is AVComposition) == true)
+    let compDuration = try await trimmedCompositionAsset.load(.duration)
+    #expect(abs(compDuration.seconds - 3.0) < 0.08)
+
+    expectRendersSafely(
+      ClipTrimView(clip: clip, onCancel: {}, onApply: { _ in }),
+      in: CGSize(width: 390, height: 844)
+    )
   }
 
   @Test("ClipRowContentView muted badge, MinimumHitAreaButton 44pt target, context menu mute actions, and header Add button work cleanly")

@@ -108,19 +108,41 @@ public nonisolated enum ClipTrimScrubberMath {
   }
 }
 
+/// Isolates 30 Hz periodic playhead position updates so only `TrimPlayheadCapsuleView` inside
+/// `ClipTrimRangeBar` re-evaluates during playback instead of diffing the entire `ClipTrimView`.
+@MainActor
+final class ClipTrimPlayheadModel: ObservableObject {
+  @Published var seconds: TimeInterval
+
+  init(seconds: TimeInterval) {
+    self.seconds = seconds
+  }
+}
+
 /// Manages single-clip playback, coalesced frame scrubbing, low-memory filmstrip thumbnails, and
 /// deterministic teardown for `ClipTrimView`.
 @MainActor
 final class ClipTrimViewModel: ObservableObject {
   let clip: ClipItem
+  let playheadModel: ClipTrimPlayheadModel
 
   @Published private(set) var startSeconds: TimeInterval
   @Published private(set) var endSeconds: TimeInterval
-  @Published private(set) var playheadSeconds: TimeInterval
   @Published private(set) var playbackSpeed: ClipSpeed
   @Published private(set) var isPlaying = false
   @Published private(set) var thumbnails: [UIImage] = []
   @Published private(set) var player: AVPlayer?
+
+  private(set) var playheadSeconds: TimeInterval {
+    get {
+      return playheadModel.seconds
+    }
+    set {
+      if playheadModel.seconds != newValue {
+        playheadModel.seconds = newValue
+      }
+    }
+  }
 
   private var mediaTask: Task<Void, Never>?
   private var thumbnailTask: Task<Void, Never>?
@@ -150,9 +172,9 @@ final class ClipTrimViewModel: ObservableObject {
     self.hasManualTrimOverride = clip.hasManualTrimOverride
     let initialStart = clip.activeTrimRange?.start ?? 0
     let initialEnd = clip.activeTrimRange?.end ?? clip.untrimmedDuration
+    self.playheadModel = ClipTrimPlayheadModel(seconds: initialStart)
     self.startSeconds = initialStart
     self.endSeconds = initialEnd
-    self.playheadSeconds = initialStart
     self.playbackSpeed = clip.playbackSpeed
     let sourceStart: CMTime
     if clip.sourceVideoTimeRange.isValid,
@@ -284,11 +306,24 @@ final class ClipTrimViewModel: ObservableObject {
       .withPlaybackSpeed(.normal)
     let task = Task { @MainActor [weak self] in
       let sourceAsset = AVURLAsset(url: untrimmedClip.fileURL)
-      let resolvedSourceRange = await ClipPreviewViewController.resolveSourceVideoTimeRange(
+      let sourceMetadata = await ClipPreviewViewController.loadSourceVideoMetadata(
         for: untrimmedClip,
         in: sourceAsset
       )
-      let previewAsset = await ClipPreviewViewController.makePreviewAsset(for: untrimmedClip)
+      let resolvedSourceRange = sourceMetadata?.resolvedTimeRange
+      let previewAsset: AVAsset
+      if let sourceMetadata {
+        previewAsset = await ClipPreviewViewController.makePreviewAsset(
+          for: untrimmedClip,
+          sourceAsset: sourceAsset,
+          resolvedSourceVideoTimeRange: resolvedSourceRange,
+          preloadedVideoTrack: sourceMetadata.videoTrack,
+          preloadedAssetDuration: sourceMetadata.assetDuration
+        )
+      } else {
+        previewAsset = sourceAsset
+      }
+
       guard let self, !Task.isCancelled, !self.isStopped else {
         return
       }
@@ -473,7 +508,7 @@ final class ClipTrimViewModel: ObservableObject {
     let interval = CMTime(seconds: 1.0 / 30.0, preferredTimescale: 600)
     let observer = newPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) {
       [weak self] time in
-      Task { @MainActor [weak self] in
+      MainActor.assumeIsolated {
         self?.handlePlaybackTick(time)
       }
     }
@@ -842,7 +877,7 @@ struct ClipTrimView: View {
       untrimmedDuration: trimModel.untrimmedDuration,
       startSeconds: trimModel.startSeconds,
       endSeconds: trimModel.endSeconds,
-      playheadSeconds: trimModel.playheadSeconds,
+      playheadModel: trimModel.playheadModel,
       onBeginScrub: {
         trimModel.beginScrubbing()
       },
@@ -912,7 +947,7 @@ private struct ClipTrimRangeBar: View {
   let untrimmedDuration: TimeInterval
   let startSeconds: TimeInterval
   let endSeconds: TimeInterval
-  let playheadSeconds: TimeInterval
+  let playheadModel: ClipTrimPlayheadModel
   let onBeginScrub: () -> Void
   let onStartChange: (TimeInterval) -> Void
   let onEndChange: (TimeInterval) -> Void
@@ -931,11 +966,6 @@ private struct ClipTrimRangeBar: View {
       )
       let endX = ClipTrimScrubberMath.horizontalOffset(
         forTime: endSeconds,
-        trackWidth: trackWidth,
-        untrimmedDuration: untrimmedDuration
-      )
-      let playheadX = ClipTrimScrubberMath.horizontalOffset(
-        forTime: playheadSeconds,
         trackWidth: trackWidth,
         untrimmedDuration: untrimmedDuration
       )
@@ -963,13 +993,14 @@ private struct ClipTrimRangeBar: View {
         .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
         .offset(x: Self.handleWidth)
 
-        // Playhead indicator inside the active window.
-        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-          .fill(Color.white)
-          .shadow(color: .black.opacity(0.4), radius: 1)
-          .frame(width: 3, height: Self.frameHeight + 4)
-          .offset(x: Self.handleWidth + playheadX - 1.5)
-          .accessibilityHidden(true)
+        // Playhead indicator inside the active window (isolated 30 Hz observer).
+        TrimPlayheadCapsuleView(
+          playheadModel: playheadModel,
+          trackWidth: trackWidth,
+          untrimmedDuration: untrimmedDuration,
+          handleWidth: Self.handleWidth,
+          frameHeight: Self.frameHeight
+        )
 
         // Active yellow selection border.
         VStack(spacing: 0) {
@@ -1128,6 +1159,29 @@ private struct ClipTrimRangeBar: View {
         .font(.caption.weight(.bold))
         .foregroundStyle(.black.opacity(0.75))
     }
+  }
+}
+
+private struct TrimPlayheadCapsuleView: View {
+  @ObservedObject var playheadModel: ClipTrimPlayheadModel
+  let trackWidth: CGFloat
+  let untrimmedDuration: TimeInterval
+  let handleWidth: CGFloat
+  let frameHeight: CGFloat
+
+  var body: some View {
+    let playheadX = ClipTrimScrubberMath.horizontalOffset(
+      forTime: playheadModel.seconds,
+      trackWidth: trackWidth,
+      untrimmedDuration: untrimmedDuration
+    )
+
+    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+      .fill(Color.white)
+      .shadow(color: .black.opacity(0.4), radius: 1)
+      .frame(width: 3, height: frameHeight + 4)
+      .offset(x: handleWidth + playheadX - 1.5)
+      .accessibilityHidden(true)
   }
 }
 
