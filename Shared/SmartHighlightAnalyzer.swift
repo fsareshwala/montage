@@ -273,15 +273,27 @@ public nonisolated final class SmartHighlightAnalyzer: HighlightWindowAnalyzing 
 
   // MARK: - Visual & Stability Analysis
 
-  private struct VisualTimelineResult {
+  private nonisolated struct VisualTimelineResult {
     let visualScores: [Double]
     let stabilityScores: [Double]
   }
 
-  private struct VisualSample {
+  private nonisolated struct VisualSample {
     let time: TimeInterval
     let visualScore: Double
     let stabilityScore: Double
+  }
+
+  private nonisolated struct VisualSamplingAccumulator {
+    var previousImage: CGImage?
+    var samples: [VisualSample]
+
+    init(capacity: Int) {
+      self.previousImage = nil
+      var reserved: [VisualSample] = []
+      reserved.reserveCapacity(capacity)
+      self.samples = reserved
+    }
   }
 
   private func analyzeVisualTimeline(
@@ -291,17 +303,14 @@ public nonisolated final class SmartHighlightAnalyzer: HighlightWindowAnalyzing 
     binCount: Int
   ) async -> VisualTimelineResult {
     let sampleCount = min(Self.maxVisualSamples, max(2, binCount))
-    var samples: [VisualSample] = []
-    samples.reserveCapacity(sampleCount)
-
-    var previousImage: CGImage?
     let edgeInset = min(0.05, duration * 0.05)
 
-    for index in 0..<sampleCount {
-      if Task.isCancelled {
-        break
-      }
+    var playbackTimes: [TimeInterval] = []
+    playbackTimes.reserveCapacity(sampleCount)
+    var sampleCMTimes: [CMTime] = []
+    sampleCMTimes.reserveCapacity(sampleCount)
 
+    for index in 0..<sampleCount {
       let fraction: Double
       if sampleCount == 1 {
         fraction = 0.5
@@ -315,38 +324,56 @@ public nonisolated final class SmartHighlightAnalyzer: HighlightWindowAnalyzing 
         seconds: sourceSeconds,
         preferredTimescale: MergeConfiguration.compositionTimescale
       )
+      playbackTimes.append(playbackTime)
+      sampleCMTimes.append(sampleCMTime)
+    }
 
-      guard
-        let cgImage = await VideoThumbnailGenerator.shared.generateCGImage(
-          for: asset,
-          at: sampleCMTime,
-          maximumSize: Self.visualSampleSize,
-          tolerance: 0.25
-        )
-      else {
-        continue
+    let accumulator = LockedValue(VisualSamplingAccumulator(capacity: sampleCount))
+    let toleranceTime = CMTime(
+      seconds: 0.25,
+      preferredTimescale: MergeConfiguration.compositionTimescale
+    )
+    try? await VideoThumbnailGenerator.shared.generateCGImages(
+      for: asset,
+      at: sampleCMTimes,
+      maximumSize: Self.visualSampleSize,
+      appliesPreferredTrackTransform: true,
+      requestedTimeToleranceBefore: toleranceTime,
+      requestedTimeToleranceAfter: toleranceTime
+    ) { [playbackTimes] sampleIndex, cgImage in
+      guard sampleIndex >= 0, sampleIndex < playbackTimes.count, let cgImage else {
+        return
       }
 
-      let evaluated = autoreleasepool { () -> (visual: Double, stability: Double) in
-        let visual = Self.scoreVisualFrame(cgImage)
-        let stability: Double
-        if let previousImage {
-          stability = Self.scoreStability(from: previousImage, to: cgImage)
-        } else {
-          stability = 0.65
+      let playbackTime = playbackTimes[sampleIndex]
+      accumulator.withLock { state in
+        let previousImage = state.previousImage
+        let evaluated = autoreleasepool { () -> (visual: Double, stability: Double) in
+          let visual = Self.scoreVisualFrame(cgImage)
+          let stability: Double
+          if let previousImage {
+            stability = Self.scoreStability(from: previousImage, to: cgImage)
+          } else {
+            stability = 0.65
+          }
+
+          return (visual, stability)
         }
 
-        return (visual, stability)
-      }
-
-      previousImage = cgImage
-      samples.append(
-        VisualSample(
-          time: playbackTime,
-          visualScore: evaluated.visual,
-          stabilityScore: evaluated.stability
+        state.previousImage = cgImage
+        state.samples.append(
+          VisualSample(
+            time: playbackTime,
+            visualScore: evaluated.visual,
+            stabilityScore: evaluated.stability
+          )
         )
-      )
+      }
+    }
+
+    var samples = accumulator.withLock { state -> [VisualSample] in
+      state.previousImage = nil
+      return state.samples
     }
 
     guard !samples.isEmpty else {
@@ -354,6 +381,10 @@ public nonisolated final class SmartHighlightAnalyzer: HighlightWindowAnalyzing 
         visualScores: Array(repeating: 0.5, count: binCount),
         stabilityScores: Array(repeating: 0.5, count: binCount)
       )
+    }
+
+    samples.sort { lhs, rhs in
+      return lhs.time < rhs.time
     }
 
     return VisualTimelineResult(

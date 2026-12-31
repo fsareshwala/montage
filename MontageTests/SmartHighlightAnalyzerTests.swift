@@ -243,6 +243,30 @@ struct SmartHighlightAnalyzerTests {
     #expect(largeFaceScore > smallFaceScore)
   }
 
+  @Test("SmartHighlightAnalyzer returns neutral profile immediately when task is cancelled")
+  func cancelledHighlightAnalysisReturnsNeutralProfile() async throws {
+    let tempURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent("highlight-cancel-\(UUID().uuidString).mov")
+    defer {
+      try? FileManager.default.removeItem(at: tempURL)
+    }
+
+    try await Self.writeSyntheticThreeSegmentVideo(to: tempURL)
+    let clip = ClipItem(
+      fileURL: tempURL,
+      duration: 9.0,
+      naturalSize: CGSize(width: 160, height: 160)
+    )
+
+    let task = Task.detached {
+      try? await Task.sleep(nanoseconds: 500_000_000)
+      return await SmartHighlightAnalyzer.shared.analyzeClipProfile(for: clip)
+    }
+    task.cancel()
+    let cancelledProfile = await task.value
+    #expect(cancelledProfile == ClipHighlightProfile.neutral(untrimmedDuration: 9.0))
+  }
+
   private static func makeTestCGImage(width: Int, height: Int, isBright: Bool) -> CGImage? {
     let bytesPerPixel = 4
     let bytesPerRow = width * bytesPerPixel

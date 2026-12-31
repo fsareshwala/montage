@@ -620,12 +620,78 @@ private actor ModernExportSessionActor {
 
 // MARK: - Video Thumbnail Generator Compatibility
 
-/// Single-API thumbnail generator that uses `AVAssetImageGenerator.image(at:)` on iOS 16+
-/// and `generateCGImagesAsynchronously(forTimes:)` on iOS 15.
+/// Single-API thumbnail generator that uses `AVAssetImageGenerator.image(at:)` / `images(for:)` on
+/// iOS 16+ and `generateCGImagesAsynchronously(forTimes:)` on iOS 15.
 public nonisolated final class VideoThumbnailGenerator: Sendable {
+  private nonisolated struct RequestedTimeTracker {
+    let times: [CMTime]
+    var consumed: [Bool]
+    var nextExpectedIndex = 0
+
+    init(times: [CMTime]) {
+      self.times = times
+      self.consumed = Array(repeating: false, count: times.count)
+    }
+
+    mutating func claimIndex(for requestedTime: CMTime) -> Int? {
+      if nextExpectedIndex < times.count,
+        !consumed[nextExpectedIndex],
+        CMTimeCompare(requestedTime, times[nextExpectedIndex]) == 0
+      {
+        let matched = nextExpectedIndex
+        consumed[matched] = true
+        nextExpectedIndex += 1
+        return matched
+      }
+
+      for index in times.indices where !consumed[index] {
+        if CMTimeCompare(requestedTime, times[index]) == 0 {
+          consumed[index] = true
+          if index == nextExpectedIndex {
+            nextExpectedIndex += 1
+          }
+
+          return index
+        }
+      }
+
+      for index in times.indices where !consumed[index] {
+        consumed[index] = true
+        if index == nextExpectedIndex {
+          nextExpectedIndex += 1
+        }
+
+        return index
+      }
+
+      return nil
+    }
+  }
+
+  private nonisolated struct LegacyBatchState {
+    var tracker: RequestedTimeTracker
+    var remainingCount: Int
+    var isCancelled = false
+  }
+
   public static let shared = VideoThumbnailGenerator()
 
   public init() {}
+
+  func makeConfiguredGenerator(
+    for asset: AVAsset,
+    maximumSize: CGSize,
+    appliesPreferredTrackTransform: Bool,
+    requestedTimeToleranceBefore: CMTime,
+    requestedTimeToleranceAfter: CMTime
+  ) -> AVAssetImageGenerator {
+    let generator = AVAssetImageGenerator(asset: asset)
+    generator.appliesPreferredTrackTransform = appliesPreferredTrackTransform
+    generator.maximumSize = maximumSize
+    generator.requestedTimeToleranceBefore = requestedTimeToleranceBefore
+    generator.requestedTimeToleranceAfter = requestedTimeToleranceAfter
+    return generator
+  }
 
   public func generateCGImage(
     for asset: AVAsset,
@@ -633,12 +699,14 @@ public nonisolated final class VideoThumbnailGenerator: Sendable {
     maximumSize: CGSize,
     tolerance: TimeInterval = 0.5
   ) async -> CGImage? {
-    let generator = AVAssetImageGenerator(asset: asset)
-    generator.appliesPreferredTrackTransform = true
-    generator.maximumSize = maximumSize
     let toleranceTime = CMTime(seconds: max(0, tolerance), preferredTimescale: 600)
-    generator.requestedTimeToleranceBefore = toleranceTime
-    generator.requestedTimeToleranceAfter = toleranceTime
+    let generator = makeConfiguredGenerator(
+      for: asset,
+      maximumSize: maximumSize,
+      appliesPreferredTrackTransform: true,
+      requestedTimeToleranceBefore: toleranceTime,
+      requestedTimeToleranceAfter: toleranceTime
+    )
 
     if #available(iOS 16, *) {
       guard let result = try? await generator.image(at: time) else {
@@ -663,6 +731,170 @@ public nonisolated final class VideoThumbnailGenerator: Sendable {
       } onCancel: {
         generatorBox.value.cancelAllCGImageGeneration()
       }
+    }
+  }
+
+  /// Streams thumbnails sequentially from a single `AVAssetImageGenerator` VideoToolbox session so
+  /// multi-frame callers reuse one decoder session without buffering all decoded `CGImage`s in RAM.
+  /// Individual frame decode errors deliver `nil` to `onFrame` without aborting remaining frames,
+  /// while task cancellation immediately cancels image generation and throws `CancellationError`.
+  public func generateCGImages(
+    for asset: AVAsset,
+    at times: [CMTime],
+    maximumSize: CGSize,
+    appliesPreferredTrackTransform: Bool = true,
+    requestedTimeToleranceBefore: CMTime = CMTime(seconds: 0.5, preferredTimescale: 600),
+    requestedTimeToleranceAfter: CMTime = CMTime(seconds: 0.5, preferredTimescale: 600),
+    onFrame: @escaping @Sendable (Int, CGImage?) -> Void
+  ) async throws {
+    try Task.checkCancellation()
+    guard !times.isEmpty else {
+      return
+    }
+
+    let generator = makeConfiguredGenerator(
+      for: asset,
+      maximumSize: maximumSize,
+      appliesPreferredTrackTransform: appliesPreferredTrackTransform,
+      requestedTimeToleranceBefore: requestedTimeToleranceBefore,
+      requestedTimeToleranceAfter: requestedTimeToleranceAfter
+    )
+
+    if #available(iOS 16.0, *) {
+      let generatorBox = UncheckedSendableBox(generator)
+      var tracker = RequestedTimeTracker(times: times)
+      try await withTaskCancellationHandler {
+        for await element in generatorBox.value.images(for: times) {
+          try Task.checkCancellation()
+          let cgImage = try? element.image
+          try Task.checkCancellation()
+          if let frameIndex = tracker.claimIndex(for: element.requestedTime) {
+            autoreleasepool {
+              onFrame(frameIndex, cgImage)
+            }
+          }
+
+          try Task.checkCancellation()
+        }
+
+        try Task.checkCancellation()
+      } onCancel: {
+        generatorBox.value.cancelAllCGImageGeneration()
+      }
+    } else {
+      try await generateCGImagesAsynchronouslyLegacy(
+        using: generator,
+        times: times,
+        onFrame: onFrame
+      )
+    }
+  }
+
+  func generateCGImagesAsynchronouslyLegacy(
+    using generator: AVAssetImageGenerator,
+    times: [CMTime],
+    onFrame: @escaping @Sendable (Int, CGImage?) -> Void
+  ) async throws {
+    try Task.checkCancellation()
+    guard !times.isEmpty else {
+      return
+    }
+
+    let generatorBox = UncheckedSendableBox(generator)
+    let stateBox = LockedValue(
+      LegacyBatchState(
+        tracker: RequestedTimeTracker(times: times),
+        remainingCount: times.count
+      )
+    )
+    let continuationBox = LockedValue<OnceThrowingContinuation<Void>?>(nil)
+    let requestedValues = times.map { time in
+      return NSValue(time: time)
+    }
+
+    try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation {
+        (continuation: CheckedContinuation<Void, any Error>) in
+        let once = OnceThrowingContinuation(continuation)
+        continuationBox.value = once
+
+        let alreadyCancelled = stateBox.withLock { state in
+          if state.isCancelled || Task.isCancelled {
+            state.isCancelled = true
+            return true
+          } else {
+            return false
+          }
+        }
+        if alreadyCancelled {
+          generatorBox.value.cancelAllCGImageGeneration()
+          once.resume(throwing: CancellationError())
+          return
+        }
+
+        generatorBox.value.generateCGImagesAsynchronously(forTimes: requestedValues) {
+          requestedTime,
+          image,
+          _,
+          result,
+          _ in
+          let claim = stateBox.withLock { state -> (index: Int?, isLast: Bool, cancelled: Bool) in
+            if state.remainingCount > 0 {
+              state.remainingCount -= 1
+            }
+
+            if state.isCancelled || result == .cancelled || Task.isCancelled {
+              state.isCancelled = true
+              return (nil, state.remainingCount == 0, true)
+            }
+
+            let claimedIndex = state.tracker.claimIndex(for: requestedTime)
+            return (claimedIndex, state.remainingCount == 0, false)
+          }
+
+          if claim.cancelled {
+            once.resume(throwing: CancellationError())
+            return
+          }
+
+          let deliveredImage: CGImage?
+          if result == .succeeded {
+            deliveredImage = image
+          } else {
+            deliveredImage = nil
+          }
+
+          if let frameIndex = claim.index {
+            autoreleasepool {
+              onFrame(frameIndex, deliveredImage)
+            }
+          }
+
+          let cancelledAfterCallback = stateBox.withLock { state in
+            if state.isCancelled || Task.isCancelled {
+              state.isCancelled = true
+              return true
+            } else {
+              return false
+            }
+          }
+          if cancelledAfterCallback {
+            generatorBox.value.cancelAllCGImageGeneration()
+            once.resume(throwing: CancellationError())
+            return
+          }
+
+          if claim.isLast {
+            once.resume(returning: ())
+          }
+        }
+      }
+    } onCancel: {
+      stateBox.withLock { state in
+        state.isCancelled = true
+      }
+      generatorBox.value.cancelAllCGImageGeneration()
+      continuationBox.value?.resume(throwing: CancellationError())
     }
   }
 

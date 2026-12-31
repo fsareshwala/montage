@@ -610,28 +610,40 @@ final class ClipTrimViewModel: ObservableObject {
     }
 
     let assetBox = UncheckedSendableBox(asset)
+    let toleranceTime = CMTime(
+      seconds: 0.5,
+      preferredTimescale: MergeConfiguration.compositionTimescale
+    )
+    let slotCount = times.count
     let task = Task { @MainActor [weak self] in
-      var loaded: [UIImage] = []
-      loaded.reserveCapacity(times.count)
-      for sampleTime in times {
-        if Task.isCancelled {
-          return
-        }
-
-        if let image = await VideoThumbnailGenerator.shared.generateThumbnail(
+      let loadedSlots = LockedValue<[UIImage?]>(Array(repeating: nil, count: slotCount))
+      do {
+        try await VideoThumbnailGenerator.shared.generateCGImages(
           for: assetBox.value,
-          at: sampleTime,
-          maximumSize: ClipTrimScrubberMath.thumbnailMaxSize
-        ) {
-          loaded.append(image)
+          at: times,
+          maximumSize: ClipTrimScrubberMath.thumbnailMaxSize,
+          appliesPreferredTrackTransform: true,
+          requestedTimeToleranceBefore: toleranceTime,
+          requestedTimeToleranceAfter: toleranceTime
+        ) { frameIndex, cgImage in
+          guard frameIndex >= 0, frameIndex < slotCount, let cgImage else {
+            return
+          }
+
+          let thumbnail = UIImage(cgImage: cgImage)
+          loadedSlots.withLock { slots in
+            slots[frameIndex] = thumbnail
+          }
         }
+      } catch {
+        return
       }
 
       guard let self, !Task.isCancelled, !self.isStopped else {
         return
       }
 
-      self.thumbnails = loaded
+      self.thumbnails = loadedSlots.value.compactMap { $0 }
     }
     thumbnailTask = task
     thumbnailTaskBox.value = task

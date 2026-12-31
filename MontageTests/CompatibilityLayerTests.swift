@@ -139,6 +139,178 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     #expect(thumbnail.size.height > 0)
   }
 
+  @Test("VideoThumbnailGenerator streams multi-frame batches, survives per-frame decode gaps, and cancels immediately")
+  func batchThumbnailGeneratorStreamingResilienceAndCancellation() async throws {
+    let dir = try TestVideoFixtureFactory.makeTempDirectory(named: "BatchThumbnailTests")
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let redURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "red.mov",
+      size: CGSize(width: 320, height: 180),
+      duration: 1.0,
+      color: .red
+    )
+    let blueURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "blue.mov",
+      size: CGSize(width: 320, height: 180),
+      duration: 1.0,
+      color: .blue
+    )
+
+    let redAsset = AVURLAsset(url: redURL)
+    let blueAsset = AVURLAsset(url: blueURL)
+    let redTrack = try #require(try await redAsset.loadTracks(withMediaType: .video).first)
+    let blueTrack = try #require(try await blueAsset.loadTracks(withMediaType: .video).first)
+
+    // Build a 2.0s composition with red at 0...1s and blue at 1...2s, and include an invalid
+    // middle timestamp so index 1 triggers a per-frame failure while indices 0 and 2 still decode.
+    let twoClipComposition = AVMutableComposition()
+    let compTrack = try #require(
+      twoClipComposition.addMutableTrack(
+        withMediaType: .video,
+        preferredTrackID: kCMPersistentTrackID_Invalid
+      )
+    )
+    let oneSecond = CMTime(seconds: 1.0, preferredTimescale: 600)
+    try compTrack.insertTimeRange(
+      CMTimeRange(start: .zero, duration: oneSecond),
+      of: redTrack,
+      at: .zero
+    )
+    try compTrack.insertTimeRange(
+      CMTimeRange(start: .zero, duration: oneSecond),
+      of: blueTrack,
+      at: oneSecond
+    )
+
+    let sampleTimes: [CMTime] = [
+      CMTime(seconds: 0.5, preferredTimescale: 600),
+      .invalid,
+      CMTime(seconds: 1.5, preferredTimescale: 600),
+    ]
+    let maxSize = CGSize(width: 120, height: 120)
+
+    // 1. Modern streaming path (`generateCGImages`): index 0 red, index 1 nil, index 2 blue.
+    let modernResults = LockedValue<[(index: Int, width: Int?, red: Double, blue: Double)]>([])
+    try await VideoThumbnailGenerator.shared.generateCGImages(
+      for: twoClipComposition,
+      at: sampleTimes,
+      maximumSize: maxSize,
+      appliesPreferredTrackTransform: true,
+      requestedTimeToleranceBefore: .zero,
+      requestedTimeToleranceAfter: .zero
+    ) { index, cgImage in
+      if let cgImage {
+        let color = sampleNormalizedRGB(in: cgImage, normalizedX: 0.5, normalizedY: 0.5)
+        modernResults.withLock { items in
+          items.append((index: index, width: cgImage.width, red: color.red, blue: color.blue))
+        }
+      } else {
+        modernResults.withLock { items in
+          items.append((index: index, width: nil, red: 0, blue: 0))
+        }
+      }
+    }
+
+    let modernSnapshot = modernResults.value.sorted { lhs, rhs in
+      return lhs.index < rhs.index
+    }
+    #expect(modernSnapshot.count == 3)
+    #expect(modernSnapshot[0].index == 0)
+    #expect((modernSnapshot[0].width ?? 0) > 0 && (modernSnapshot[0].width ?? 0) <= 120)
+    #expect(modernSnapshot[0].red > 0.6 && modernSnapshot[0].blue < 0.3)
+    #expect(modernSnapshot[1].index == 1)
+    #expect(modernSnapshot[1].width == nil)
+    #expect(modernSnapshot[2].index == 2)
+    #expect((modernSnapshot[2].width ?? 0) > 0 && (modernSnapshot[2].width ?? 0) <= 120)
+    #expect(modernSnapshot[2].blue > 0.6 && modernSnapshot[2].red < 0.3)
+
+    // 2. Legacy iOS 15 callback path (`generateCGImagesAsynchronouslyLegacy`): identical resilience.
+    let legacyGenerator = VideoThumbnailGenerator.shared.makeConfiguredGenerator(
+      for: twoClipComposition,
+      maximumSize: maxSize,
+      appliesPreferredTrackTransform: true,
+      requestedTimeToleranceBefore: .zero,
+      requestedTimeToleranceAfter: .zero
+    )
+    let legacyResults = LockedValue<[(index: Int, hasImage: Bool)]>([])
+    try await VideoThumbnailGenerator.shared.generateCGImagesAsynchronouslyLegacy(
+      using: legacyGenerator,
+      times: sampleTimes
+    ) { index, cgImage in
+      legacyResults.withLock { items in
+        items.append((index: index, hasImage: cgImage != nil))
+      }
+    }
+
+    let legacySnapshot = legacyResults.value.sorted { lhs, rhs in
+      return lhs.index < rhs.index
+    }
+    #expect(legacySnapshot.count == 3)
+    #expect(legacySnapshot[0].hasImage == true)
+    #expect(legacySnapshot[1].hasImage == false)
+    #expect(legacySnapshot[2].hasImage == true)
+
+    // 3. Immediate cancellation stops remaining decodes and throws CancellationError.
+    let denseTimes = (0..<24).map { step in
+      return CMTime(seconds: Double(step) * 0.04, preferredTimescale: 600)
+    }
+    let firstFrameContinuation = LockedValue<OnceContinuation<Void>?>(nil)
+    let didDeliverFirstFrame = LockedValue<Bool>(false)
+    let releaseFirstFrameGate = DispatchSemaphore(value: 0)
+    let deliveredBeforeCancel = LockedValue<Int>(0)
+    let redAssetBox = UncheckedSendableBox(redAsset)
+
+    let firstFrameReadyTask = Task {
+      await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        let once = OnceContinuation(continuation)
+        firstFrameContinuation.value = once
+        if didDeliverFirstFrame.value {
+          once.resume(returning: ())
+        }
+      }
+    }
+
+    let cancellableTask = Task.detached {
+      try await VideoThumbnailGenerator.shared.generateCGImages(
+        for: redAssetBox.value,
+        at: denseTimes,
+        maximumSize: maxSize,
+        appliesPreferredTrackTransform: true,
+        requestedTimeToleranceBefore: .zero,
+        requestedTimeToleranceAfter: .zero
+      ) { _, _ in
+        let count = deliveredBeforeCancel.withLock { current -> Int in
+          current += 1
+          return current
+        }
+        if count == 1 {
+          didDeliverFirstFrame.value = true
+          firstFrameContinuation.value?.resume(returning: ())
+          _ = releaseFirstFrameGate.wait(timeout: .now() + 2.0)
+        }
+      }
+    }
+
+    await firstFrameReadyTask.value
+    cancellableTask.cancel()
+    releaseFirstFrameGate.signal()
+
+    var caughtCancellation = false
+    do {
+      try await cancellableTask.value
+    } catch is CancellationError {
+      caughtCancellation = true
+    }
+
+    #expect(caughtCancellation == true)
+    #expect(deliveredBeforeCancel.value < denseTimes.count)
+  }
+
   @Test("HapticFeedbackController triggers feedback styles safely on MainActor")
   @MainActor
   func hapticFeedbackControllerTriggersSafely() {
