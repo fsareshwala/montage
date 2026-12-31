@@ -642,6 +642,176 @@ struct BackgroundMusicTests {
     )
   }
 
+  @Test("StagedMediaFileStamp.canonicalPath walks up to nearest existing ancestor so unlinked nested paths resolve Darwin /tmp and symlinked directories and evict all caches")
+  func stagedMediaFileStampCanonicalPathResolvesAncestorSymlinksAfterIntermediateSubdirsAreDeleted()
+    async throws
+  {
+    let uniqueRootName = "montage-canon-\(UUID().uuidString)"
+    let uncanonicalTmpRoot = URL(
+      fileURLWithPath: "/tmp/\(uniqueRootName)",
+      isDirectory: true
+    )
+    let uncanonicalNestedDir = uncanonicalTmpRoot.appendingPathComponent(
+      "nested",
+      isDirectory: true
+    )
+    let uncanonicalSubdir = uncanonicalNestedDir.appendingPathComponent(
+      "subdir",
+      isDirectory: true
+    )
+    try FileManager.default.createDirectory(
+      at: uncanonicalSubdir,
+      withIntermediateDirectories: true
+    )
+    defer {
+      VideoMergeEngine.evictCachedMediaAnalysis(for: uncanonicalTmpRoot)
+      try? FileManager.default.removeItem(at: uncanonicalTmpRoot)
+    }
+
+    let resolvedSystemTmpPath = URL(fileURLWithPath: "/tmp").resolvingSymlinksInPath().path
+    let expectedCanonicalRootPath = "\(resolvedSystemTmpPath)/\(uniqueRootName)"
+
+    let uncanonicalClipAURL = uncanonicalSubdir.appendingPathComponent("clip_a.mov")
+    let uncanonicalClipBURL = uncanonicalSubdir.appendingPathComponent("clip_b.mov")
+    try await Self.writeSyntheticVideo(
+      to: uncanonicalClipAURL,
+      durationSeconds: 2.0,
+      loudRange: 0.4...1.6
+    )
+    try await Self.writeSyntheticVideo(
+      to: uncanonicalClipBURL,
+      durationSeconds: 2.0,
+      loudRange: nil
+    )
+
+    let resolvedStampA = try #require(StagedMediaFileStamp.resolve(for: uncanonicalClipAURL))
+    #expect(
+      resolvedStampA.canonicalPath
+        == "\(expectedCanonicalRootPath)/nested/subdir/clip_a.mov"
+    )
+    if resolvedSystemTmpPath == "/private/tmp" {
+      #expect(resolvedStampA.canonicalPath.hasPrefix("/private/tmp/") == true)
+    }
+
+    let clips = [
+      ClipItem(
+        fileURL: uncanonicalClipAURL,
+        duration: 2.0,
+        naturalSize: CGSize(width: 160, height: 160)
+      ),
+      ClipItem(
+        fileURL: uncanonicalClipBURL,
+        duration: 2.0,
+        naturalSize: CGSize(width: 160, height: 160)
+      ),
+    ]
+    let engine = VideoMergeEngine()
+    _ = try await engine.makePreviewComposition(
+      clips: clips,
+      configuration: MergeConfiguration(
+        backgroundMusic: .builtIn(.warmAcoustic)
+      )
+    )
+
+    #expect(VideoMergeEngine.baseTrackCacheStats(for: uncanonicalTmpRoot).entryCount == 2)
+    #expect(VideoMergeEngine.loudnessCacheStats(for: uncanonicalTmpRoot).entryCount == 2)
+    #expect(BackgroundMusicVocalDetector.cacheStats(for: uncanonicalTmpRoot).entryCount == 2)
+
+    // 1. Delete the ENTIRE `/tmp/montage-canon-<UUID>` tree so `clip_a.mov`, `subdir/`, `nested/`,
+    //    and `montage-canon-<UUID>/` are all gone before `canonicalPath` and eviction run!
+    try FileManager.default.removeItem(at: uncanonicalTmpRoot)
+    #expect(FileManager.default.fileExists(atPath: uncanonicalTmpRoot.path) == false)
+
+    let postDeleteCanonicalClipA = StagedMediaFileStamp.canonicalPath(for: uncanonicalClipAURL)
+    #expect(postDeleteCanonicalClipA == resolvedStampA.canonicalPath)
+
+    // Evicting `uncanonicalClipAURL` via `/tmp/.../nested/subdir/clip_a.mov` removes Clip A across
+    // all 3 media caches while keeping Clip B.
+    VideoMergeEngine.evictCachedMediaAnalysis(for: uncanonicalClipAURL)
+    #expect(VideoMergeEngine.baseTrackCacheStats(for: uncanonicalTmpRoot).entryCount == 1)
+    #expect(VideoMergeEngine.loudnessCacheStats(for: uncanonicalTmpRoot).entryCount == 1)
+    #expect(BackgroundMusicVocalDetector.cacheStats(for: uncanonicalTmpRoot).entryCount == 1)
+
+    // Evicting via the already-unlinked intermediate `/tmp/.../nested` directory clears Clip B too.
+    VideoMergeEngine.evictCachedMediaAnalysis(for: uncanonicalNestedDir)
+    #expect(VideoMergeEngine.baseTrackCacheStats(for: uncanonicalTmpRoot).entryCount == 0)
+    #expect(VideoMergeEngine.loudnessCacheStats(for: uncanonicalTmpRoot).entryCount == 0)
+    #expect(BackgroundMusicVocalDetector.cacheStats(for: uncanonicalTmpRoot).entryCount == 0)
+
+    // 2. Explicit custom directory symlink (`symlink_mount -> real_storage`) with unlinked nested
+    //    session subdirectories resolves through both `/tmp` and `symlink_mount`.
+    let symlinkWorkspace = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "montage-symlink-ws-\(UUID().uuidString)",
+      isDirectory: true
+    )
+    let realStorageDir = symlinkWorkspace.appendingPathComponent("real_storage", isDirectory: true)
+    let symlinkMountURL = symlinkWorkspace.appendingPathComponent("symlink_mount", isDirectory: true)
+    try FileManager.default.createDirectory(at: realStorageDir, withIntermediateDirectories: true)
+    defer {
+      VideoMergeEngine.evictCachedMediaAnalysis(for: realStorageDir)
+      try? FileManager.default.removeItem(at: symlinkWorkspace)
+    }
+
+    try FileManager.default.createSymbolicLink(
+      at: symlinkMountURL,
+      withDestinationURL: realStorageDir
+    )
+    let symlinkNestedDir = symlinkMountURL
+      .appendingPathComponent("session-1", isDirectory: true)
+      .appendingPathComponent("clips", isDirectory: true)
+    try FileManager.default.createDirectory(at: symlinkNestedDir, withIntermediateDirectories: true)
+
+    let symlinkClipURL = symlinkNestedDir.appendingPathComponent("via_link.mov")
+    try await Self.writeSyntheticVideo(
+      to: symlinkClipURL,
+      durationSeconds: 1.5,
+      loudRange: 0.2...1.0
+    )
+    let resolvedSymlinkStamp = try #require(StagedMediaFileStamp.resolve(for: symlinkClipURL))
+    #expect(resolvedSymlinkStamp.canonicalPath.contains("/real_storage/session-1/clips/via_link.mov"))
+
+    let symlinkAsset = AVURLAsset(url: symlinkClipURL)
+    let symlinkAudioTrack = try #require(
+      try await symlinkAsset.loadTracks(withMediaType: .audio).first
+    )
+    let symlinkRange = CMTimeRange(
+      start: .zero,
+      duration: CMTime(seconds: 1.5, preferredTimescale: 600)
+    )
+    _ = try await BackgroundMusicVocalDetector.detectVocalActiveBins(
+      for: [
+        BackgroundMusicVocalDetector.ClipAudioInput(
+          asset: symlinkAsset,
+          audioTrack: symlinkAudioTrack,
+          sourceTimeRange: symlinkRange,
+          scaledSegments: nil,
+          timelineRange: symlinkRange,
+          linearGain: 1.0
+        ),
+      ],
+      totalDuration: 1.5,
+      useCache: true
+    )
+    #expect(BackgroundMusicVocalDetector.cacheStats(for: realStorageDir).entryCount == 1)
+
+    // Remove `session-1` under `real_storage`, then evict via `symlink_mount/session-1/clips/via_link.mov`.
+    try FileManager.default.removeItem(
+      at: realStorageDir.appendingPathComponent("session-1", isDirectory: true)
+    )
+    #expect(
+      StagedMediaFileStamp.canonicalPath(for: symlinkClipURL) == resolvedSymlinkStamp.canonicalPath
+    )
+    VideoMergeEngine.evictCachedMediaAnalysis(for: symlinkClipURL)
+    #expect(BackgroundMusicVocalDetector.cacheStats(for: realStorageDir).entryCount == 0)
+
+    // 3. Synthetic nonexistent root component terminates cleanly at `/`.
+    let syntheticMissingRootURL = URL(
+      fileURLWithPath: "/nonexistent-montage-root-\(UUID().uuidString)/alpha/beta/clip.mov"
+    )
+    let syntheticCanonical = StagedMediaFileStamp.canonicalPath(for: syntheticMissingRootURL)
+    #expect(syntheticCanonical.hasSuffix("/alpha/beta/clip.mov") == true)
+  }
+
   // MARK: - Helpers
 
   private static func expectStrictlyNonOverlapping(_ ramps: [BackgroundMusicDuckingPlanner.VolumeRampSegment]) {

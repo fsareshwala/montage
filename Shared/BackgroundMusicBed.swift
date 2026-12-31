@@ -946,13 +946,29 @@ nonisolated struct StagedMediaFileStamp: Hashable, Sendable {
   let inode: UInt64
 
   static func canonicalPath(for fileURL: URL) -> String {
-    let standardized = fileURL.standardizedFileURL
-    if FileManager.default.fileExists(atPath: standardized.path) {
-      return standardized.resolvingSymlinksInPath().path
+    var current = fileURL.standardizedFileURL
+    var trailingComponents: [String] = []
+    while !FileManager.default.fileExists(atPath: current.path) {
+      let component = current.lastPathComponent
+      if current.path == "/" || current.path.isEmpty || component.isEmpty || component == "/" {
+        break
+      }
+
+      let parent = current.deletingLastPathComponent().standardizedFileURL
+      if parent.path == current.path {
+        break
+      }
+
+      trailingComponents.append(component)
+      current = parent
     }
 
-    let parentResolved = standardized.deletingLastPathComponent().resolvingSymlinksInPath()
-    return parentResolved.appendingPathComponent(standardized.lastPathComponent).path
+    var resolved = current.resolvingSymlinksInPath()
+    for component in trailingComponents.reversed() {
+      resolved.appendPathComponent(component)
+    }
+
+    return resolved.standardizedFileURL.path
   }
 
   static func resolve(for fileURL: URL) -> StagedMediaFileStamp? {
