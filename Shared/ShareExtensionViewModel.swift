@@ -1090,7 +1090,9 @@ final class ShareExtensionViewModel: ObservableObject {
     }
 
     errorMessage = nil
-    if highlightModeForMerge.isEnabled, !updatedClip.hasManualTrimOverride {
+    if updatedClip.hasManualTrimOverride {
+      analyzingHighlightClipIDs.remove(id)
+    } else if highlightModeForMerge.isEnabled {
       _ = scheduleHighlightAnalysisIfNeeded(for: highlightModeForMerge)
     }
 
@@ -1197,6 +1199,10 @@ final class ShareExtensionViewModel: ObservableObject {
     }
 
     errorMessage = nil
+    if updatedClip.hasManualTrimOverride {
+      analyzingHighlightClipIDs.remove(id)
+    }
+
     if highlightModeForMerge.isEnabled,
       !updatedClip.hasManualTrimOverride || didChangeSpeed
     {
@@ -1897,7 +1903,7 @@ final class ShareExtensionViewModel: ObservableObject {
         let clipSourceTarget = mode.sourceTargetDuration(for: clip.playbackSpeed) ?? targetDuration
         if clip.untrimmedDuration <= clipSourceTarget + ClipTrimRange.boundaryTolerance {
           immediateTrims[clip.id] = .some(nil)
-        } else if clip.suppressesHighlightTrim {
+        } else if clip.hasManualTrimOverride {
           if let cached = highlightProfilesByClipID[clip.id],
             abs(cached.untrimmedDuration - clip.untrimmedDuration) <= 0.1
           {
@@ -1944,6 +1950,13 @@ final class ShareExtensionViewModel: ObservableObject {
         guard let self, !Task.isCancelled, !self.hasFinalizedSession, self.activeHighlightToken == token
         else {
           return
+        }
+
+        if let queuedClip = self.clipState.clips.first(where: { $0.id == clip.id }),
+          queuedClip.hasManualTrimOverride
+        {
+          self.analyzingHighlightClipIDs.remove(clip.id)
+          continue
         }
 
         let profile = await analyzer.analyzeClipProfile(for: clip)

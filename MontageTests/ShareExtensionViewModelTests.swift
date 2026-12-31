@@ -4473,6 +4473,103 @@ struct ClipListSnapshotStateTests {
         == "Removed by Auto-Trim"
     )
   }
+
+  @Test("Enabling Highlight Mode skips uncached analysis on boundary-trimmed manual clips without disabling Save, and analyzes once manual trim is reset")
+  func enablingHighlightModeSkipsUncachedBoundaryTrimmedManualClipsUntilReset() async throws {
+    let suiteName =
+      "com.sareshwala.faraaz.montage.tests.manual-trim-highlight-skip.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defaults.removePersistentDomain(forName: suiteName)
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let settings = AppSettings(defaults: defaults)
+    settings.highlightMode = .off
+    settings.autoTrimEnabled = false
+
+    let clip1 = makeClip(name: "clip1", duration: 20.0, size: CGSize(width: 1080, height: 1920))
+    let clip2 = makeClip(name: "clip2", duration: 18.0, size: CGSize(width: 1080, height: 1920))
+
+    let profile1 = ClipHighlightProfile(
+      untrimmedDuration: 20.0,
+      binScores: Array(repeating: 0.1, count: 16)
+        + Array(repeating: 0.95, count: 8)
+        + Array(repeating: 0.1, count: 16)
+    )
+    let profile2 = ClipHighlightProfile(
+      untrimmedDuration: 18.0,
+      binScores: Array(repeating: 0.1, count: 14)
+        + Array(repeating: 0.95, count: 8)
+        + Array(repeating: 0.1, count: 14)
+    )
+    let gatedAnalyzer = GatedHighlightAnalyzer(
+      profilesByClipID: [
+        clip1.id: profile1,
+        clip2.id: profile2,
+      ]
+    )
+
+    let vm = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: MockVideoMergeEngine(initialClips: [clip1, clip2]),
+      highlightAnalyzer: gatedAnalyzer,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+    await vm.loadSharedClips()
+
+    // Apply boundary-cutting manual trims (isManuallyTrimmed == true, suppressesHighlightTrim == false)
+    // before Highlight Mode is ever turned on so neither clip has a cached highlight profile.
+    vm.applyManualTrim(ClipTrimRange(start: 1.0, end: 5.0), forClipWithID: clip1.id)
+    vm.applyManualTrim(ClipTrimRange(start: 2.0, end: 7.0), forClipWithID: clip2.id)
+    #expect(vm.clipState.clips[0].isManuallyTrimmed == true)
+    #expect(vm.clipState.clips[0].suppressesHighlightTrim == false)
+    #expect(vm.clipState.clips[0].hasManualTrimOverride == true)
+    #expect(vm.clipState.clips[1].isManuallyTrimmed == true)
+    #expect(vm.clipState.clips[1].suppressesHighlightTrim == false)
+    #expect(vm.clipState.clips[1].hasManualTrimOverride == true)
+
+    // Enabling Highlight Mode must not trigger background analysis or disable Merge and Save.
+    let task = vm.setHighlightModeForMerge(.threeSeconds)
+    #expect(task == nil)
+    #expect(vm.highlightModeForMerge == .threeSeconds)
+    #expect(vm.isAnalyzingHighlights == false)
+    #expect(vm.analyzingHighlightClipIDs.isEmpty)
+    #expect(vm.canSave == true)
+    #expect(gatedAnalyzer.hasStartedAnalysis(of: clip1.id) == false)
+    #expect(gatedAnalyzer.hasStartedAnalysis(of: clip2.id) == false)
+    #expect(abs(vm.clipState.clips[0].duration - 4.0) <= 0.01)
+    #expect(abs(vm.clipState.clips[1].duration - 5.0) <= 0.01)
+
+    // Resetting manual trim on clip1 schedules analysis only for clip1 while keeping clip2 untouched.
+    vm.resetManualTrim(forClipWithID: clip1.id)
+    await gatedAnalyzer.waitForStartedAnalysis(of: clip1.id)
+    #expect(vm.isAnalyzingHighlights == true)
+    #expect(vm.analyzingHighlightClipIDs == Set([clip1.id]))
+    #expect(vm.canSave == false)
+    #expect(gatedAnalyzer.hasStartedAnalysis(of: clip2.id) == false)
+
+    gatedAnalyzer.resumeAnalysis(of: clip1.id)
+    for _ in 0..<40 {
+      if !vm.isAnalyzingHighlights {
+        break
+      }
+
+      try? await Task.sleep(for: .milliseconds(10))
+    }
+
+    #expect(vm.isAnalyzingHighlights == false)
+    #expect(vm.analyzingHighlightClipIDs.isEmpty)
+    #expect(vm.canSave == true)
+    #expect(vm.clipState.clips[0].isHighlightTrimmed == true)
+    #expect(abs(vm.clipState.clips[0].duration - 3.0) <= 0.01)
+    #expect(vm.clipState.clips[1].isManuallyTrimmed == true)
+    #expect(abs(vm.clipState.clips[1].duration - 5.0) <= 0.01)
+    #expect(gatedAnalyzer.hasStartedAnalysis(of: clip2.id) == false)
+  }
 }
 
 private nonisolated final class GatedHighlightAnalyzer: HighlightWindowAnalyzing, @unchecked Sendable
@@ -4548,6 +4645,16 @@ private nonisolated final class GatedHighlightAnalyzer: HighlightWindowAnalyzing
       return resumeGates.removeValue(forKey: clipID)
     }
     _ = gate?.tryResume(didSucceed: true)
+  }
+
+  func hasStartedAnalysis(of clipID: UUID) -> Bool {
+    return lock.withLock {
+      if startedClipIDs.contains(clipID) {
+        return true
+      } else {
+        return false
+      }
+    }
   }
 }
 
