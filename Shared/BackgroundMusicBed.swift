@@ -960,7 +960,15 @@ public nonisolated enum BackgroundMusicVocalDetector {
       return
     }
 
-    let sourceDuration = min(maxClipAnalysisDuration, max(0, clip.sourceTimeRange.duration.seconds))
+    let keptPlaybackDuration = timelineEnd - timelineStart
+    let keptSourceLimit = Self.sourceOffset(
+      forPlaybackOffset: keptPlaybackDuration,
+      scaledSegments: clip.scaledSegments
+    )
+    let sourceDuration = min(
+      maxClipAnalysisDuration,
+      min(max(0, clip.sourceTimeRange.duration.seconds), keptSourceLimit)
+    )
     guard sourceDuration > 0.05 else {
       return
     }
@@ -1036,50 +1044,66 @@ public nonisolated enum BackgroundMusicVocalDetector {
     chunkBuffer.reserveCapacity(chunkSampleCount)
     var totalFramesProcessed: AVAudioFramePosition = 0
     let gainScale = Double(max(0.0, min(1.0, clip.linearGain)))
+    let maxSourceFrames = AVAudioFramePosition(
+      max(1, Int64(ceil(sourceDuration * audioSampleRate)))
+    )
 
     let processChunk: ([Float], AVAudioFramePosition) -> Void = { samples, startFrame in
       guard !samples.isEmpty else {
         return
       }
 
+      var validSampleCount = 0
       var sampleOffset = 0
       while sampleOffset < samples.count {
         let frameIndex = startFrame + AVAudioFramePosition(sampleOffset)
         let sourceSeconds = Double(frameIndex) / audioSampleRate
+        guard sourceSeconds < sourceDuration else {
+          break
+        }
+
         let playbackOffset = Self.playbackOffset(
           forSourceSeconds: sourceSeconds,
           scaledSegments: clip.scaledSegments
         )
         let timelineSeconds = timelineStart + playbackOffset
-        if timelineSeconds <= timelineEnd {
-          let binIndex = min(
-            binCount - 1,
-            max(0, Int(floor(timelineSeconds / BackgroundMusicDuckingPlanner.binDuration)))
-          )
-          let remaining = samples.count - sampleOffset
-          let take = min(remaining, 512)
-          var sumSquares = 0.0
-          for local in 0..<take {
-            let scaled = Double(samples[sampleOffset + local]) * gainScale
-            sumSquares += scaled * scaled
-          }
-
-          rmsSums[binIndex] += sumSquares
-          rmsCounts[binIndex] += take
+        guard timelineSeconds < timelineEnd else {
+          break
         }
 
-        sampleOffset += 512
+        let binIndex = min(
+          binCount - 1,
+          max(0, Int(floor(timelineSeconds / BackgroundMusicDuckingPlanner.binDuration)))
+        )
+        let remaining = samples.count - sampleOffset
+        let remainingBeforeCap = Int(
+          max(
+            1,
+            Int64(ceil((sourceDuration - sourceSeconds) * audioSampleRate))
+          )
+        )
+        let take = min(remaining, min(512, remainingBeforeCap))
+        var sumSquares = 0.0
+        for local in 0..<take {
+          let scaled = Double(samples[sampleOffset + local]) * gainScale
+          sumSquares += scaled * scaled
+        }
+
+        rmsSums[binIndex] += sumSquares
+        rmsCounts[binIndex] += take
+        sampleOffset += take
+        validSampleCount = sampleOffset
       }
 
-      if hasSoundRequest {
-        let frameCount = AVAudioFrameCount(samples.count)
+      if hasSoundRequest && validSampleCount > 0 {
+        let frameCount = AVAudioFrameCount(validSampleCount)
         if let pcmBuffer = AVAudioPCMBuffer(pcmFormat: analysisFormat, frameCapacity: frameCount),
           let channelData = pcmBuffer.floatChannelData?[0]
         {
           pcmBuffer.frameLength = frameCount
           samples.withUnsafeBufferPointer { pointer in
             if let base = pointer.baseAddress {
-              channelData.update(from: base, count: samples.count)
+              channelData.update(from: base, count: validSampleCount)
             }
           }
           analyzer.analyze(pcmBuffer, atAudioFramePosition: startFrame)
@@ -1118,11 +1142,19 @@ public nonisolated enum BackgroundMusicVocalDetector {
           }
 
           let floatCount = length / MemoryLayout<Float>.size
+          var reachedSourceCap = false
           dataPointer.withMemoryRebound(to: Float.self, capacity: floatCount) { floatPointer in
             var index = 0
             while index < floatCount {
+              let queuedFrames = totalFramesProcessed + AVAudioFramePosition(chunkBuffer.count)
+              let remainingAllowed = Int(max(0, maxSourceFrames - queuedFrames))
+              if remainingAllowed == 0 {
+                reachedSourceCap = true
+                break
+              }
+
               let needed = chunkSampleCount - chunkBuffer.count
-              let available = floatCount - index
+              let available = min(floatCount - index, remainingAllowed)
               let copyCount = min(needed, available)
               let slice = UnsafeBufferPointer(
                 start: floatPointer.advanced(by: index),
@@ -1139,7 +1171,11 @@ public nonisolated enum BackgroundMusicVocalDetector {
             }
           }
 
-          return true
+          if reachedSourceCap {
+            return false
+          } else {
+            return true
+          }
         }
 
         if !didRead {
@@ -1191,9 +1227,39 @@ public nonisolated enum BackgroundMusicVocalDetector {
 
     return TimeScaledSegment.targetOffset(forSourceOffset: sourceSeconds, in: scaledSegments)
   }
+
+  private static func sourceOffset(
+    forPlaybackOffset playbackOffset: TimeInterval,
+    scaledSegments: [TimeScaledSegment]?
+  ) -> TimeInterval {
+    let clampedPlayback = max(0, playbackOffset)
+    guard let scaledSegments, !scaledSegments.isEmpty else {
+      return clampedPlayback
+    }
+
+    var sourceCursor: TimeInterval = 0
+    var targetCursor: TimeInterval = 0
+    for segment in scaledSegments {
+      let segmentSource = max(0, segment.sourceRange.duration.seconds)
+      let segmentTarget = max(0, segment.targetDuration.seconds)
+      guard segmentSource > 0, segmentTarget > 0 else {
+        continue
+      }
+
+      if clampedPlayback <= targetCursor + segmentTarget {
+        let fraction = max(0, min(1, (clampedPlayback - targetCursor) / segmentTarget))
+        return sourceCursor + (segmentSource * fraction)
+      }
+
+      sourceCursor += segmentSource
+      targetCursor += segmentTarget
+    }
+
+    return sourceCursor
+  }
 }
 
-private nonisolated final class VocalDuckingSoundObserver: NSObject, SNResultsObserving,
+nonisolated final class VocalDuckingSoundObserver: NSObject, SNResultsObserving,
   @unchecked Sendable
 {
   private let lock = NSLock()
@@ -1233,8 +1299,15 @@ private nonisolated final class VocalDuckingSoundObserver: NSObject, SNResultsOb
     }
 
     let range = classificationResult.timeRange
-    let startSource = max(0, range.start.seconds)
-    let endSource = max(startSource, range.end.seconds)
+    recordVocalSourceRange(
+      startSource: range.start.seconds,
+      endSource: range.end.seconds
+    )
+  }
+
+  func recordVocalSourceRange(startSource rawStart: TimeInterval, endSource rawEnd: TimeInterval) {
+    let startSource = max(0, rawStart)
+    let endSource = max(startSource, rawEnd)
     let startPlayback = BackgroundMusicVocalDetector.playbackOffset(
       forSourceSeconds: startSource,
       scaledSegments: scaledSegments
@@ -1246,9 +1319,15 @@ private nonisolated final class VocalDuckingSoundObserver: NSObject, SNResultsOb
         scaledSegments: scaledSegments
       )
     )
-    let outputStart = min(timelineEnd, timelineStart + startPlayback)
-    let outputEnd = min(timelineEnd, max(outputStart, timelineStart + endPlayback))
-    guard outputEnd >= timelineStart else {
+    let rawOutputStart = timelineStart + startPlayback
+    let rawOutputEnd = max(rawOutputStart, timelineStart + endPlayback)
+    guard rawOutputStart < timelineEnd, rawOutputEnd > timelineStart else {
+      return
+    }
+
+    let outputStart = max(timelineStart, rawOutputStart)
+    let outputEnd = min(timelineEnd, rawOutputEnd)
+    guard outputEnd > outputStart, outputEnd > timelineStart else {
       return
     }
 

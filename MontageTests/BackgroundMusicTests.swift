@@ -217,6 +217,150 @@ struct BackgroundMusicTests {
     #expect(abs(builtInDuration - 8.0) <= 0.15)
   }
 
+  @Test("Vocal detector and Auto-Trim ignore discarded post-cut audio and speech on non-0.25s cut boundaries")
+  func vocalDetectorAndAutoTrimIgnorePostCutAudioAndSpeechOnNonAlignedCutBoundary() async throws {
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("montage-music-postcut-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer {
+      try? FileManager.default.removeItem(at: tempDir)
+    }
+
+    // 1. Direct non-0.25s cut boundary (5.10s -> 21 bins, bin 20 covers 5.00...5.10s):
+    // Audio is completely silent before 5.10s and blasts full-scale from 5.10s...9.00s.
+    let postCutLoudURL = tempDir.appendingPathComponent("post_cut_loud.mov")
+    try await Self.writeSyntheticVideo(
+      to: postCutLoudURL,
+      durationSeconds: 9.0,
+      loudRange: 5.10...9.00
+    )
+
+    let asset = AVURLAsset(url: postCutLoudURL)
+    let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+    #expect(!audioTracks.isEmpty)
+
+    let unclampedInput = BackgroundMusicVocalDetector.ClipAudioInput(
+      asset: asset,
+      audioTrack: audioTracks[0],
+      sourceTimeRange: CMTimeRange(
+        start: .zero,
+        duration: CMTime(seconds: 9.0, preferredTimescale: 600)
+      ),
+      scaledSegments: nil,
+      timelineRange: CMTimeRange(
+        start: .zero,
+        duration: CMTime(seconds: 9.0, preferredTimescale: 600)
+      ),
+      linearGain: 1.0
+    )
+    let binsAtNonAlignedCut = try await BackgroundMusicVocalDetector.detectVocalActiveBins(
+      for: [unclampedInput],
+      totalDuration: 5.10
+    )
+    #expect(binsAtNonAlignedCut.count == 21)
+    #expect(
+      binsAtNonAlignedCut.allSatisfy { flag in
+        if flag {
+          return false
+        } else {
+          return true
+        }
+      }
+    )
+
+    // 2. VocalDuckingSoundObserver boundary check on non-0.25s timelineEnd (5.10s, 21 bins):
+    // Speech occurring at or strictly after 5.10s must not set bin 20 (5.00...5.10s).
+    let observer = VocalDuckingSoundObserver(
+      binCount: 21,
+      timelineStart: 0.0,
+      timelineEnd: 5.10,
+      scaledSegments: nil
+    )
+    observer.recordVocalSourceRange(startSource: 5.10, endSource: 5.85)
+    observer.recordVocalSourceRange(startSource: 5.25, endSource: 6.00)
+    #expect(
+      observer.snapshotFlags().allSatisfy { flag in
+        if flag {
+          return false
+        } else {
+          return true
+        }
+      }
+    )
+
+    // Speech overlapping 4.95...5.40s before the 5.10s cut legitimately marks bins 19 and 20.
+    observer.recordVocalSourceRange(startSource: 4.95, endSource: 5.40)
+    let postOverlapFlags = observer.snapshotFlags()
+    #expect(postOverlapFlags[19] == true)
+    #expect(postOverlapFlags[20] == true)
+
+    // 3. End-to-end 5s Auto-Trim composition (2.10s silent clip 1 + 7.0s clip 2 = 9.10s total, cut
+    // to 5.0s at 2.90s into clip 2, where clip 2 blasts loud audio strictly after 2.90s): exported
+    // music bed must remain unducked (never dropping to duckedVolume 0.065).
+    let clip1URL = tempDir.appendingPathComponent("prefix_2_1s.mov")
+    let clip2URL = tempDir.appendingPathComponent("tail_cut_at_2_9s.mov")
+    let customBedURL = tempDir.appendingPathComponent("steady_bed.wav")
+    try await Self.writeSyntheticVideo(to: clip1URL, durationSeconds: 2.1, loudRange: nil)
+    try await Self.writeSyntheticVideo(
+      to: clip2URL,
+      durationSeconds: 7.0,
+      loudRange: 2.90...7.00
+    )
+
+    let bedSampleRate = 32_000
+    let bedSamples = (0..<(bedSampleRate * 2)).map { index -> Float in
+      let t = Double(index) / Double(bedSampleRate)
+      return Float(0.75 * sin(2.0 * .pi * 220.0 * t))
+    }
+    let bedData = BackgroundMusicLibrary.encodeWavePCM16(
+      samples: bedSamples,
+      sampleRate: bedSampleRate
+    )
+    try bedData.write(to: customBedURL, options: [.atomic])
+
+    let clip1 = ClipItem(
+      fileURL: clip1URL,
+      duration: 2.1,
+      naturalSize: CGSize(width: 160, height: 160)
+    )
+    let clip2 = ClipItem(
+      fileURL: clip2URL,
+      duration: 7.0,
+      naturalSize: CGSize(width: 160, height: 160)
+    )
+    let autoTrimMusicConfig = MergeConfiguration(
+      autoTrimEnabled: true,
+      autoTrimInterval: .fiveSeconds,
+      backgroundMusic: .customFile(url: customBedURL, displayName: "Steady Bed")
+    )
+    let engine = VideoMergeEngine()
+    let exportedAutoTrimURL = tempDir.appendingPathComponent("autotrim_postcut_music.mov")
+    let outDuration = try await engine.mergeToFile(
+      clips: [clip1, clip2],
+      configuration: autoTrimMusicConfig,
+      outputURL: exportedAutoTrimURL
+    )
+    #expect(abs(outDuration - 5.0) <= 0.15)
+
+    // Between 2.5s and 3.4s (right before the 1.5s end fade-out starting at 3.5s), the constant bed
+    // must stay at unducked foreground level (~0.22 * 0.5 = 0.11) rather than ducking (~0.065 * 0.5 = 0.0325).
+    let exportedAsset = AVURLAsset(url: exportedAutoTrimURL)
+    let exportedTracks = try await exportedAsset.loadTracks(withMediaType: .audio)
+    #expect(!exportedTracks.isEmpty)
+    let mergedSamples = try Self.readMonoFloatSamples(
+      from: exportedAsset,
+      audioTrack: exportedTracks[0],
+      sampleRate: 16_000
+    )
+    let preCutBedRMS = Self.rmsLevel(
+      of: mergedSamples,
+      startSeconds: 2.6,
+      endSeconds: 3.3,
+      sampleRate: 16_000
+    )
+    #expect(preCutBedRMS > 0.07)
+  }
+
   // MARK: - Helpers
 
   private static func expectStrictlyNonOverlapping(_ ramps: [BackgroundMusicDuckingPlanner.VolumeRampSegment]) {

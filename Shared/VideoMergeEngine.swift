@@ -2150,10 +2150,38 @@ public actor VideoMergeEngine {
       cursor = CMTimeAdd(cursor, sliceDuration)
     }
 
+    let totalSeconds = max(0, targetEnd.seconds)
     var foregroundAudioInputs: [BackgroundMusicVocalDetector.ClipAudioInput] = []
     for index in trackInfos.indices where includedClipIndices.contains(index) {
       let info = trackInfos[index]
       guard let audioTrack = info.audioTrack, index < clipTimelineRanges.count else {
+        continue
+      }
+
+      let rawTimelineRange = clipTimelineRanges[index]
+      let spanStart = max(0, rawTimelineRange.start.seconds)
+      let spanEnd = max(spanStart, rawTimelineRange.end.seconds)
+      let spanDuration = spanEnd - spanStart
+      let keptTargetSeconds = max(0, min(spanEnd, totalSeconds) - spanStart)
+      guard keptTargetSeconds > MergeConfiguration.autoTrimTolerance else {
+        continue
+      }
+
+      let clampedSourceRange: CMTimeRange
+      let clampedTimelineRange: CMTimeRange
+      if keptTargetSeconds >= spanDuration - MergeConfiguration.autoTrimTolerance {
+        clampedSourceRange = info.videoTimeRange
+        clampedTimelineRange = rawTimelineRange
+      } else if let partialSourceRange = Self.keptSourceTimeRange(
+        for: info,
+        keptTargetSeconds: keptTargetSeconds
+      ) {
+        clampedSourceRange = partialSourceRange
+        clampedTimelineRange = CMTimeRange(
+          start: rawTimelineRange.start,
+          end: CMTimeMinimum(rawTimelineRange.end, targetEnd)
+        )
+      } else {
         continue
       }
 
@@ -2168,15 +2196,14 @@ public actor VideoMergeEngine {
         BackgroundMusicVocalDetector.ClipAudioInput(
           asset: info.asset,
           audioTrack: audioTrack,
-          sourceTimeRange: info.videoTimeRange,
+          sourceTimeRange: clampedSourceRange,
           scaledSegments: info.scaledSegments,
-          timelineRange: clipTimelineRanges[index],
+          timelineRange: clampedTimelineRange,
           linearGain: gain
         )
       )
     }
 
-    let totalSeconds = max(0, targetEnd.seconds)
     let rawVocalBins: [Bool]
     if foregroundAudioInputs.isEmpty {
       rawVocalBins = []
