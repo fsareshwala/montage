@@ -7460,6 +7460,72 @@ extension MediaPipelineTests.VideoMergeEngineTests {
       ) == true
     )
     #expect(BlurredFillVideoCompositor.isOpaquePixelFormat(kCVPixelFormatType_32BGRA) == false)
+    #expect(BlurredFillVideoCompositor.isOpaquePixelFormat(kCVPixelFormatType_64RGBAHalf) == false)
+
+    let hdRenderRect = CGRect(x: 0, y: 0, width: 1080, height: 1920)
+    let subpixelRoundedHDRect = CGRect(
+      x: 0.0001,
+      y: 0.0001,
+      width: 1079.9998,
+      height: 1919.9998
+    )
+    let oddCenteredHDRect = CGRect(x: 0, y: 0.5, width: 1080, height: 1919)
+    let letterboxedRect = CGRect(x: 0, y: 70, width: 240, height: 180)
+
+    #expect(
+      BlurredFillVideoCompositor.resolvedForegroundBounds(
+        rawForegroundBounds: subpixelRoundedHDRect,
+        renderRect: hdRenderRect
+      ) == hdRenderRect
+    )
+    #expect(
+      BlurredFillVideoCompositor.resolvedForegroundBounds(
+        rawForegroundBounds: oddCenteredHDRect,
+        renderRect: hdRenderRect
+      ) == oddCenteredHDRect
+    )
+    #expect(
+      BlurredFillVideoCompositor.shouldSkipBlackCanvasComposite(
+        sourcePixelFormat: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        foregroundExtent: hdRenderRect,
+        renderRect: hdRenderRect
+      ) == true
+    )
+    #expect(
+      BlurredFillVideoCompositor.shouldSkipBlackCanvasComposite(
+        sourcePixelFormat: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+        foregroundExtent: subpixelRoundedHDRect,
+        renderRect: hdRenderRect
+      ) == true
+    )
+    #expect(
+      BlurredFillVideoCompositor.shouldSkipBlackCanvasComposite(
+        sourcePixelFormat: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        foregroundExtent: oddCenteredHDRect,
+        renderRect: hdRenderRect
+      ) == false
+    )
+    #expect(
+      BlurredFillVideoCompositor.shouldSkipBlackCanvasComposite(
+        sourcePixelFormat: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+        foregroundExtent: letterboxedRect,
+        renderRect: renderRect
+      ) == false
+    )
+    #expect(
+      BlurredFillVideoCompositor.shouldSkipBlackCanvasComposite(
+        sourcePixelFormat: kCVPixelFormatType_32BGRA,
+        foregroundExtent: hdRenderRect,
+        renderRect: hdRenderRect
+      ) == false
+    )
+    #expect(
+      BlurredFillVideoCompositor.shouldSkipBlackCanvasComposite(
+        sourcePixelFormat: kCVPixelFormatType_64RGBAHalf,
+        foregroundExtent: hdRenderRect,
+        renderRect: hdRenderRect
+      ) == false
+    )
 
     let opaqueYUVBuffer = try Self.makeSolidNV12FullRangeBuffer(
       width: 240,
@@ -7467,6 +7533,21 @@ extension MediaPipelineTests.VideoMergeEngineTests {
       lumaY: 160,
       cb: 60,
       cr: 50
+    )
+    let opaque420vBuffer = try Self.makeSolidNV12FullRangeBuffer(
+      width: 240,
+      height: 320,
+      lumaY: 160,
+      cb: 60,
+      cr: 50,
+      pixelFormat: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+    )
+    let opaque10BitX420Buffer = try Self.makeSolidP010VideoRangeBuffer(
+      width: 240,
+      height: 320,
+      luma10Bit: 640,
+      cb10Bit: 240,
+      cr10Bit: 200
     )
     let fullFrameLayer = BlurredFillLayerSpec(
       trackID: sharedTrackID,
@@ -7482,7 +7563,29 @@ extension MediaPipelineTests.VideoMergeEngineTests {
       outputSize: outputSize,
       renderRect: renderRect
     )
+    let opaque420vRendered = compositor.renderClipCard(
+      for: fullFrameLayer,
+      sourceBuffer: opaque420vBuffer,
+      compositionTime: .zero,
+      colorSpace: .sdrBT709,
+      outputSize: outputSize,
+      renderRect: renderRect
+    )
+    let opaque10BitRendered = compositor.renderClipCard(
+      for: fullFrameLayer,
+      sourceBuffer: opaque10BitX420Buffer,
+      compositionTime: .zero,
+      colorSpace: .sdrBT709,
+      outputSize: outputSize,
+      renderRect: renderRect
+    )
     #expect(opaqueRendered.extent == renderRect)
+    #expect(opaque420vRendered.extent == renderRect)
+    #expect(opaque10BitRendered.extent == renderRect)
+    #expect(Self.containsSourceOverCompositeNode(opaqueRendered) == false)
+    #expect(Self.containsSourceOverCompositeNode(opaque420vRendered) == false)
+    #expect(Self.containsSourceOverCompositeNode(opaque10BitRendered) == false)
+
     let cornerSample = try Self.rasterizeAndSampleRGB(
       opaqueRendered,
       bounds: renderRect,
@@ -7497,6 +7600,177 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     )
     #expect(centerSample.g > 150)
     #expect(abs(Int(cornerSample.g) - Int(centerSample.g)) <= 3)
+
+    let center10BitSample = try Self.rasterizeAndSampleRGB(
+      opaque10BitRendered,
+      bounds: renderRect,
+      x: 120,
+      y: 160
+    )
+    #expect(center10BitSample.g > 150)
+
+    // Rotated 320x240 -> 240x320 opaque 420v buffer with ~1e-4 pt floating-point rotation jitter
+    // snaps foregroundBounds cleanly to renderRect and skips black-canvas compositing with zero
+    // subpixel edge fringe.
+    let rotated420vBuffer = try Self.makeSolidNV12FullRangeBuffer(
+      width: 320,
+      height: 240,
+      lumaY: 160,
+      cb: 60,
+      cr: 50,
+      pixelFormat: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+    )
+    let jitteredQuarterTurn = CGAffineTransform(rotationAngle: (.pi / 2.0) + 1.2e-6)
+    let jitteredRotatedLayer = BlurredFillLayerSpec(
+      trackID: sharedTrackID,
+      naturalSize: photoSize,
+      preferredTransform: jitteredQuarterTurn,
+      needsBackgroundFill: false
+    )
+    let jitteredRendered = compositor.renderClipCard(
+      for: jitteredRotatedLayer,
+      sourceBuffer: rotated420vBuffer,
+      compositionTime: .zero,
+      colorSpace: .sdrBT709,
+      outputSize: outputSize,
+      renderRect: renderRect
+    )
+    #expect(jitteredRendered.extent == renderRect)
+    #expect(Self.containsSourceOverCompositeNode(jitteredRendered) == false)
+    let jitteredTopLeft = try Self.rasterizeAndSampleRGBA(
+      jitteredRendered,
+      bounds: renderRect,
+      x: 0,
+      y: 0
+    )
+    let jitteredCenter = try Self.rasterizeAndSampleRGBA(
+      jitteredRendered,
+      bounds: renderRect,
+      x: 120,
+      y: 160
+    )
+    #expect(jitteredTopLeft.a == 255)
+    #expect(jitteredCenter.g > 150)
+    #expect(abs(Int(jitteredTopLeft.g) - Int(jitteredCenter.g)) <= 4)
+
+    // Genuine uncovered-border frames (letterboxed 320x240 in 240x320 and odd-sized 1080x1919
+    // centered in 1080x1920) and non-YpCbCr 32BGRA / 64RGBAHalf buffers composite over blackCanvas
+    // with opaque black borders.
+    let letterboxedNoFillLayer = BlurredFillLayerSpec(
+      trackID: sharedTrackID,
+      naturalSize: photoSize,
+      preferredTransform: .identity,
+      needsBackgroundFill: false
+    )
+    let letterboxedRendered = compositor.renderClipCard(
+      for: letterboxedNoFillLayer,
+      sourceBuffer: rotated420vBuffer,
+      compositionTime: .zero,
+      colorSpace: .sdrBT709,
+      outputSize: outputSize,
+      renderRect: renderRect
+    )
+    #expect(Self.containsSourceOverCompositeNode(letterboxedRendered) == true)
+    let letterboxTopBarRGBA = try Self.rasterizeAndSampleRGBA(
+      letterboxedRendered,
+      bounds: renderRect,
+      x: 120,
+      y: 16
+    )
+    #expect(letterboxTopBarRGBA.r == 0)
+    #expect(letterboxTopBarRGBA.g == 0)
+    #expect(letterboxTopBarRGBA.b == 0)
+    #expect(letterboxTopBarRGBA.a == 255)
+
+    let odd1080x1919Buffer = try Self.makeSolidNV12FullRangeBuffer(
+      width: 1080,
+      height: 1919,
+      lumaY: 160,
+      cb: 60,
+      cr: 50,
+      pixelFormat: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+    )
+    let odd1080x1919Layer = BlurredFillLayerSpec(
+      trackID: sharedTrackID,
+      naturalSize: CGSize(width: 1080, height: 1919),
+      preferredTransform: .identity,
+      needsBackgroundFill: false
+    )
+    let odd1080x1919Rendered = compositor.renderClipCard(
+      for: odd1080x1919Layer,
+      sourceBuffer: odd1080x1919Buffer,
+      compositionTime: .zero,
+      colorSpace: .sdrBT709,
+      outputSize: hdRenderRect.size,
+      renderRect: hdRenderRect
+    )
+    #expect(odd1080x1919Rendered.extent == hdRenderRect)
+    #expect(Self.containsSourceOverCompositeNode(odd1080x1919Rendered) == true)
+    let oddInteriorRowRGBA = try Self.rasterizeAndSampleRGBA(
+      odd1080x1919Rendered,
+      bounds: CGRect(x: 536, y: 0, width: 8, height: 4),
+      x: 4,
+      y: 0
+    )
+    let oddEdgeRowRGBA = try Self.rasterizeAndSampleRGBA(
+      odd1080x1919Rendered,
+      bounds: CGRect(x: 536, y: 0, width: 8, height: 4),
+      x: 4,
+      y: 3
+    )
+    #expect(oddInteriorRowRGBA.a == 255)
+    #expect(oddEdgeRowRGBA.a == 255)
+    #expect(Int(oddEdgeRowRGBA.g) < Int(oddInteriorRowRGBA.g) - 40)
+
+    let fullFrameBGRABuffer = try Self.makeSolidBGRABuffer(
+      width: 240,
+      height: 320,
+      red: 20,
+      green: 100,
+      blue: 10,
+      alpha: 128
+    )
+    let bgraRendered = compositor.renderClipCard(
+      for: fullFrameLayer,
+      sourceBuffer: fullFrameBGRABuffer,
+      compositionTime: .zero,
+      colorSpace: .sdrBT709,
+      outputSize: outputSize,
+      renderRect: renderRect
+    )
+    #expect(Self.containsSourceOverCompositeNode(bgraRendered) == true)
+    let bgraSample = try Self.rasterizeAndSampleRGBA(
+      bgraRendered,
+      bounds: renderRect,
+      x: 120,
+      y: 160
+    )
+    #expect(bgraSample.a == 255)
+
+    let fullFrameRGBAHalfBuffer = try Self.makeSolidRGBAHalfBuffer(
+      width: 240,
+      height: 320,
+      red: 0.0,
+      green: 0.5,
+      blue: 0.0,
+      alpha: 0.5
+    )
+    let rgbaHalfRendered = compositor.renderClipCard(
+      for: fullFrameLayer,
+      sourceBuffer: fullFrameRGBAHalfBuffer,
+      compositionTime: .zero,
+      colorSpace: .sdrBT709,
+      outputSize: outputSize,
+      renderRect: renderRect
+    )
+    #expect(Self.containsSourceOverCompositeNode(rgbaHalfRendered) == true)
+    let rgbaHalfSample = try Self.rasterizeAndSampleRGBA(
+      rgbaHalfRendered,
+      bounds: renderRect,
+      x: 120,
+      y: 160
+    )
+    #expect(rgbaHalfSample.a == 255)
 
     // 3. End-to-end sequential merge (`TransitionStyle.none`) with 1 portrait video + 2 distinct
     //    same-size landscape static photos sharing Track 1 preserves distinct blurred bars.
@@ -8117,7 +8391,8 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     height: Int,
     red: UInt8,
     green: UInt8,
-    blue: UInt8
+    blue: UInt8,
+    alpha: UInt8 = 255
   ) throws -> CVPixelBuffer {
     var pixelBuffer: CVPixelBuffer?
     let attrs: [String: Any] = [
@@ -8152,7 +8427,55 @@ extension MediaPipelineTests.VideoMergeEngineTests {
         row[x * 4] = blue
         row[(x * 4) + 1] = green
         row[(x * 4) + 2] = red
-        row[(x * 4) + 3] = 255
+        row[(x * 4) + 3] = alpha
+      }
+    }
+
+    return buffer
+  }
+
+  private static func makeSolidRGBAHalfBuffer(
+    width: Int,
+    height: Int,
+    red: Float16,
+    green: Float16,
+    blue: Float16,
+    alpha: Float16
+  ) throws -> CVPixelBuffer {
+    var pixelBuffer: CVPixelBuffer?
+    let attrs: [String: Any] = [
+      kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
+    ]
+    let status = CVPixelBufferCreate(
+      kCFAllocatorDefault,
+      width,
+      height,
+      kCVPixelFormatType_64RGBAHalf,
+      attrs as CFDictionary,
+      &pixelBuffer
+    )
+    let resolvedBuffer: CVPixelBuffer?
+    if status == kCVReturnSuccess {
+      resolvedBuffer = pixelBuffer
+    } else {
+      resolvedBuffer = nil
+    }
+
+    let buffer = try #require(resolvedBuffer)
+    CVPixelBufferLockBaseAddress(buffer, [])
+    defer {
+      CVPixelBufferUnlockBaseAddress(buffer, [])
+    }
+
+    let base = try #require(CVPixelBufferGetBaseAddress(buffer))
+    let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+    for y in 0..<height {
+      let row = base.advanced(by: y * bytesPerRow).assumingMemoryBound(to: Float16.self)
+      for x in 0..<width {
+        row[x * 4] = red
+        row[(x * 4) + 1] = green
+        row[(x * 4) + 2] = blue
+        row[(x * 4) + 3] = alpha
       }
     }
 
@@ -8164,7 +8487,8 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     height: Int,
     lumaY: UInt8,
     cb: UInt8,
-    cr: UInt8
+    cr: UInt8,
+    pixelFormat: OSType = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
   ) throws -> CVPixelBuffer {
     var pixelBuffer: CVPixelBuffer?
     let attrs: [String: Any] = [
@@ -8174,7 +8498,7 @@ extension MediaPipelineTests.VideoMergeEngineTests {
       kCFAllocatorDefault,
       width,
       height,
-      kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+      pixelFormat,
       attrs as CFDictionary,
       &pixelBuffer
     )
@@ -8203,6 +8527,65 @@ extension MediaPipelineTests.VideoMergeEngineTests {
       for x in 0..<(width / 2) {
         row[x * 2] = cb
         row[(x * 2) + 1] = cr
+      }
+    }
+
+    return buffer
+  }
+
+  private static func makeSolidP010VideoRangeBuffer(
+    width: Int,
+    height: Int,
+    luma10Bit: UInt16,
+    cb10Bit: UInt16,
+    cr10Bit: UInt16
+  ) throws -> CVPixelBuffer {
+    var pixelBuffer: CVPixelBuffer?
+    let attrs: [String: Any] = [
+      kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
+    ]
+    let status = CVPixelBufferCreate(
+      kCFAllocatorDefault,
+      width,
+      height,
+      kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+      attrs as CFDictionary,
+      &pixelBuffer
+    )
+    let resolvedBuffer: CVPixelBuffer?
+    if status == kCVReturnSuccess {
+      resolvedBuffer = pixelBuffer
+    } else {
+      resolvedBuffer = nil
+    }
+
+    let buffer = try #require(resolvedBuffer)
+    CVPixelBufferLockBaseAddress(buffer, [])
+    defer {
+      CVPixelBufferUnlockBaseAddress(buffer, [])
+    }
+
+    let yWord = luma10Bit << 6
+    let cbWord = cb10Bit << 6
+    let crWord = cr10Bit << 6
+
+    let yBase = try #require(CVPixelBufferGetBaseAddressOfPlane(buffer, 0))
+    let yStride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+    for y in 0..<height {
+      let row = yBase.advanced(by: y * yStride).assumingMemoryBound(to: UInt16.self)
+      for x in 0..<width {
+        row[x] = yWord
+      }
+    }
+
+    let uvBase = try #require(CVPixelBufferGetBaseAddressOfPlane(buffer, 1))
+    let uvStride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1)
+    let uvHeight = CVPixelBufferGetHeightOfPlane(buffer, 1)
+    for y in 0..<uvHeight {
+      let row = uvBase.advanced(by: y * uvStride).assumingMemoryBound(to: UInt16.self)
+      for x in 0..<(width / 2) {
+        row[x * 2] = cbWord
+        row[(x * 2) + 1] = crWord
       }
     }
 
@@ -8437,6 +8820,47 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     }
 
     return outputURL
+  }
+
+  private static func containsSourceOverCompositeNode(_ image: CIImage) -> Bool {
+    let graphDescription = image.debugDescription
+    if graphDescription.localizedCaseInsensitiveContains("_srcOver")
+      || graphDescription.localizedCaseInsensitiveContains("sourceOver")
+      || graphDescription.localizedCaseInsensitiveContains("CISourceOverCompositing")
+    {
+      return true
+    } else {
+      return false
+    }
+  }
+
+  private static func rasterizeAndSampleRGBA(
+    _ image: CIImage,
+    bounds: CGRect,
+    x: Int,
+    y: Int
+  ) throws -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
+    let width = max(1, Int(bounds.width.rounded()))
+    let height = max(1, Int(bounds.height.rounded()))
+    let bytesPerRow = width * 4
+    var pixels = [UInt8](repeating: 0, count: bytesPerRow * height)
+    BlurredFillVideoCompositor.sharedCIContext.render(
+      image,
+      toBitmap: &pixels,
+      rowBytes: bytesPerRow,
+      bounds: bounds,
+      format: .RGBA8,
+      colorSpace: BlurredFillVideoCompositor.outputColorSpace(for: .sdrBT709)
+    )
+    let clampedX = max(0, min(width - 1, x))
+    let clampedY = max(0, min(height - 1, y))
+    let offset = (clampedY * bytesPerRow) + (clampedX * 4)
+    return (
+      r: pixels[offset],
+      g: pixels[offset + 1],
+      b: pixels[offset + 2],
+      a: pixels[offset + 3]
+    )
   }
 
   private static func rasterizeAndSampleRGB(

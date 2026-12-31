@@ -459,6 +459,7 @@ nonisolated final class BlurredFillVideoCompositor: NSObject,
   private static let blurRadiusFraction: CGFloat = 0.045
   private static let backgroundDimFactor: CGFloat = 0.78
   private static let maxBlurredBackgroundCacheEntries = 4
+  private static let fullFrameCoverageEpsilon: CGFloat = 0.001
 
   private static let hlgColorSpace: CGColorSpace =
     CGColorSpace(name: CGColorSpace.itur_2100_HLG) ?? CGColorSpaceCreateDeviceRGB()
@@ -818,13 +819,10 @@ nonisolated final class BlurredFillVideoCompositor: NSObject,
     let rawForegroundBounds = CGRect(origin: .zero, size: sourceSize)
       .applying(foregroundCI)
       .standardized
-      .intersection(renderRect)
-    let foregroundBounds: CGRect
-    if rawForegroundBounds.isNull || rawForegroundBounds.isEmpty {
-      foregroundBounds = renderRect
-    } else {
-      foregroundBounds = rawForegroundBounds
-    }
+    let foregroundBounds = Self.resolvedForegroundBounds(
+      rawForegroundBounds: rawForegroundBounds,
+      renderRect: renderRect
+    )
 
     let fittedForeground = clampedSource.transformed(by: foregroundCI).cropped(to: foregroundBounds)
     let foreground: CIImage
@@ -845,9 +843,12 @@ nonisolated final class BlurredFillVideoCompositor: NSObject,
     let baseCard: CIImage
     if !layer.needsBackgroundFill {
       let sourcePixelFormat = CVPixelBufferGetPixelFormatType(sourceBuffer)
-      if Self.isOpaquePixelFormat(sourcePixelFormat),
-        foreground.extent.insetBy(dx: 0.5, dy: 0.5).contains(renderRect)
-      {
+      let opaqueForegroundExtent = foregroundBounds.intersection(foreground.extent)
+      if Self.shouldSkipBlackCanvasComposite(
+        sourcePixelFormat: sourcePixelFormat,
+        foregroundExtent: opaqueForegroundExtent,
+        renderRect: renderRect
+      ) {
         baseCard = foreground.cropped(to: renderRect)
       } else {
         let blackCanvas = CIImage(color: .black).cropped(to: renderRect)
@@ -986,6 +987,53 @@ nonisolated final class BlurredFillVideoCompositor: NSObject,
       )
     }
     return cachedImage
+  }
+
+  static func resolvedForegroundBounds(
+    rawForegroundBounds: CGRect,
+    renderRect: CGRect
+  ) -> CGRect {
+    let clippedForegroundBounds = rawForegroundBounds.intersection(renderRect)
+    if clippedForegroundBounds.isNull || clippedForegroundBounds.isEmpty {
+      return renderRect
+    }
+
+    if !renderRect.isNull,
+      !renderRect.isEmpty,
+      rawForegroundBounds.insetBy(
+        dx: -fullFrameCoverageEpsilon,
+        dy: -fullFrameCoverageEpsilon
+      ).contains(renderRect)
+    {
+      return renderRect
+    }
+
+    return clippedForegroundBounds
+  }
+
+  static func shouldSkipBlackCanvasComposite(
+    sourcePixelFormat: OSType,
+    foregroundExtent: CGRect,
+    renderRect: CGRect
+  ) -> Bool {
+    guard
+      isOpaquePixelFormat(sourcePixelFormat),
+      !foregroundExtent.isNull,
+      !foregroundExtent.isEmpty,
+      !renderRect.isNull,
+      !renderRect.isEmpty
+    else {
+      return false
+    }
+
+    if foregroundExtent.insetBy(
+      dx: -fullFrameCoverageEpsilon,
+      dy: -fullFrameCoverageEpsilon
+    ).contains(renderRect) {
+      return true
+    } else {
+      return false
+    }
   }
 
   static func isOpaquePixelFormat(_ pixelFormat: OSType) -> Bool {
