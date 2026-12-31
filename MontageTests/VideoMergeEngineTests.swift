@@ -7972,6 +7972,146 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     #expect(VideoColorProfile.detect(from: hdrExportFormats) == .hdrHLG)
   }
 
+  @Test("loadClips warms baseTrackMetadataCache during initial staging for first-pass previews and direct mergeAndSave while skipping trackless files cleanly and evicting on cleanup")
+  func loadClipsWarmsBaseTrackMetadataCacheForFirstPreviewAndDirectMergeAndSave() async throws {
+    let dir = try makeTempDirectory()
+    defer {
+      VideoMergeEngine.evictCachedMediaAnalysis(for: dir)
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let videoAURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "warm_a.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 2.0,
+      color: .red,
+      includeAudio: true
+    )
+    let videoBURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "warm_b.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 2.0,
+      color: .blue,
+      includeAudio: true
+    )
+    let photoURL = dir.appendingPathComponent("warm_photo.png")
+    let colorSpace = CGColorSpaceCreateDeviceRGB()
+    let cgContext = try #require(
+      CGContext(
+        data: nil,
+        width: 160,
+        height: 160,
+        bitsPerComponent: 8,
+        bytesPerRow: 0,
+        space: colorSpace,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+      )
+    )
+    cgContext.setFillColor(red: 0.2, green: 0.8, blue: 0.3, alpha: 1.0)
+    cgContext.fill(CGRect(x: 0, y: 0, width: 160, height: 160))
+    let photoCGImage = try #require(cgContext.makeImage())
+    let photoDestination = try #require(
+      CGImageDestinationCreateWithURL(
+        photoURL as CFURL,
+        UTType.png.identifier as CFString,
+        1,
+        nil
+      )
+    )
+    CGImageDestinationAddImage(photoDestination, photoCGImage, nil)
+    #expect(CGImageDestinationFinalize(photoDestination) == true)
+
+    // Valid QuickTime `.mov` container with an audio track and zero video tracks: loadSingleClip
+    // must skip it uncounted without inserting a bad entry into baseTrackMetadataCache.
+    let tracklessMovieURL = try await Self.makeAudioOnlyQuickTimeMovie(
+      in: dir,
+      filename: "trackless_audio.mov"
+    )
+
+    let photoProvider = NSItemProvider()
+    photoProvider.suggestedName = "warm_photo"
+    photoProvider.registerFileRepresentation(
+      forTypeIdentifier: UTType.png.identifier,
+      fileOptions: [],
+      visibility: .all
+    ) { completion in
+      completion(photoURL, false, nil)
+      return nil
+    }
+
+    let photoLibrary = MockPhotoLibraryController(
+      initialStatus: .authorized,
+      promptResult: .authorized,
+      resolver: { clips in
+        return clips
+      }
+    )
+    let engine = VideoMergeEngine(photoLibrary: photoLibrary)
+
+    // 1. Initial staging warms baseTrackMetadataCache for both videos and the static photo carrier
+    //    (hitCount == 0), skips the trackless file cleanly, and hits on the very first preview!
+    let previewClips = try await engine.loadClips(
+      from: [
+        makeMovieItemProvider(url: videoAURL, suggestedName: "warm_a"),
+        makeMovieItemProvider(url: tracklessMovieURL, suggestedName: "trackless_audio"),
+        photoProvider,
+      ]
+    )
+    #expect(previewClips.count == 2)
+    let previewSessionDir = previewClips[0].fileURL.deletingLastPathComponent()
+    defer {
+      engine.cleanupTemporaryFiles(for: previewClips)
+    }
+
+    let afterStagingPreviewStats = VideoMergeEngine.baseTrackCacheStats(for: previewSessionDir)
+    #expect(afterStagingPreviewStats.entryCount == 2)
+    #expect(afterStagingPreviewStats.hitCount == 0)
+
+    let firstPreview = try await engine.makePreviewComposition(
+      clips: previewClips,
+      configuration: MergeConfiguration()
+    )
+    #expect(abs(firstPreview.outputDuration - 6.0) < 0.25)
+    let afterFirstPreviewStats = VideoMergeEngine.baseTrackCacheStats(for: previewSessionDir)
+    #expect(afterFirstPreviewStats.entryCount == 2)
+    #expect(afterFirstPreviewStats.hitCount == 2)
+
+    engine.cleanupTemporaryFiles(for: previewClips)
+    #expect(VideoMergeEngine.baseTrackCacheStats(for: previewSessionDir).entryCount == 0)
+
+    // 2. Direct mergeAndSave (without opening Preview first) hits the staged cache entries on its
+    //    very first pass and evicts deterministically on cleanupTemporaryFiles.
+    let directClips = try await engine.loadClips(
+      from: [
+        makeMovieItemProvider(url: videoAURL, suggestedName: "warm_a"),
+        makeMovieItemProvider(url: videoBURL, suggestedName: "warm_b"),
+      ]
+    )
+    #expect(directClips.count == 2)
+    let directSessionDir = directClips[0].fileURL.deletingLastPathComponent()
+    defer {
+      engine.cleanupTemporaryFiles(for: directClips)
+    }
+
+    let afterStagingDirectStats = VideoMergeEngine.baseTrackCacheStats(for: directSessionDir)
+    #expect(afterStagingDirectStats.entryCount == 2)
+    #expect(afterStagingDirectStats.hitCount == 0)
+
+    let mergeResult = try await engine.mergeAndSave(
+      clips: directClips,
+      configuration: MergeConfiguration(blurredBackgroundFillEnabled: true)
+    )
+    #expect(abs(mergeResult.outputDuration - 4.0) < 0.25)
+    let afterDirectMergeStats = VideoMergeEngine.baseTrackCacheStats(for: directSessionDir)
+    #expect(afterDirectMergeStats.entryCount == 2)
+    #expect(afterDirectMergeStats.hitCount == 2)
+
+    engine.cleanupTemporaryFiles(for: directClips)
+    #expect(VideoMergeEngine.baseTrackCacheStats(for: directSessionDir).entryCount == 0)
+  }
+
   private static func makeSolidBGRABuffer(
     width: Int,
     height: Int,
@@ -8202,6 +8342,98 @@ extension MediaPipelineTests.VideoMergeEngineTests {
 
     if writer.status != .completed {
       throw writer.error ?? VideoMergeError.exportFailed("10-bit HDR HLG fixture failed")
+    }
+
+    return outputURL
+  }
+
+  private static func makeAudioOnlyQuickTimeMovie(
+    in directory: URL,
+    filename: String
+  ) async throws -> URL {
+    let outputURL = directory.appendingPathComponent(filename)
+    try? FileManager.default.removeItem(at: outputURL)
+
+    let sampleRate = 16_000
+    let sampleCount = 8_000
+    let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
+    let audioInput = AVAssetWriterInput(
+      mediaType: .audio,
+      outputSettings: [
+        AVFormatIDKey: kAudioFormatLinearPCM,
+        AVSampleRateKey: sampleRate,
+        AVNumberOfChannelsKey: 1,
+        AVLinearPCMBitDepthKey: 16,
+        AVLinearPCMIsFloatKey: false,
+        AVLinearPCMIsNonInterleaved: false,
+        AVLinearPCMIsBigEndianKey: false,
+      ]
+    )
+    audioInput.expectsMediaDataInRealTime = false
+    writer.add(audioInput)
+
+    #expect(writer.startWriting() == true)
+    writer.startSession(atSourceTime: .zero)
+
+    let formatDescription = try TestVideoFixtureFactory.makePCMFormatDescription(
+      sampleRate: Double(sampleRate)
+    )
+    var samples = [Int16](repeating: 0, count: sampleCount)
+    let dataSize = samples.count * MemoryLayout<Int16>.size
+    var blockBuffer: CMBlockBuffer?
+    let blockStatus = CMBlockBufferCreateWithMemoryBlock(
+      allocator: kCFAllocatorDefault,
+      memoryBlock: nil,
+      blockLength: dataSize,
+      blockAllocator: kCFAllocatorDefault,
+      customBlockSource: nil,
+      offsetToData: 0,
+      dataLength: dataSize,
+      flags: 0,
+      blockBufferOut: &blockBuffer
+    )
+    #expect(blockStatus == kCMBlockBufferNoErr)
+    let resolvedBlock = try #require(blockBuffer)
+    _ = samples.withUnsafeMutableBytes { rawBytes -> OSStatus in
+      guard let base = rawBytes.baseAddress else {
+        return kCMBlockBufferBadOffsetParameterErr
+      }
+
+      return CMBlockBufferReplaceDataBytes(
+        with: base,
+        blockBuffer: resolvedBlock,
+        offsetIntoDestination: 0,
+        dataLength: dataSize
+      )
+    }
+
+    var sampleBuffer: CMSampleBuffer?
+    let sampleStatus = CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+      allocator: kCFAllocatorDefault,
+      dataBuffer: resolvedBlock,
+      formatDescription: formatDescription,
+      sampleCount: sampleCount,
+      presentationTimeStamp: .zero,
+      packetDescriptions: nil,
+      sampleBufferOut: &sampleBuffer
+    )
+    #expect(sampleStatus == noErr)
+    let resolvedSampleBuffer = try #require(sampleBuffer)
+
+    while !audioInput.isReadyForMoreMediaData {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+
+    _ = audioInput.append(resolvedSampleBuffer)
+    audioInput.markAsFinished()
+    await withCheckedContinuation { continuation in
+      writer.finishWriting {
+        continuation.resume()
+      }
+    }
+
+    if writer.status != .completed {
+      throw writer.error ?? VideoMergeError.exportFailed("Audio-only QuickTime fixture failed")
     }
 
     return outputURL

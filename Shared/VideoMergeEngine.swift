@@ -511,6 +511,7 @@ public actor VideoMergeEngine {
     var shouldRetainSessionDirectory = false
     defer {
       if !shouldRetainSessionDirectory {
+        Self.evictCachedMediaAnalysis(for: sessionDir)
         Self.unregisterActiveSessionDirectory(sessionDir)
         try? FileManager.default.removeItem(at: sessionDir)
       }
@@ -1850,17 +1851,55 @@ public actor VideoMergeEngine {
     )
   }
 
+  private enum BaseTrackMetadataLoadOutcome {
+    case loaded(CachedBaseTrackMetadata)
+    case missingVideoTrack
+  }
+
   private func loadBaseTrackMetadata(
     for fileURL: URL,
     fileStamp: StagedMediaFileStamp?
   ) async throws -> CachedBaseTrackMetadata {
+    let outcome = try await loadBaseTrackMetadataOutcome(
+      for: fileURL,
+      fileStamp: fileStamp,
+      treatTrackLoadFailureAsMissingVideo: false
+    )
+    switch outcome {
+    case .loaded(let metadata):
+      return metadata
+
+    case .missingVideoTrack:
+      throw VideoMergeError.unreadableVideo
+    }
+  }
+
+  private func loadBaseTrackMetadataOutcome(
+    for fileURL: URL,
+    fileStamp: StagedMediaFileStamp?,
+    treatTrackLoadFailureAsMissingVideo: Bool
+  ) async throws -> BaseTrackMetadataLoadOutcome {
     if let fileStamp, let cached = Self.baseTrackMetadataCache.value(for: fileStamp) {
-      return cached
+      return .loaded(cached)
     }
 
     let asset = AVURLAsset(url: fileURL)
-    guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
-      throw VideoMergeError.unreadableVideo
+    let videoTracks: [AVAssetTrack]
+    if treatTrackLoadFailureAsMissingVideo {
+      do {
+        videoTracks = try await asset.loadTracks(withMediaType: .video)
+      } catch is CancellationError {
+        throw CancellationError()
+      } catch {
+        try Task.checkCancellation()
+        return .missingVideoTrack
+      }
+    } else {
+      videoTracks = try await asset.loadTracks(withMediaType: .video)
+    }
+
+    guard let videoTrack = videoTracks.first else {
+      return .missingVideoTrack
     }
 
     let rawAudioTrack = try await asset.loadTracks(withMediaType: .audio).first
@@ -1923,7 +1962,7 @@ public actor VideoMergeEngine {
       Self.baseTrackMetadataCache.insert(metadata, for: fileStamp)
     }
 
-    return metadata
+    return .loaded(metadata)
   }
 
   private func loadTrackInfos(for clips: [ClipItem]) async throws -> [LoadedTrackInfo] {
@@ -4885,6 +4924,14 @@ public actor VideoMergeEngine {
         return nil
       }
 
+      if let carrierStamp = StagedMediaFileStamp.resolve(for: extracted.videoFileURL) {
+        _ = try? await loadBaseTrackMetadata(
+          for: extracted.videoFileURL,
+          fileStamp: carrierStamp
+        )
+        try Task.checkCancellation()
+      }
+
       let slideDuration = CMTime(
         seconds: ClipItem.defaultStaticPhotoDuration,
         preferredTimescale: Self.compositionTimescale
@@ -4921,40 +4968,45 @@ public actor VideoMergeEngine {
       return nil
     }
 
-    let asset = AVURLAsset(url: copiedURL)
-    let videoTracks = try await asset.loadTracks(withMediaType: .video)
-    guard let videoTrack = videoTracks.first else {
+    let fileStamp = StagedMediaFileStamp.resolve(for: copiedURL)
+    let baseMetadataOutcome: BaseTrackMetadataLoadOutcome
+    do {
+      baseMetadataOutcome = try await loadBaseTrackMetadataOutcome(
+        for: copiedURL,
+        fileStamp: fileStamp,
+        treatTrackLoadFailureAsMissingVideo: false
+      )
+    } catch {
+      Self.evictCachedMediaAnalysis(for: copiedURL)
+      try? FileManager.default.removeItem(at: copiedURL)
+      throw error
+    }
+
+    let baseMetadata: CachedBaseTrackMetadata
+    switch baseMetadataOutcome {
+    case .loaded(let metadata):
+      baseMetadata = metadata
+
+    case .missingVideoTrack:
       try? FileManager.default.removeItem(at: copiedURL)
       return nil
     }
 
-    let assetDuration = try await asset.load(.duration)
-    let (
-      trackTimeRange,
-      naturalSize,
-      preferredTransform
-    ) = try await videoTrack.load(
-      .timeRange,
-      .naturalSize,
-      .preferredTransform
-    )
-    let trackSegments = (try? await videoTrack.load(.segments)) ?? []
-
     guard
       let effectiveRange = Self.effectiveVideoTimeRange(
-        trackTimeRange: trackTimeRange,
-        segments: trackSegments,
-        assetDuration: assetDuration
+        trackTimeRange: baseMetadata.rawVideoTimeRange,
+        segments: baseMetadata.videoSegments,
+        assetDuration: baseMetadata.assetDuration
       )
     else {
+      Self.evictCachedMediaAnalysis(for: copiedURL)
       try? FileManager.default.removeItem(at: copiedURL)
       throw VideoMergeError.unreadableVideo
     }
 
-    let nominalFrameRate = try? await videoTrack.load(.nominalFrameRate)
-    let creationDate = await loadCreationDate(from: asset)
-    let location = await extractLocation(from: asset)
-    let thumbnail = await generateThumbnail(for: asset, at: effectiveRange.start)
+    let creationDate = await loadCreationDate(from: baseMetadata.asset)
+    let location = await extractLocation(from: baseMetadata.asset)
+    let thumbnail = await generateThumbnail(for: baseMetadata.asset, at: effectiveRange.start)
 
     let resolvedFilename: String?
     if let meaningfulSuggestedName = Self.meaningfulClipFilename(provider.suggestedName) {
@@ -4972,12 +5024,12 @@ public actor VideoMergeEngine {
       mediaDuration: effectiveRange.duration,
       sourceVideoTimeRange: effectiveRange,
       thumbnail: thumbnail,
-      naturalSize: naturalSize,
-      preferredTransform: preferredTransform,
+      naturalSize: baseMetadata.naturalSize,
+      preferredTransform: baseMetadata.preferredTransform,
       creationDate: creationDate,
       location: location,
       filename: resolvedFilename,
-      nominalFrameRate: nominalFrameRate
+      nominalFrameRate: baseMetadata.nominalFrameRate
     )
   }
 
@@ -5069,9 +5121,26 @@ public actor VideoMergeEngine {
 
     try FileManager.default.copyItem(at: resolvedSourceURL, to: copiedURL)
 
-    let asset = AVURLAsset(url: copiedURL)
-    let videoTracks = (try? await asset.loadTracks(withMediaType: .video)) ?? []
-    guard let videoTrack = videoTracks.first else {
+    let fileStamp = StagedMediaFileStamp.resolve(for: copiedURL)
+    let baseMetadataOutcome: BaseTrackMetadataLoadOutcome
+    do {
+      baseMetadataOutcome = try await loadBaseTrackMetadataOutcome(
+        for: copiedURL,
+        fileStamp: fileStamp,
+        treatTrackLoadFailureAsMissingVideo: true
+      )
+    } catch {
+      Self.evictCachedMediaAnalysis(for: copiedURL)
+      try? FileManager.default.removeItem(at: copiedURL)
+      throw error
+    }
+
+    let baseMetadata: CachedBaseTrackMetadata
+    switch baseMetadataOutcome {
+    case .loaded(let metadata):
+      baseMetadata = metadata
+
+    case .missingVideoTrack:
       try? FileManager.default.removeItem(at: copiedURL)
       return try await makeHeadlessStaticPhotoClip(
         from: resolvedSourceURL,
@@ -5081,32 +5150,20 @@ public actor VideoMergeEngine {
       )
     }
 
-    let assetDuration = try await asset.load(.duration)
-    let (
-      trackTimeRange,
-      naturalSize,
-      preferredTransform
-    ) = try await videoTrack.load(
-      .timeRange,
-      .naturalSize,
-      .preferredTransform
-    )
-    let trackSegments = (try? await videoTrack.load(.segments)) ?? []
-
     guard
       let effectiveRange = Self.effectiveVideoTimeRange(
-        trackTimeRange: trackTimeRange,
-        segments: trackSegments,
-        assetDuration: assetDuration
+        trackTimeRange: baseMetadata.rawVideoTimeRange,
+        segments: baseMetadata.videoSegments,
+        assetDuration: baseMetadata.assetDuration
       )
     else {
+      Self.evictCachedMediaAnalysis(for: copiedURL)
       try? FileManager.default.removeItem(at: copiedURL)
       throw VideoMergeError.unreadableVideo
     }
 
-    let nominalFrameRate = try? await videoTrack.load(.nominalFrameRate)
-    let creationDate = await loadCreationDate(from: asset)
-    let location = await extractLocation(from: asset)
+    let creationDate = await loadCreationDate(from: baseMetadata.asset)
+    let location = await extractLocation(from: baseMetadata.asset)
     let resolvedFilename = Self.meaningfulClipFilename(sanitizedFilename)
 
     return ClipItem(
@@ -5115,12 +5172,12 @@ public actor VideoMergeEngine {
       mediaDuration: effectiveRange.duration,
       sourceVideoTimeRange: effectiveRange,
       thumbnail: nil,
-      naturalSize: naturalSize,
-      preferredTransform: preferredTransform,
+      naturalSize: baseMetadata.naturalSize,
+      preferredTransform: baseMetadata.preferredTransform,
       creationDate: creationDate,
       location: location,
       filename: resolvedFilename,
-      nominalFrameRate: nominalFrameRate
+      nominalFrameRate: baseMetadata.nominalFrameRate
     )
   }
 
@@ -5139,6 +5196,14 @@ public actor VideoMergeEngine {
       )
     else {
       return nil
+    }
+
+    if let carrierStamp = StagedMediaFileStamp.resolve(for: extracted.videoFileURL) {
+      _ = try? await loadBaseTrackMetadata(
+        for: extracted.videoFileURL,
+        fileStamp: carrierStamp
+      )
+      try Task.checkCancellation()
     }
 
     let slideDuration = CMTime(

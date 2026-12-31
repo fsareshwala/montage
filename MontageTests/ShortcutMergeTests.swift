@@ -381,6 +381,81 @@ struct ShortcutMergeTests {
     #expect(FileManager.default.fileExists(atPath: exportSubdirectory.path) == false)
   }
 
+  @Test("runHeadlessShortcutMerge warms baseTrackMetadataCache across videos and extensionless static photos during staging, hits on export, and evicts on cleanup")
+  func headlessShortcutMergeWarmsAndHitsBaseTrackMetadataCacheAndEvictsOnCleanup() async throws {
+    let tempDir = FileManager.default.temporaryDirectory
+      .appendingPathComponent("montage-shortcut-cache-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer {
+      try? FileManager.default.removeItem(at: tempDir)
+    }
+
+    let videoURL = tempDir.appendingPathComponent("shortcut_warm_clip.mov")
+    let extensionlessPhotoURL = tempDir.appendingPathComponent("extensionless_photo_blob")
+    try await Self.writeSyntheticVideo(to: videoURL, durationSeconds: 2.0)
+    try Self.writeSyntheticPNG(to: extensionlessPhotoURL, width: 160, height: 160)
+
+    let preExistingInputDirs = Self.shortcutInputDirectories()
+    let observedSessionDirBox = LockedValue<URL?>(nil)
+    let statsDuringExportBox = LockedValue<
+      BoundedMediaAnalysisCache<
+        StagedMediaFileStamp,
+        VideoMergeEngine.CachedBaseTrackMetadata
+      >.ScopedCacheStats?
+    >(nil)
+
+    let passthroughInspectingExporter = InspectingShortcutAssetExporter {
+      let currentDirs = Self.shortcutInputDirectories().subtracting(preExistingInputDirs)
+      if let activeDirName = currentDirs.first {
+        let activeSessionDir = VideoMergeEngine.inputStagingRootURL.appendingPathComponent(
+          activeDirName,
+          isDirectory: true
+        )
+        observedSessionDirBox.value = activeSessionDir
+        statsDuringExportBox.value = VideoMergeEngine.baseTrackCacheStats(for: activeSessionDir)
+      }
+    }
+
+    let spyLibrary = SpyPhotoLibraryController()
+    let engine = VideoMergeEngine(
+      assetExporter: passthroughInspectingExporter,
+      photoLibrary: spyLibrary
+    )
+    let output = try await engine.runHeadlessShortcutMerge(
+      inputs: [
+        HeadlessShortcutInput(
+          fileURL: videoURL,
+          suggestedFilename: "shortcut_warm_clip.mov",
+          typeIdentifier: UTType.quickTimeMovie.identifier
+        ),
+        // Omit typeIdentifier and file extension so loadHeadlessClip exercises the AVURLAsset
+        // video-track probe and falls through cleanly to makeHeadlessStaticPhotoClip without
+        // poisoning baseTrackMetadataCache!
+        HeadlessShortcutInput(
+          fileURL: extensionlessPhotoURL,
+          suggestedFilename: nil,
+          typeIdentifier: nil
+        ),
+      ],
+      configuration: MergeConfiguration()
+    )
+    defer {
+      Self.cleanupShortcutOutput(at: output.outputURL)
+    }
+
+    #expect(output.clipCount == 2)
+    #expect(output.staticPhotoCount == 1)
+    #expect(abs(output.outputDuration - 6.0) <= 0.3)
+
+    let statsDuringExport = try #require(statsDuringExportBox.value)
+    #expect(statsDuringExport.entryCount == 2)
+    #expect(statsDuringExport.hitCount == 2)
+
+    let observedSessionDir = try #require(observedSessionDirBox.value)
+    #expect(FileManager.default.fileExists(atPath: observedSessionDir.path) == false)
+    #expect(VideoMergeEngine.baseTrackCacheStats(for: observedSessionDir).entryCount == 0)
+  }
+
   // MARK: - Helpers
 
   private static func cleanupShortcutOutput(at outputURL: URL) {
@@ -567,5 +642,38 @@ private nonisolated final class SpyPhotoLibraryController: PhotoLibraryControlli
     return lock.withLock {
       return deleteCount
     }
+  }
+}
+
+private nonisolated final class InspectingShortcutAssetExporter: VideoAssetExporting,
+  @unchecked Sendable
+{
+  private let onExport: @Sendable () -> Void
+
+  init(onExport: @escaping @Sendable () -> Void) {
+    self.onExport = onExport
+  }
+
+  func export(
+    composition: AVComposition,
+    presetName: String,
+    videoComposition: AVVideoComposition?,
+    audioMix: AVAudioMix?,
+    timeRange: CMTimeRange?,
+    outputURL: URL,
+    fileType: AVFileType,
+    onProgress: @escaping @Sendable (Double) -> Void
+  ) async throws {
+    onExport()
+    try await VideoAssetExporter.shared.export(
+      composition: composition,
+      presetName: presetName,
+      videoComposition: videoComposition,
+      audioMix: audioMix,
+      timeRange: timeRange,
+      outputURL: outputURL,
+      fileType: fileType,
+      onProgress: onProgress
+    )
   }
 }
