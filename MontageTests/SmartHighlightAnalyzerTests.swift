@@ -3,6 +3,7 @@ import CoreGraphics
 import CoreMedia
 import Foundation
 import Testing
+import Vision
 
 @testable import Montage
 
@@ -210,6 +211,123 @@ struct SmartHighlightAnalyzerTests {
     // Overhanging 3.0...6.0s blasting audio must not leak into bin 11 (5.5...5.8s playback).
     #expect(abs(finalQuietBinScore - openingQuietScore) <= 0.08)
     #expect(interiorAudibleScore > finalQuietBinScore + 0.12)
+  }
+
+  @Test("scoreVisualFrame and scoreFaces produce identical visual scores across non-face and face observations")
+  func visualFrameScoringMatchesReferenceOutputsForFaceAndNonFaceFrames() throws {
+    let darkImage = try #require(Self.makeTestCGImage(width: 160, height: 160, isBright: false))
+    let brightSalientImage = try #require(
+      Self.makeTestCGImage(width: 160, height: 160, isBright: true)
+    )
+
+    let darkScore = SmartHighlightAnalyzer.scoreVisualFrame(darkImage)
+    let brightScore = SmartHighlightAnalyzer.scoreVisualFrame(brightSalientImage)
+    #expect(darkScore == Self.referenceLegacyVisualScore(for: darkImage))
+    #expect(brightScore == Self.referenceLegacyVisualScore(for: brightSalientImage))
+    #expect(brightScore > darkScore)
+
+    let darkLuma = SmartHighlightAnalyzer.meanNormalizedLuminance(of: darkImage)
+    let brightLuma = SmartHighlightAnalyzer.meanNormalizedLuminance(of: brightSalientImage)
+    #expect(darkLuma < 0.10)
+    #expect(brightLuma > 0.70)
+
+    // Face scoring depends strictly on VNFaceObservation geometry and capture quality (not frame luma).
+    let smallFace = VNFaceObservation(boundingBox: CGRect(x: 0.4, y: 0.4, width: 0.15, height: 0.15))
+    let largeFace = VNFaceObservation(boundingBox: CGRect(x: 0.25, y: 0.25, width: 0.45, height: 0.45))
+    let smallFaceScore = SmartHighlightAnalyzer.scoreFaces([smallFace])
+    let largeFaceScore = SmartHighlightAnalyzer.scoreFaces([smallFace, largeFace])
+    let expectedSmall = min(1.0, 0.35 + (0.68 * 0.50) + min(0.20, 0.15 * 0.15 * 1.1))
+    let expectedLarge = min(1.0, 0.35 + (0.68 * 0.50) + min(0.20, 0.45 * 0.45 * 1.1))
+    #expect(abs(smallFaceScore - expectedSmall) <= 1e-9)
+    #expect(abs(largeFaceScore - expectedLarge) <= 1e-9)
+    #expect(largeFaceScore > smallFaceScore)
+  }
+
+  private static func makeTestCGImage(width: Int, height: Int, isBright: Bool) -> CGImage? {
+    let bytesPerPixel = 4
+    let bytesPerRow = width * bytesPerPixel
+    var data = [UInt8](repeating: 0, count: height * bytesPerRow)
+    for y in 0..<height {
+      for x in 0..<width {
+        let offset = (y * bytesPerRow) + (x * bytesPerPixel)
+        if isBright {
+          let isCenterCircle = hypot(Double(x - width / 2), Double(y - height / 2)) < 45.0
+          if isCenterCircle {
+            data[offset] = 250
+            data[offset + 1] = 220
+            data[offset + 2] = 80
+          } else {
+            data[offset] = 220
+            data[offset + 1] = 215
+            data[offset + 2] = 210
+          }
+        } else {
+          data[offset] = 8
+          data[offset + 1] = 8
+          data[offset + 2] = 8
+        }
+
+        data[offset + 3] = 255
+      }
+    }
+
+    guard
+      let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+      let context = CGContext(
+        data: &data,
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bytesPerRow: bytesPerRow,
+        space: colorSpace,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+      )
+    else {
+      return nil
+    }
+
+    return context.makeImage()
+  }
+
+  private static func referenceLegacyVisualScore(for image: CGImage) -> Double {
+    let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
+    let brightness = SmartHighlightAnalyzer.meanNormalizedLuminance(of: image)
+
+    let qualityRequest = VNDetectFaceCaptureQualityRequest()
+    do {
+      try handler.perform([qualityRequest])
+      if let faces = qualityRequest.results, !faces.isEmpty {
+        return SmartHighlightAnalyzer.scoreFaces(faces)
+      }
+    } catch {
+    }
+
+    let rectRequest = VNDetectFaceRectanglesRequest()
+    do {
+      try handler.perform([rectRequest])
+      if let faces = rectRequest.results, !faces.isEmpty {
+        return SmartHighlightAnalyzer.scoreFaces(faces)
+      }
+    } catch {
+    }
+
+    let saliencyRequest = VNGenerateAttentionBasedSaliencyImageRequest()
+    var saliencyScore = 0.0
+    do {
+      try handler.perform([saliencyRequest])
+      if let observation = saliencyRequest.results?.first {
+        let salientObjects = observation.salientObjects ?? []
+        if let best = salientObjects.max(by: { $0.confidence < $1.confidence }) {
+          let area = Double(max(0, best.boundingBox.width * best.boundingBox.height))
+          let coverageBonus = min(0.25, area * 0.6)
+          saliencyScore = min(1.0, (Double(best.confidence) * 0.75) + coverageBonus)
+        }
+      }
+    } catch {
+      saliencyScore = 0.0
+    }
+
+    return max(0.0, min(1.0, (0.60 * saliencyScore) + (0.40 * brightness)))
   }
 
   private static func writeSyntheticSloMoOverhangVideo(to outputURL: URL) async throws {

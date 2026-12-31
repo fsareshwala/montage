@@ -180,6 +180,8 @@ public nonisolated final class SmartHighlightAnalyzer: HighlightWindowAnalyzing 
   public static let minimumAnalyzableDuration: TimeInterval = 1.05
   public static let minimumSoundConfidence: Double = 0.15
 
+  private static let sRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB)
+
   private static let highPrioritySoundKeywords: [String] = [
     "laughter",
     "laugh",
@@ -364,9 +366,8 @@ public nonisolated final class SmartHighlightAnalyzer: HighlightWindowAnalyzing 
     )
   }
 
-  private static func scoreVisualFrame(_ image: CGImage) -> Double {
+  static func scoreVisualFrame(_ image: CGImage) -> Double {
     let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
-    let brightness = meanNormalizedLuminance(of: image)
 
     let qualityRequest = VNDetectFaceCaptureQualityRequest()
     do {
@@ -375,17 +376,15 @@ public nonisolated final class SmartHighlightAnalyzer: HighlightWindowAnalyzing 
         return scoreFaces(faces)
       }
     } catch {
-      // Fall through to face rectangles and saliency below.
-    }
-
-    let rectRequest = VNDetectFaceRectanglesRequest()
-    do {
-      try handler.perform([rectRequest])
-      if let faces = rectRequest.results, !faces.isEmpty {
-        return scoreFaces(faces)
+      let rectRequest = VNDetectFaceRectanglesRequest()
+      do {
+        try handler.perform([rectRequest])
+        if let faces = rectRequest.results, !faces.isEmpty {
+          return scoreFaces(faces)
+        }
+      } catch {
+        // Fall through to saliency below.
       }
-    } catch {
-      // Fall through to saliency below.
     }
 
     let saliencyRequest = VNGenerateAttentionBasedSaliencyImageRequest()
@@ -404,10 +403,11 @@ public nonisolated final class SmartHighlightAnalyzer: HighlightWindowAnalyzing 
       saliencyScore = 0.0
     }
 
+    let brightness = meanNormalizedLuminance(of: image)
     return max(0.0, min(1.0, (0.60 * saliencyScore) + (0.40 * brightness)))
   }
 
-  private static func scoreFaces(_ faces: [VNFaceObservation]) -> Double {
+  static func scoreFaces(_ faces: [VNFaceObservation]) -> Double {
     var bestScore = 0.0
     for face in faces {
       let quality: Double
@@ -456,14 +456,14 @@ public nonisolated final class SmartHighlightAnalyzer: HighlightWindowAnalyzing 
     }
   }
 
-  private static func meanNormalizedLuminance(of image: CGImage) -> Double {
+  static func meanNormalizedLuminance(of image: CGImage) -> Double {
     let sampleSide = 16
     let bytesPerPixel = 4
     let bytesPerRow = sampleSide * bytesPerPixel
     var buffer = [UInt8](repeating: 0, count: sampleSide * bytesPerRow)
 
     guard
-      let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+      let colorSpace = sRGBColorSpace,
       let context = CGContext(
         data: &buffer,
         width: sampleSide,
