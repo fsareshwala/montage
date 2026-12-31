@@ -225,6 +225,7 @@ final class ShareExtensionViewModel: ObservableObject {
   nonisolated private let pendingCustomMusicURLBox = LockedValue<URL?>(nil)
   nonisolated private let pendingCleanupClipsBox = LockedValue<[ClipItem]>([])
   private static let sessionHeartbeatIntervalMilliseconds: UInt64 = 60_000
+  private static let maxSessionHeartbeatToleranceMilliseconds: UInt64 = 10_000
   private let heartbeatIntervalMilliseconds: UInt64
   private var activeLoadToken = 0
   private var activeMergeToken = 0
@@ -1578,10 +1579,17 @@ final class ShareExtensionViewModel: ObservableObject {
     }
 
     let intervalMilliseconds = heartbeatIntervalMilliseconds
+    let toleranceMilliseconds = min(
+      Self.maxSessionHeartbeatToleranceMilliseconds,
+      max(1, intervalMilliseconds / 6)
+    )
     sessionHeartbeatTask = Task { @MainActor [weak self] in
       while !Task.isCancelled {
         do {
-          try await TaskSleepCompatibility.shared.sleep(milliseconds: intervalMilliseconds)
+          try await TaskSleepCompatibility.shared.sleep(
+            milliseconds: intervalMilliseconds,
+            toleranceMilliseconds: toleranceMilliseconds
+          )
         } catch {
           return
         }

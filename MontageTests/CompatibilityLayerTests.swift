@@ -45,6 +45,7 @@ extension MediaPipelineTests.CompatibilityLayerTests {
   @Test("TaskSleepCompatibility completes short delays without throwing")
   func taskSleepCompletes() async throws {
     try await TaskSleepCompatibility.shared.sleep(milliseconds: 10)
+    try await TaskSleepCompatibility.shared.sleep(milliseconds: 10, toleranceMilliseconds: 2)
   }
 
   @Test("UncheckedSendableBox and LockedValue safely store and mutate values concurrently")

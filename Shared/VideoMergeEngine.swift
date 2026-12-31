@@ -307,6 +307,13 @@ public actor VideoMergeEngine {
   /// protected from age-based sweeps if a session remains open longer than `staleTemporaryFileAge`.
   private nonisolated static let activeSessionDirectories = LockedValue<Set<URL>>([])
 
+  /// Most recent heartbeat timestamp flushed to disk per canonical session directory so rapid
+  /// back-to-back `@MainActor` UI interactions coalesce synchronous `.atomic` writes.
+  private nonisolated static let lastHeartbeatWriteByDirectory = LockedValue<[URL: Date]>([:])
+
+  /// Minimum delta between consecutive heartbeat disk writes for an existing session marker.
+  nonisolated static let minimumHeartbeatWriteInterval: TimeInterval = 5.0
+
   /// Default age threshold (1 hour) after which abandoned temporary files are swept.
   public nonisolated static let staleTemporaryFileAge: TimeInterval = 3600
 
@@ -559,7 +566,8 @@ public actor VideoMergeEngine {
       }
 
       for entry in entries {
-        if protectedDirectories.contains(canonicalDirectoryURL(entry)) {
+        let canonicalEntry = canonicalDirectoryURL(entry)
+        if protectedDirectories.contains(canonicalEntry) {
           continue
         }
 
@@ -569,6 +577,9 @@ public actor VideoMergeEngine {
           }
 
           try? FileManager.default.removeItem(at: entry)
+          lastHeartbeatWriteByDirectory.withLock { timestamps in
+            _ = timestamps.removeValue(forKey: canonicalEntry)
+          }
           continue
         }
 
@@ -579,6 +590,9 @@ public actor VideoMergeEngine {
         let timestamp = values.contentModificationDate ?? values.creationDate
         if let timestamp, timestamp < cutoff {
           try? FileManager.default.removeItem(at: entry)
+          lastHeartbeatWriteByDirectory.withLock { timestamps in
+            _ = timestamps.removeValue(forKey: canonicalEntry)
+          }
         }
       }
     }
@@ -613,12 +627,39 @@ public actor VideoMergeEngine {
       return
     }
 
-    let heartbeatURL = sessionDirectory.appendingPathComponent(
+    let canonical = canonicalDirectoryURL(sessionDirectory)
+    let heartbeatURL = canonical.appendingPathComponent(
       sessionHeartbeatFilename,
       isDirectory: false
     )
+    let isWithinCoalesceWindow = lastHeartbeatWriteByDirectory.withLock { timestamps in
+      guard let lastWritten = timestamps[canonical] else {
+        return false
+      }
+
+      if abs(date.timeIntervalSince(lastWritten)) < minimumHeartbeatWriteInterval {
+        return true
+      } else {
+        return false
+      }
+    }
+    if isWithinCoalesceWindow, FileManager.default.fileExists(atPath: heartbeatURL.path) {
+      return
+    }
+
     let payload = Data(String(format: "%.6f", date.timeIntervalSince1970).utf8)
-    try? payload.write(to: heartbeatURL, options: .atomic)
+    do {
+      try payload.write(to: heartbeatURL, options: .atomic)
+      lastHeartbeatWriteByDirectory.withLock { timestamps in
+        if timestamps.count >= 256, timestamps[canonical] == nil {
+          timestamps.removeAll(keepingCapacity: true)
+        }
+
+        timestamps[canonical] = date
+      }
+    } catch {
+      // Active in-process sessions remain protected by activeSessionDirectories.
+    }
   }
 
   nonisolated static func readSessionHeartbeatDate(
@@ -682,6 +723,9 @@ public actor VideoMergeEngine {
     let canonical = canonicalDirectoryURL(url)
     activeSessionDirectories.withLock { directories in
       _ = directories.remove(canonical)
+    }
+    lastHeartbeatWriteByDirectory.withLock { timestamps in
+      _ = timestamps.removeValue(forKey: canonical)
     }
     let heartbeatURL = canonical.appendingPathComponent(
       sessionHeartbeatFilename,

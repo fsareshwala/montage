@@ -1,4 +1,5 @@
 import Foundation
+import UICompatibility
 
 // MARK: - SF Symbol Compatibility
 
@@ -45,6 +46,26 @@ public nonisolated final class SystemSymbolCompatibility: Sendable {
       return "gauge.with.dots.needle.67percent"
     } else {
       return "speedometer"
+    }
+  }
+}
+
+// MARK: - Task Sleep Tolerance Compatibility
+
+extension TaskSleepCompatibility {
+  /// Sleeps for `milliseconds` with scheduler power-coalescing `toleranceMilliseconds` on
+  /// iOS 16+, falling back to nanosecond `Task.sleep` on iOS 15.
+  public nonisolated func sleep(
+    milliseconds: UInt64,
+    toleranceMilliseconds: UInt64
+  ) async throws {
+    if #available(iOS 16.0, *) {
+      try await Task.sleep(
+        for: .milliseconds(Int64(milliseconds)),
+        tolerance: .milliseconds(Int64(toleranceMilliseconds))
+      )
+    } else {
+      try await Task.sleep(nanoseconds: milliseconds * 1_000_000)
     }
   }
 }

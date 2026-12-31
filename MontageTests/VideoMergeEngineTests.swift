@@ -1676,6 +1676,67 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     #expect(FileManager.default.fileExists(atPath: siblingLiveSessionDir.path) == false)
   }
 
+  @Test("writeSessionHeartbeat coalesces rapid back-to-back writes while flushing explicit historical, future, and unregistered timestamps immediately")
+  func writeSessionHeartbeatCoalescesRapidWritesAndFlushesExplicitTimestamps() throws {
+    let sandboxRoot = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: sandboxRoot)
+    }
+
+    let sessionDir = sandboxRoot.appendingPathComponent(
+      "\(VideoMergeEngine.inputDirectoryName)/coalesce-\(UUID().uuidString)",
+      isDirectory: true
+    )
+    try FileManager.default.createDirectory(at: sessionDir, withIntermediateDirectories: true)
+    defer {
+      VideoMergeEngine.unregisterActiveSessionDirectory(sessionDir)
+    }
+
+    let baseDate = Date()
+    VideoMergeEngine.writeSessionHeartbeat(in: sessionDir, at: baseDate)
+    let firstRead = try #require(
+      VideoMergeEngine.readSessionHeartbeatDate(in: sessionDir, now: baseDate)
+    )
+    #expect(abs(firstRead.timeIntervalSince(baseDate)) < 0.01)
+
+    // Back-to-back write within < 5.0s skips the redundant synchronous .atomic rewrite.
+    let rapidFollowUp = baseDate.addingTimeInterval(1.5)
+    VideoMergeEngine.writeSessionHeartbeat(in: sessionDir, at: rapidFollowUp)
+    let coalescedRead = try #require(
+      VideoMergeEngine.readSessionHeartbeatDate(in: sessionDir, now: rapidFollowUp)
+    )
+    #expect(abs(coalescedRead.timeIntervalSince(baseDate)) < 0.01)
+
+    // Explicit historical timestamp (>= 5.0s delta) flushes immediately for sweep tests.
+    let historicalDate = baseDate.addingTimeInterval(-120.0)
+    VideoMergeEngine.writeSessionHeartbeat(in: sessionDir, at: historicalDate)
+    let historicalRead = try #require(
+      VideoMergeEngine.readSessionHeartbeatDate(in: sessionDir, now: baseDate)
+    )
+    #expect(abs(historicalRead.timeIntervalSince(historicalDate)) < 0.01)
+
+    // Periodic timer tick (>= 5.0s forward delta) flushes immediately.
+    let nextTickDate = baseDate.addingTimeInterval(60.0)
+    let observerNow = baseDate.addingTimeInterval(65.0)
+    VideoMergeEngine.writeSessionHeartbeat(in: sessionDir, at: nextTickDate)
+    let nextTickRead = try #require(
+      VideoMergeEngine.readSessionHeartbeatDate(in: sessionDir, now: observerNow)
+    )
+    #expect(abs(nextTickRead.timeIntervalSince(nextTickDate)) < 0.01)
+
+    // Unregistering clears cached write state and deletes the marker so a fresh write at a nearby
+    // timestamp recreates the heartbeat immediately.
+    VideoMergeEngine.unregisterActiveSessionDirectory(sessionDir)
+    #expect(VideoMergeEngine.readSessionHeartbeatDate(in: sessionDir, now: observerNow) == nil)
+
+    let recreatedDate = nextTickDate.addingTimeInterval(1.0)
+    VideoMergeEngine.writeSessionHeartbeat(in: sessionDir, at: recreatedDate)
+    let recreatedRead = try #require(
+      VideoMergeEngine.readSessionHeartbeatDate(in: sessionDir, now: observerNow)
+    )
+    #expect(abs(recreatedRead.timeIntervalSince(recreatedDate)) < 0.01)
+  }
+
   @Test("loadClips stages in shared App Group container and protects active sessions from stale sweeps")
   func loadClipsStagesInSharedContainerAndProtectsActiveSessions() async throws {
     let dir = try makeTempDirectory()
