@@ -619,7 +619,7 @@ public final class AppSettings: ObservableObject {
       ?? FileManager.default.temporaryDirectory
   }
 
-  private enum Keys {
+  private nonisolated enum Keys {
     static let defaultClipOrder = "defaultClipOrder"
     static let transitionStyle = "transitionStyle"
     static let deleteSourceClipsAfterMerge = "deleteSourceClipsAfterMerge"
