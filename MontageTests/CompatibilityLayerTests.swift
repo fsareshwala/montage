@@ -702,10 +702,12 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     #expect(abs(trimVM.keptOutputDuration - 5.0) < 0.001)
     trimVM.setPlaybackSpeed(.double)
     #expect(trimVM.playbackSpeed == .double)
-    #expect(abs(trimVM.keptOutputDuration - 2.5) < 0.001)
+    #expect(abs(trimVM.startSeconds - 0.5) < 0.001)
+    #expect(abs(trimVM.endSeconds - 10.5) < 0.001)
+    #expect(abs(trimVM.keptOutputDuration - 5.0) < 0.001)
     #expect(trimVM.resolvedManualTrimRange == nil)
     trimVM.updateStart(4.0)
-    #expect(trimVM.resolvedManualTrimRange == ClipTrimRange(start: 4.0, end: 8.0))
+    #expect(trimVM.resolvedManualTrimRange == ClipTrimRange(start: 4.0, end: 10.5))
     trimVM.stopAndReleasePlayer()
     #expect(
       afterShiftState.reconfiguredRows(

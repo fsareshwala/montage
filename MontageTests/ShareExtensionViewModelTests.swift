@@ -4783,6 +4783,330 @@ struct ClipListSnapshotStateTests {
     #expect(abs(mediumTrimVM.endSeconds - 9.0) <= 0.01)
     #expect(mediumTrimVM.resolvedManualTrimRange == nil)
   }
+
+  @Test("ClipTrimViewModel keeps full untrimmed range while Highlight analysis is in flight, resolves live clipState updates from stale snapshots, and center-scales standalone Highlight trims")
+  func clipTrimViewModelInFlightHighlightAnalysisLiveClipLookupAndStandaloneSpeedScaling()
+    async throws
+  {
+    let suiteName = "com.sareshwala.faraaz.montage.tests.trim-inflight.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defaults.removePersistentDomain(forName: suiteName)
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let settings = AppSettings(defaults: defaults)
+    settings.autoTrimEnabled = false
+    settings.highlightMode = .fiveSeconds
+
+    let longClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/session/inflight_20s.mov"),
+      duration: 20.0,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+    let preSloMoClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/session/slomo_raw_4s.mov"),
+      assetLocalIdentifier: "SLOMO-ASSET-ID",
+      hasResolvedPhotoAsset: true,
+      duration: 4.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      nominalFrameRate: 240
+    )
+    let skippedAt2xClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/session/skipped_9s.mov"),
+      duration: 9.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      playbackSpeed: .double
+    )
+
+    // Score peaks at 2.0...7.0s on longClip (bins 4..<14) and 10.0...15.0s on the 16.0s Slo-Mo
+    // unlocked clip (bins 20..<30).
+    var longScores = Array(repeating: 0.10, count: 40)
+    for index in 4..<14 {
+      longScores[index] = 0.95
+    }
+
+    var sloMoScores = Array(repeating: 0.10, count: 32)
+    for index in 20..<30 {
+      sloMoScores[index] = 0.95
+    }
+
+    let gatedAnalyzer = GatedHighlightAnalyzer(
+      profilesByClipID: [
+        longClip.id: ClipHighlightProfile(untrimmedDuration: 20.0, binScores: longScores),
+        preSloMoClip.id: ClipHighlightProfile(untrimmedDuration: 16.0, binScores: sloMoScores),
+      ]
+    )
+    let sloMoSegment = TimeScaledSegment(
+      sourceRange: CMTimeRange(
+        start: .zero,
+        duration: CMTime(seconds: 4.0, preferredTimescale: 600)
+      ),
+      targetDuration: CMTime(seconds: 16.0, preferredTimescale: 600)
+    )
+    let preSloMoClipID = preSloMoClip.id
+    let mockEngine = MockVideoMergeEngine(
+      initialClips: [longClip, preSloMoClip, skippedAt2xClip],
+      initialPhotoAuthorizationStatus: .notDetermined,
+      prepareClipsHandler: { clips in
+        let updated = clips.map { candidate -> ClipItem in
+          if candidate.id == preSloMoClipID {
+            return ClipItem(
+              id: candidate.id,
+              fileURL: candidate.fileURL,
+              assetLocalIdentifier: candidate.assetLocalIdentifier,
+              hasResolvedPhotoAsset: true,
+              duration: 16.0,
+              naturalSize: candidate.naturalSize,
+              nominalFrameRate: candidate.nominalFrameRate,
+              scaledSegments: [sloMoSegment]
+            )
+          } else {
+            return candidate
+          }
+        }
+        return (.authorized, updated)
+      }
+    )
+
+    let vm = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: mockEngine,
+      highlightAnalyzer: gatedAnalyzer,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+    await vm.loadSharedClips()
+    await gatedAnalyzer.waitForStartedAnalysis(of: longClip.id)
+
+    #expect(vm.analyzingHighlightClipIDs.contains(longClip.id) == true)
+    #expect(vm.clipState.clips[0].highlightTrimRange == nil)
+
+    // 1. Opening ClipTrimViewModel while Highlight analysis is still queued / running keeps
+    //    0...untrimmedDuration across 1x -> 2x -> 1x speed switches and handle drag + resetTrim()
+    //    instead of jumping to a fabricated centered window (7.5...12.5s).
+    let sheetOpenSnapshot = vm.clipState.clips[0]
+    let inFlightTrimVM = ClipTrimViewModel(
+      clip: sheetOpenSnapshot,
+      automaticTrimProvider: { speed in
+        return vm.automaticHighlightTrimRange(for: sheetOpenSnapshot, playbackSpeed: speed)
+      }
+    )
+    defer {
+      inFlightTrimVM.stopAndReleasePlayer()
+    }
+
+    #expect(abs(inFlightTrimVM.startSeconds - 0.0) <= 0.01)
+    #expect(abs(inFlightTrimVM.endSeconds - 20.0) <= 0.01)
+    #expect(inFlightTrimVM.hasActiveTrim == false)
+    #expect(inFlightTrimVM.resolvedManualTrimRange == nil)
+    #expect(vm.automaticHighlightTrimRange(for: sheetOpenSnapshot, playbackSpeed: .normal) == nil)
+    #expect(vm.automaticHighlightTrimRange(for: sheetOpenSnapshot, playbackSpeed: .double) == nil)
+
+    inFlightTrimVM.setPlaybackSpeed(.double)
+    #expect(abs(inFlightTrimVM.startSeconds - 0.0) <= 0.01)
+    #expect(abs(inFlightTrimVM.endSeconds - 20.0) <= 0.01)
+    #expect(inFlightTrimVM.resolvedManualTrimRange == nil)
+
+    inFlightTrimVM.setPlaybackSpeed(.normal)
+    #expect(abs(inFlightTrimVM.startSeconds - 0.0) <= 0.01)
+    #expect(abs(inFlightTrimVM.endSeconds - 20.0) <= 0.01)
+    #expect(inFlightTrimVM.hasActiveTrim == false)
+    #expect(inFlightTrimVM.resolvedManualTrimRange == nil)
+
+    inFlightTrimVM.beginScrubbing()
+    inFlightTrimVM.updateStart(3.0)
+    inFlightTrimVM.updateEnd(11.0)
+    inFlightTrimVM.endScrubbing()
+    #expect(inFlightTrimVM.hasActiveTrim == true)
+    #expect(inFlightTrimVM.resolvedManualTrimRange == ClipTrimRange(start: 3.0, end: 11.0))
+
+    inFlightTrimVM.resetTrim()
+    #expect(abs(inFlightTrimVM.startSeconds - 0.0) <= 0.01)
+    #expect(abs(inFlightTrimVM.endSeconds - 20.0) <= 0.01)
+    #expect(inFlightTrimVM.hasActiveTrim == false)
+    #expect(inFlightTrimVM.resolvedManualTrimRange == nil)
+
+    // Meanwhile, skippedAt2xClip (9.0s at 2x, neither cached nor in analyzingHighlightClipIDs)
+    // retains the centered neutral fallback when switched down to 1x inside ClipTrimViewModel.
+    let skippedSnapshot = vm.clipState.clips[2]
+    #expect(vm.analyzingHighlightClipIDs.contains(skippedSnapshot.id) == false)
+    let skippedNeutral1x = try #require(
+      vm.automaticHighlightTrimRange(for: skippedSnapshot, playbackSpeed: .normal)
+    )
+    #expect(abs(skippedNeutral1x.start - 2.0) <= 0.01)
+    #expect(abs(skippedNeutral1x.end - 7.0) <= 0.01)
+
+    // 2. Once background Highlight analysis finishes (and foreground PhotoKit Slo-Mo enrichment
+    //    updates preSloMoClip from 4.0s -> 16.0s), automaticHighlightTrimRange resolves the live
+    //    clipState clip even when passed the stale sheet-open ClipItem snapshots.
+    let stalePreSloMoSnapshot = vm.clipState.clips[1]
+    let preSloMoTrimVM = ClipTrimViewModel(
+      clip: stalePreSloMoSnapshot,
+      automaticTrimProvider: { speed in
+        return vm.automaticHighlightTrimRange(for: stalePreSloMoSnapshot, playbackSpeed: speed)
+      }
+    )
+    defer {
+      preSloMoTrimVM.stopAndReleasePlayer()
+    }
+
+    gatedAnalyzer.resumeAnalysis(of: longClip.id)
+    for _ in 0..<40 {
+      if !vm.isAnalyzingHighlights {
+        break
+      }
+
+      try? await Task.sleep(for: .milliseconds(10))
+    }
+
+    let resolvedLong1x = try #require(
+      vm.automaticHighlightTrimRange(for: sheetOpenSnapshot, playbackSpeed: .normal)
+    )
+    #expect(abs(resolvedLong1x.start - 2.0) <= 0.01)
+    #expect(abs(resolvedLong1x.end - 7.0) <= 0.01)
+
+    let resolvedLong2x = try #require(
+      vm.automaticHighlightTrimRange(for: sheetOpenSnapshot, playbackSpeed: .double)
+    )
+    #expect(abs(resolvedLong2x.start - 2.0) <= 0.01)
+    #expect(abs(resolvedLong2x.end - 12.0) <= 0.01)
+
+    inFlightTrimVM.setPlaybackSpeed(.double)
+    #expect(abs(inFlightTrimVM.startSeconds - resolvedLong2x.start) <= 0.01)
+    #expect(abs(inFlightTrimVM.endSeconds - resolvedLong2x.end) <= 0.01)
+    inFlightTrimVM.setPlaybackSpeed(.normal)
+    #expect(abs(inFlightTrimVM.startSeconds - 2.0) <= 0.01)
+    #expect(abs(inFlightTrimVM.endSeconds - 7.0) <= 0.01)
+
+    // Simulate foreground PhotoKit Slo-Mo enrichment stretching preSloMoClip from 4.0s -> 16.0s.
+    mockEngine.setPhotoLibraryAuthorizationStatus(.authorized)
+    vm.refreshSettingsFromForeground()
+    await gatedAnalyzer.waitForStartedAnalysis(of: preSloMoClip.id)
+    gatedAnalyzer.resumeAnalysis(of: preSloMoClip.id)
+    for _ in 0..<40 {
+      if !vm.isAnalyzingHighlights, vm.clipState.clips[1].untrimmedDuration > 15.0 {
+        break
+      }
+
+      try? await Task.sleep(for: .milliseconds(10))
+    }
+
+    let resolvedSloMo1x = try #require(
+      vm.automaticHighlightTrimRange(for: stalePreSloMoSnapshot, playbackSpeed: .normal)
+    )
+    #expect(abs(resolvedSloMo1x.start - 10.0) <= 0.01)
+    #expect(abs(resolvedSloMo1x.end - 15.0) <= 0.01)
+
+    // Pre-existing ClipTrimViewModel opened on the 4.0s snapshot clamps safely to 0...4.0s.
+    preSloMoTrimVM.setPlaybackSpeed(.onePointFive)
+    #expect(preSloMoTrimVM.startSeconds >= 0.0)
+    #expect(preSloMoTrimVM.endSeconds <= preSloMoTrimVM.untrimmedDuration + 0.001)
+    preSloMoTrimVM.resetTrim()
+    #expect(abs(preSloMoTrimVM.startSeconds - 0.0) <= 0.01)
+    #expect(abs(preSloMoTrimVM.endSeconds - 4.0) <= 0.01)
+
+    // Uncached existing highlightTrimRange on live clipState also center-scales across speeds.
+    let uncached20sClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/session/pretrimmed_20s.mov"),
+      duration: 20.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      highlightTrimRange: ClipTrimRange(start: 2.0, end: 7.0)
+    )
+    let uncachedVM = ShareExtensionViewModel(
+      extensionItems: [],
+      settings: settings,
+      engine: MockVideoMergeEngine(initialClips: [uncached20sClip]),
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+    uncachedVM.clipState.load([uncached20sClip])
+    let staleUncachedSnapshot = ClipItem(
+      id: uncached20sClip.id,
+      fileURL: uncached20sClip.fileURL,
+      duration: 20.0,
+      naturalSize: uncached20sClip.naturalSize
+    )
+    #expect(
+      uncachedVM.automaticHighlightTrimRange(for: staleUncachedSnapshot, playbackSpeed: .normal)
+        == ClipTrimRange(start: 2.0, end: 7.0)
+    )
+    let uncachedScaled15x = try #require(
+      uncachedVM.automaticHighlightTrimRange(
+        for: staleUncachedSnapshot,
+        playbackSpeed: .onePointFive
+      )
+    )
+    #expect(abs(uncachedScaled15x.start - 0.75) <= 0.01)
+    #expect(abs(uncachedScaled15x.end - 8.25) <= 0.01)
+    let uncachedScaled2x = try #require(
+      uncachedVM.automaticHighlightTrimRange(for: staleUncachedSnapshot, playbackSpeed: .double)
+    )
+    #expect(abs(uncachedScaled2x.start - 0.0) <= 0.01)
+    #expect(abs(uncachedScaled2x.end - 10.0) <= 0.01)
+
+    // 3. Standalone ClipTrimViewModel (`automaticTrimProvider == nil`) center-scales
+    //    `clip.highlightTrimRange` across speed changes and returns `nil` when scaled window >= clip.
+    let standaloneLongTrimVM = ClipTrimViewModel(clip: uncached20sClip)
+    defer {
+      standaloneLongTrimVM.stopAndReleasePlayer()
+    }
+
+    #expect(abs(standaloneLongTrimVM.startSeconds - 2.0) <= 0.01)
+    #expect(abs(standaloneLongTrimVM.endSeconds - 7.0) <= 0.01)
+
+    standaloneLongTrimVM.setPlaybackSpeed(.onePointFive)
+    #expect(abs(standaloneLongTrimVM.startSeconds - 0.75) <= 0.01)
+    #expect(abs(standaloneLongTrimVM.endSeconds - 8.25) <= 0.01)
+    #expect(abs(standaloneLongTrimVM.keptOutputDuration - 5.0) <= 0.01)
+
+    standaloneLongTrimVM.setPlaybackSpeed(.double)
+    #expect(abs(standaloneLongTrimVM.startSeconds - 0.0) <= 0.01)
+    #expect(abs(standaloneLongTrimVM.endSeconds - 10.0) <= 0.01)
+    #expect(abs(standaloneLongTrimVM.keptOutputDuration - 5.0) <= 0.01)
+
+    standaloneLongTrimVM.setPlaybackSpeed(.normal)
+    #expect(abs(standaloneLongTrimVM.startSeconds - 2.0) <= 0.01)
+    #expect(abs(standaloneLongTrimVM.endSeconds - 7.0) <= 0.01)
+
+    let standalone9sClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/session/standalone_9s.mov"),
+      duration: 9.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      highlightTrimRange: ClipTrimRange(start: 2.0, end: 7.0)
+    )
+    let standalone9sTrimVM = ClipTrimViewModel(clip: standalone9sClip)
+    defer {
+      standalone9sTrimVM.stopAndReleasePlayer()
+    }
+
+    standalone9sTrimVM.setPlaybackSpeed(.double)
+    #expect(abs(standalone9sTrimVM.startSeconds - 0.0) <= 0.01)
+    #expect(abs(standalone9sTrimVM.endSeconds - 9.0) <= 0.01)
+    standalone9sTrimVM.setPlaybackSpeed(.normal)
+    #expect(abs(standalone9sTrimVM.startSeconds - 2.0) <= 0.01)
+    #expect(abs(standalone9sTrimVM.endSeconds - 7.0) <= 0.01)
+
+    let standalone2xClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/session/standalone_2x_20s.mov"),
+      duration: 20.0,
+      naturalSize: CGSize(width: 1080, height: 1920),
+      playbackSpeed: .double,
+      highlightTrimRange: ClipTrimRange(start: 5.0, end: 15.0)
+    )
+    let standalone2xTrimVM = ClipTrimViewModel(clip: standalone2xClip)
+    defer {
+      standalone2xTrimVM.stopAndReleasePlayer()
+    }
+
+    standalone2xTrimVM.setPlaybackSpeed(.normal)
+    #expect(abs(standalone2xTrimVM.startSeconds - 7.5) <= 0.01)
+    #expect(abs(standalone2xTrimVM.endSeconds - 12.5) <= 0.01)
+    #expect(abs(standalone2xTrimVM.keptOutputDuration - 5.0) <= 0.01)
+  }
 }
 
 private nonisolated final class GatedHighlightAnalyzer: HighlightWindowAnalyzing, @unchecked Sendable

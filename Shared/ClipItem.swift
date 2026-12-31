@@ -1003,6 +1003,38 @@ public nonisolated struct ClipTrimRange: Sendable, Equatable {
     }
   }
 
+  /// Builds a normalized window of `targetDuration` centered around `center` within
+  /// `0...untrimmedDuration`, shifting inward at clip edges so the requested window length is
+  /// preserved and returning `nil` when `targetDuration` covers the full untrimmed clip.
+  public static func centeredWindow(
+    around center: TimeInterval,
+    duration targetDuration: TimeInterval,
+    untrimmedDuration: TimeInterval
+  ) -> ClipTrimRange? {
+    guard
+      untrimmedDuration.isFinite,
+      targetDuration.isFinite,
+      center.isFinite,
+      targetDuration > 0,
+      targetDuration < untrimmedDuration - boundaryTolerance
+    else {
+      return nil
+    }
+
+    let effectiveDuration = max(minimumDuration, targetDuration)
+    guard effectiveDuration < untrimmedDuration - boundaryTolerance else {
+      return nil
+    }
+
+    let maxStart = max(0, untrimmedDuration - effectiveDuration)
+    let clampedStart = max(0, min(center - (effectiveDuration * 0.5), maxStart))
+    return normalized(
+      start: clampedStart,
+      end: clampedStart + effectiveDuration,
+      untrimmedDuration: untrimmedDuration
+    )
+  }
+
   /// Compact kept-window label (e.g. `0:02–0:14`, falling back to tenths for sub-half-second cuts).
   public func formattedBadge(untrimmedDuration: TimeInterval) -> String {
     let wholeStart = DurationFormatter.format(start)

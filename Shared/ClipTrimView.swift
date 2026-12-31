@@ -220,10 +220,42 @@ final class ClipTrimViewModel: ObservableObject {
 
   private func automaticTrimRange(for speed: ClipSpeed) -> ClipTrimRange? {
     if let automaticTrimProvider {
-      return automaticTrimProvider(speed)
+      guard let provided = automaticTrimProvider(speed) else {
+        return nil
+      }
+
+      if provided.start >= 0, provided.end <= untrimmedDuration {
+        return ClipTrimRange.normalized(
+          start: provided.start,
+          end: provided.end,
+          untrimmedDuration: untrimmedDuration
+        )
+      }
+
+      let providedCenter = (provided.start + provided.end) * 0.5
+      return ClipTrimRange.centeredWindow(
+        around: providedCenter,
+        duration: provided.duration,
+        untrimmedDuration: untrimmedDuration
+      )
     }
 
-    return clip.highlightTrimRange
+    guard let existing = clip.highlightTrimRange else {
+      return nil
+    }
+
+    if speed == clip.playbackSpeed {
+      return existing
+    }
+
+    let scaledDuration =
+      existing.duration * (speed.multiplier / clip.playbackSpeed.multiplier)
+    let existingCenter = (existing.start + existing.end) * 0.5
+    return ClipTrimRange.centeredWindow(
+      around: existingCenter,
+      duration: scaledDuration,
+      untrimmedDuration: untrimmedDuration
+    )
   }
 
   private var resolvedStandardTrimRange: ClipTrimRange? {

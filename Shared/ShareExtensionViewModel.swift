@@ -1109,8 +1109,12 @@ final class ShareExtensionViewModel: ObservableObject {
     for clip: ClipItem,
     playbackSpeed: ClipSpeed
   ) -> ClipTrimRange? {
+    let currentClip =
+      clipState.clips.first(where: { candidate in
+        return candidate.id == clip.id
+      }) ?? clip
     guard
-      !clip.isStaticPhoto,
+      !currentClip.isStaticPhoto,
       let targetDuration = highlightModeForMerge.targetDurationSeconds
     else {
       return nil
@@ -1118,22 +1122,35 @@ final class ShareExtensionViewModel: ObservableObject {
 
     let sourceTarget =
       highlightModeForMerge.sourceTargetDuration(for: playbackSpeed) ?? targetDuration
-    if clip.untrimmedDuration <= sourceTarget + ClipTrimRange.boundaryTolerance {
+    if currentClip.untrimmedDuration <= sourceTarget + ClipTrimRange.boundaryTolerance {
       return nil
     }
 
-    if let cached = highlightProfilesByClipID[clip.id],
-      abs(cached.untrimmedDuration - clip.untrimmedDuration) <= 0.1
+    if let cached = highlightProfilesByClipID[currentClip.id],
+      abs(cached.untrimmedDuration - currentClip.untrimmedDuration) <= 0.1
     {
       return cached.bestWindow(targetDuration: sourceTarget)
     }
 
-    if playbackSpeed == clip.playbackSpeed, let existing = clip.highlightTrimRange {
-      return existing
+    if let existing = currentClip.highlightTrimRange {
+      if playbackSpeed == currentClip.playbackSpeed {
+        return existing
+      }
+
+      let existingCenter = (existing.start + existing.end) * 0.5
+      return ClipTrimRange.centeredWindow(
+        around: existingCenter,
+        duration: sourceTarget,
+        untrimmedDuration: currentClip.untrimmedDuration
+      )
+    }
+
+    if analyzingHighlightClipIDs.contains(currentClip.id) {
+      return nil
     }
 
     return ClipHighlightProfile.neutral(
-      untrimmedDuration: clip.untrimmedDuration
+      untrimmedDuration: currentClip.untrimmedDuration
     ).bestWindow(targetDuration: sourceTarget)
   }
 
