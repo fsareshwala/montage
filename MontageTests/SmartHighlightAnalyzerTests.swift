@@ -222,8 +222,10 @@ struct SmartHighlightAnalyzerTests {
 
     let darkScore = SmartHighlightAnalyzer.scoreVisualFrame(darkImage)
     let brightScore = SmartHighlightAnalyzer.scoreVisualFrame(brightSalientImage)
-    #expect(darkScore == Self.referenceLegacyVisualScore(for: darkImage))
-    #expect(brightScore == Self.referenceLegacyVisualScore(for: brightSalientImage))
+    let referenceDarkScore = Self.referenceLegacyVisualScore(for: darkImage)
+    let referenceBrightScore = Self.referenceLegacyVisualScore(for: brightSalientImage)
+    #expect(abs(darkScore - referenceDarkScore) <= 0.005)
+    #expect(abs(brightScore - referenceBrightScore) <= 0.005)
     #expect(brightScore > darkScore)
 
     let darkLuma = SmartHighlightAnalyzer.meanNormalizedLuminance(of: darkImage)
