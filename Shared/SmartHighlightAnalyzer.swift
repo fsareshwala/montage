@@ -555,32 +555,24 @@ public nonisolated final class SmartHighlightAnalyzer: HighlightWindowAnalyzing 
     }
 
     let analysisDuration = min(duration, Self.maxAudioAnalysisDuration)
-    if clip.hasTimeScaling, let firstSource = clip.scaledSegments?.first?.sourceRange.start {
-      reader.timeRange = CMTimeRange(
-        start: firstSource,
-        duration: CMTime(
-          seconds: analysisDuration,
-          preferredTimescale: MergeConfiguration.compositionTimescale
-        )
-      )
-    } else if clip.sourceVideoTimeRange.isValid {
-      let clampedLength = min(analysisDuration, max(0, clip.sourceVideoTimeRange.duration.seconds))
-      reader.timeRange = CMTimeRange(
-        start: clip.sourceVideoTimeRange.start,
-        duration: CMTime(
-          seconds: clampedLength,
-          preferredTimescale: MergeConfiguration.compositionTimescale
-        )
-      )
-    } else {
-      reader.timeRange = CMTimeRange(
-        start: .zero,
-        duration: CMTime(
-          seconds: analysisDuration,
-          preferredTimescale: MergeConfiguration.compositionTimescale
-        )
-      )
+    let sourceWindow = Self.sourceAudioAnalysisRange(
+      for: clip,
+      maxPlaybackDuration: analysisDuration
+    )
+    let firstSourceSeconds = sourceWindow.firstSourceSeconds
+    let cappedSourceEnd = sourceWindow.cappedSourceEnd
+    let maxSourceOffsetSeconds = max(0, cappedSourceEnd - firstSourceSeconds)
+    guard maxSourceOffsetSeconds > 0 else {
+      return nil
     }
+
+    reader.timeRange = CMTimeRange(
+      start: sourceWindow.start,
+      duration: CMTime(
+        seconds: maxSourceOffsetSeconds,
+        preferredTimescale: MergeConfiguration.compositionTimescale
+      )
+    )
 
     let outputSettings: [String: Any] = [
       AVFormatIDKey: kAudioFormatLinearPCM,
@@ -614,8 +606,15 @@ public nonisolated final class SmartHighlightAnalyzer: HighlightWindowAnalyzing 
       return nil
     }
 
+    let maxPlaybackDuration = min(clip.untrimmedDuration, analysisDuration)
     let analyzer = SNAudioStreamAnalyzer(format: analysisFormat)
-    let observer = HighlightSoundObserver(binCount: binCount, clip: clip)
+    let observer = HighlightSoundObserver(
+      binCount: binCount,
+      clip: clip,
+      firstSourceSeconds: firstSourceSeconds,
+      cappedSourceEnd: cappedSourceEnd,
+      maxPlaybackDuration: maxPlaybackDuration
+    )
     var hasSoundRequest = false
     if let request = try? SNClassifySoundRequest(classifierIdentifier: .version1) {
       request.windowDuration = CMTime(seconds: 1.0, preferredTimescale: 600)
@@ -640,25 +639,44 @@ public nonisolated final class SmartHighlightAnalyzer: HighlightWindowAnalyzing 
     chunkBuffer.reserveCapacity(Self.audioChunkSampleCount)
     var totalFramesProcessed: AVAudioFramePosition = 0
     var maxEnergySamplesObserved = false
+    let maxSourceFrames = AVAudioFramePosition(
+      max(1, Int64(ceil(maxSourceOffsetSeconds * Self.audioSampleRate)))
+    )
 
     let processChunk: ([Float], AVAudioFramePosition) -> Void = { samples, startFrame in
       guard !samples.isEmpty else {
         return
       }
 
-      maxEnergySamplesObserved = true
+      var validSampleCount = 0
       var sampleOffset = 0
       while sampleOffset < samples.count {
         let frameIndex = startFrame + AVAudioFramePosition(sampleOffset)
         let sourceSeconds = Double(frameIndex) / Self.audioSampleRate
+        let absoluteSourceSeconds = firstSourceSeconds + sourceSeconds
+        guard absoluteSourceSeconds < cappedSourceEnd else {
+          break
+        }
+
         let playbackSeconds = Self.playbackOffset(forSourceSeconds: sourceSeconds, clip: clip)
+        guard playbackSeconds < clip.untrimmedDuration, playbackSeconds < maxPlaybackDuration else {
+          break
+        }
+
+        maxEnergySamplesObserved = true
         let binIndex = min(
           binCount - 1,
           max(0, Int(floor(playbackSeconds / ClipHighlightProfile.binDuration)))
         )
 
         let remainingInSample = samples.count - sampleOffset
-        let take = min(remainingInSample, 512)
+        let remainingBeforeCap = Int(
+          max(
+            1,
+            Int64(ceil((cappedSourceEnd - absoluteSourceSeconds) * Self.audioSampleRate))
+          )
+        )
+        let take = min(remainingInSample, min(512, remainingBeforeCap))
         var sumSquares: Double = 0
         for local in 0..<take {
           let sample = Double(samples[sampleOffset + local])
@@ -668,17 +686,18 @@ public nonisolated final class SmartHighlightAnalyzer: HighlightWindowAnalyzing 
         rmsSums[binIndex] += sumSquares
         rmsCounts[binIndex] += take
         sampleOffset += take
+        validSampleCount = sampleOffset
       }
 
-      if hasSoundRequest {
-        let frameCount = AVAudioFrameCount(samples.count)
+      if hasSoundRequest && validSampleCount > 0 {
+        let frameCount = AVAudioFrameCount(validSampleCount)
         if let pcmBuffer = AVAudioPCMBuffer(pcmFormat: analysisFormat, frameCapacity: frameCount),
           let channelData = pcmBuffer.floatChannelData?[0]
         {
           pcmBuffer.frameLength = frameCount
           samples.withUnsafeBufferPointer { pointer in
             if let base = pointer.baseAddress {
-              channelData.update(from: base, count: samples.count)
+              channelData.update(from: base, count: validSampleCount)
             }
           }
           analyzer.analyze(pcmBuffer, atAudioFramePosition: startFrame)
@@ -717,13 +736,24 @@ public nonisolated final class SmartHighlightAnalyzer: HighlightWindowAnalyzing 
           }
 
           let floatCount = length / MemoryLayout<Float>.size
+          var reachedSourceCap = false
           dataPointer.withMemoryRebound(to: Float.self, capacity: floatCount) { floatPointer in
             var index = 0
             while index < floatCount {
+              let queuedFrames = totalFramesProcessed + AVAudioFramePosition(chunkBuffer.count)
+              let remainingAllowed = Int(max(0, maxSourceFrames - queuedFrames))
+              if remainingAllowed == 0 {
+                reachedSourceCap = true
+                break
+              }
+
               let needed = Self.audioChunkSampleCount - chunkBuffer.count
-              let available = floatCount - index
+              let available = min(floatCount - index, remainingAllowed)
               let copyCount = min(needed, available)
-              let slice = UnsafeBufferPointer(start: floatPointer.advanced(by: index), count: copyCount)
+              let slice = UnsafeBufferPointer(
+                start: floatPointer.advanced(by: index),
+                count: copyCount
+              )
               chunkBuffer.append(contentsOf: slice)
               index += copyCount
 
@@ -735,7 +765,11 @@ public nonisolated final class SmartHighlightAnalyzer: HighlightWindowAnalyzing 
             }
           }
 
-          return true
+          if reachedSourceCap {
+            return false
+          } else {
+            return true
+          }
         }
 
         if !didRead {
@@ -814,6 +848,41 @@ public nonisolated final class SmartHighlightAnalyzer: HighlightWindowAnalyzing 
     return 0.0
   }
 
+  static func sourceAudioAnalysisRange(
+    for clip: ClipItem,
+    maxPlaybackDuration: TimeInterval
+  ) -> (start: CMTime, firstSourceSeconds: TimeInterval, cappedSourceEnd: TimeInterval) {
+    let clampedPlayback = max(0, min(clip.untrimmedDuration, maxPlaybackDuration))
+    if clip.hasTimeScaling,
+      let segments = clip.scaledSegments,
+      let firstSegment = segments.first,
+      let lastSegment = segments.last
+    {
+      let firstSource = firstSegment.sourceRange.start
+      let firstSourceSeconds = max(0, firstSource.seconds)
+      let lastSourceEnd = max(firstSourceSeconds, lastSegment.sourceRange.end.seconds)
+      let requestedSourceEnd = sourceSeconds(
+        forPlaybackOffset: clampedPlayback,
+        clip: clip
+      )
+      let cappedSourceEnd = min(lastSourceEnd, max(firstSourceSeconds, requestedSourceEnd))
+      return (firstSource, firstSourceSeconds, cappedSourceEnd)
+    } else if clip.sourceVideoTimeRange.isValid {
+      let firstSourceSeconds = max(0, clip.sourceVideoTimeRange.start.seconds)
+      let clampedLength = min(
+        clampedPlayback,
+        max(0, clip.sourceVideoTimeRange.duration.seconds)
+      )
+      return (
+        clip.sourceVideoTimeRange.start,
+        firstSourceSeconds,
+        firstSourceSeconds + clampedLength
+      )
+    } else {
+      return (.zero, 0, clampedPlayback)
+    }
+  }
+
   private static func sourceSeconds(forPlaybackOffset playbackOffset: TimeInterval, clip: ClipItem)
     -> TimeInterval
   {
@@ -868,11 +937,23 @@ private nonisolated final class HighlightSoundObserver: NSObject, SNResultsObser
   private let lock = NSLock()
   private let binCount: Int
   private let clip: ClipItem
+  private let firstSourceSeconds: TimeInterval
+  private let cappedSourceEnd: TimeInterval
+  private let maxPlaybackDuration: TimeInterval
   private var binBoosts: [Double]
 
-  init(binCount: Int, clip: ClipItem) {
+  init(
+    binCount: Int,
+    clip: ClipItem,
+    firstSourceSeconds: TimeInterval,
+    cappedSourceEnd: TimeInterval,
+    maxPlaybackDuration: TimeInterval
+  ) {
     self.binCount = max(1, binCount)
     self.clip = clip
+    self.firstSourceSeconds = firstSourceSeconds
+    self.cappedSourceEnd = cappedSourceEnd
+    self.maxPlaybackDuration = maxPlaybackDuration
     self.binBoosts = Array(repeating: 0.0, count: max(1, binCount))
     super.init()
   }
@@ -899,15 +980,33 @@ private nonisolated final class HighlightSoundObserver: NSObject, SNResultsObser
 
     let range = classificationResult.timeRange
     let startSource = max(0, range.start.seconds)
-    let endSource = max(startSource, range.end.seconds)
+    guard firstSourceSeconds + startSource < cappedSourceEnd else {
+      return
+    }
+
+    let maxSourceOffset = max(0, cappedSourceEnd - firstSourceSeconds)
+    let endSource = min(maxSourceOffset, max(startSource, range.end.seconds))
+    guard endSource > startSource else {
+      return
+    }
+
     let startPlayback = SmartHighlightAnalyzer.playbackOffset(
       forSourceSeconds: startSource,
       clip: clip
     )
-    let endPlayback = max(
-      startPlayback,
-      SmartHighlightAnalyzer.playbackOffset(forSourceSeconds: endSource, clip: clip)
+    guard startPlayback < clip.untrimmedDuration, startPlayback < maxPlaybackDuration else {
+      return
+    }
+
+    let rawEndPlayback = SmartHighlightAnalyzer.playbackOffset(
+      forSourceSeconds: endSource,
+      clip: clip
     )
+    let playbackCap = min(clip.untrimmedDuration, maxPlaybackDuration)
+    let endPlayback = min(playbackCap, max(startPlayback, rawEndPlayback))
+    guard endPlayback > startPlayback else {
+      return
+    }
 
     let firstIndex = max(0, Int(floor(startPlayback / ClipHighlightProfile.binDuration)))
     let lastIndex = min(

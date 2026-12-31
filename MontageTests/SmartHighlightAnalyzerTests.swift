@@ -116,6 +116,205 @@ struct SmartHighlightAnalyzerTests {
     }
   }
 
+  @Test("Slo-Mo audio highlight analysis maps playback cap to source range and ignores overhanging post-video audio")
+  func sloMoAudioAnalysisClampsToSourceRangeAndIgnoresPostVideoOverhang() async throws {
+    let tempURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent("highlight-slomo-overhang-\(UUID().uuidString).mov")
+    defer {
+      try? FileManager.default.removeItem(at: tempURL)
+    }
+
+    // 3.0s raw video track (uniform bright visual frames) + 6.0s audio track where 0...3.0s has an
+    // interior tone at 1.25...1.75s (quiet at 0...1.0s and 2.0...3.0s) and 3.0...6.0s blasts full-scale
+    // overhanging post-video audio.
+    try await Self.writeSyntheticSloMoOverhangVideo(to: tempURL)
+
+    let sloMoSegments = [
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: .zero,
+          duration: CMTime(seconds: 1.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 1.0, preferredTimescale: 600)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(seconds: 1.0, preferredTimescale: 600),
+          duration: CMTime(seconds: 1.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 3.8, preferredTimescale: 600)
+      ),
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: CMTime(seconds: 2.0, preferredTimescale: 600),
+          duration: CMTime(seconds: 1.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 1.0, preferredTimescale: 600)
+      ),
+    ]
+    let sloMoClip = ClipItem(
+      fileURL: tempURL,
+      duration: 3.0,
+      sourceVideoTimeRange: CMTimeRange(
+        start: .zero,
+        duration: CMTime(seconds: 3.0, preferredTimescale: 600)
+      ),
+      naturalSize: CGSize(width: 160, height: 160),
+      nominalFrameRate: 240
+    ).updatingScaledSegments(sloMoSegments)
+
+    #expect(sloMoClip.hasTimeScaling == true)
+    #expect(abs(sloMoClip.untrimmedDuration - 5.8) <= 0.01)
+
+    let sourceWindow = SmartHighlightAnalyzer.sourceAudioAnalysisRange(
+      for: sloMoClip,
+      maxPlaybackDuration: SmartHighlightAnalyzer.maxAudioAnalysisDuration
+    )
+    #expect(abs(sourceWindow.firstSourceSeconds - 0.0) <= 0.001)
+    #expect(abs(sourceWindow.cappedSourceEnd - 3.0) <= 0.001)
+
+    // Verify a >120s stretched Slo-Mo clip maps the 120s playback cap back to source seconds (20s)
+    // rather than decoding 120s of unscaled source audio.
+    let longSegments = [
+      TimeScaledSegment(
+        sourceRange: CMTimeRange(
+          start: .zero,
+          duration: CMTime(seconds: 30.0, preferredTimescale: 600)
+        ),
+        targetDuration: CMTime(seconds: 180.0, preferredTimescale: 600)
+      ),
+    ]
+    let longSloMoClip = ClipItem(
+      fileURL: tempURL,
+      duration: 30.0,
+      sourceVideoTimeRange: CMTimeRange(
+        start: .zero,
+        duration: CMTime(seconds: 30.0, preferredTimescale: 600)
+      ),
+      naturalSize: CGSize(width: 160, height: 160),
+      nominalFrameRate: 240
+    ).updatingScaledSegments(longSegments)
+    let longWindow = SmartHighlightAnalyzer.sourceAudioAnalysisRange(
+      for: longSloMoClip,
+      maxPlaybackDuration: SmartHighlightAnalyzer.maxAudioAnalysisDuration
+    )
+    #expect(abs((longWindow.cappedSourceEnd - longWindow.firstSourceSeconds) - 20.0) <= 0.01)
+
+    let profile = await SmartHighlightAnalyzer.shared.analyzeClipProfile(for: sloMoClip)
+    #expect(profile.binScores.count == 12)
+
+    let openingQuietScore = profile.binScores[0]
+    let interiorAudibleScore = profile.binScores[5]
+    let finalQuietBinScore = profile.binScores[11]
+
+    // Overhanging 3.0...6.0s blasting audio must not leak into bin 11 (5.5...5.8s playback).
+    #expect(abs(finalQuietBinScore - openingQuietScore) <= 0.08)
+    #expect(interiorAudibleScore > finalQuietBinScore + 0.12)
+  }
+
+  private static func writeSyntheticSloMoOverhangVideo(to outputURL: URL) async throws {
+    let width = 160
+    let height = 160
+    let fps: Int32 = 10
+    let videoSeconds = 3
+    let audioSeconds = 6
+    let totalVideoFrames = Int(fps) * videoSeconds
+
+    let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
+
+    let videoSettings: [String: Any] = [
+      AVVideoCodecKey: AVVideoCodecType.h264,
+      AVVideoWidthKey: width,
+      AVVideoHeightKey: height,
+    ]
+    let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+    videoInput.expectsMediaDataInRealTime = false
+    let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+      assetWriterInput: videoInput,
+      sourcePixelBufferAttributes: [
+        kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA),
+        kCVPixelBufferWidthKey as String: width,
+        kCVPixelBufferHeightKey as String: height,
+      ]
+    )
+    writer.add(videoInput)
+
+    let sampleRate = 16_000
+    let audioSettings: [String: Any] = [
+      AVFormatIDKey: kAudioFormatLinearPCM,
+      AVSampleRateKey: sampleRate,
+      AVNumberOfChannelsKey: 1,
+      AVLinearPCMBitDepthKey: 16,
+      AVLinearPCMIsFloatKey: false,
+      AVLinearPCMIsNonInterleaved: false,
+      AVLinearPCMIsBigEndianKey: false,
+    ]
+    let audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
+    audioInput.expectsMediaDataInRealTime = false
+    writer.add(audioInput)
+
+    #expect(writer.startWriting())
+    writer.startSession(atSourceTime: .zero)
+
+    let samplesPerChunk = sampleRate / Int(fps)
+    let totalAudioChunks = Int(fps) * audioSeconds
+    var sampleOffset = 0
+
+    for chunkIndex in 0..<totalAudioChunks {
+      if chunkIndex < totalVideoFrames {
+        while !videoInput.isReadyForMoreMediaData {
+          try await Task.sleep(nanoseconds: 2_000_000)
+        }
+
+        if let buffer = makeTestPixelBuffer(width: width, height: height, isBright: true) {
+          let pts = CMTime(value: Int64(chunkIndex), timescale: fps)
+          adaptor.append(buffer, withPresentationTime: pts)
+        }
+
+        if chunkIndex == totalVideoFrames - 1 {
+          videoInput.markAsFinished()
+        }
+      }
+
+      while !audioInput.isReadyForMoreMediaData {
+        try await Task.sleep(nanoseconds: 2_000_000)
+      }
+
+      let sourceTimeSeconds = Double(chunkIndex) / Double(fps)
+      let amplitude: Double
+      if sourceTimeSeconds >= 3.0 {
+        amplitude = 30_000.0
+      } else if sourceTimeSeconds >= 1.25 && sourceTimeSeconds < 1.75 {
+        amplitude = 8_000.0
+      } else {
+        amplitude = 80.0
+      }
+
+      if let sampleBuffer = makeTestAudioSampleBuffer(
+        sampleRate: sampleRate,
+        startSample: sampleOffset,
+        sampleCount: samplesPerChunk,
+        amplitude: amplitude
+      ) {
+        audioInput.append(sampleBuffer)
+      }
+
+      sampleOffset += samplesPerChunk
+    }
+
+    audioInput.markAsFinished()
+
+    await withCheckedContinuation { continuation in
+      writer.finishWriting {
+        continuation.resume()
+      }
+    }
+
+    if writer.status != .completed {
+      throw writer.error ?? VideoMergeError.exportFailed("Synthetic Slo-Mo overhang video failed")
+    }
+  }
+
   private static func writeSyntheticThreeSegmentVideo(to outputURL: URL) async throws {
     let width = 160
     let height = 160
@@ -277,6 +476,27 @@ struct SmartHighlightAnalyzerTests {
     sampleCount: Int,
     audible: Bool
   ) -> CMSampleBuffer? {
+    let amplitude: Double
+    if audible {
+      amplitude = 20_000.0
+    } else {
+      amplitude = 0.0
+    }
+
+    return makeTestAudioSampleBuffer(
+      sampleRate: sampleRate,
+      startSample: startSample,
+      sampleCount: sampleCount,
+      amplitude: amplitude
+    )
+  }
+
+  private static func makeTestAudioSampleBuffer(
+    sampleRate: Int,
+    startSample: Int,
+    sampleCount: Int,
+    amplitude: Double
+  ) -> CMSampleBuffer? {
     var asbd = AudioStreamBasicDescription(
       mSampleRate: Float64(sampleRate),
       mFormatID: kAudioFormatLinearPCM,
@@ -307,9 +527,8 @@ struct SmartHighlightAnalyzerTests {
     }
 
     var samples = [Int16](repeating: 0, count: sampleCount)
-    if audible {
+    if amplitude > 0 {
       let frequency = 440.0
-      let amplitude = 20_000.0
       for index in 0..<sampleCount {
         let t = Double(startSample + index) / Double(sampleRate)
         samples[index] = Int16(amplitude * sin(2.0 * .pi * frequency * t))
