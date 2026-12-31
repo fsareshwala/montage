@@ -4570,6 +4570,219 @@ struct ClipListSnapshotStateTests {
     #expect(abs(vm.clipState.clips[1].duration - 5.0) <= 0.01)
     #expect(gatedAnalyzer.hasStartedAnalysis(of: clip2.id) == false)
   }
+
+  @Test("ClipTrimViewModel.setPlaybackSpeed updates startSeconds, endSeconds, playhead, and single-handle drag baselines on non-overridden Highlight clips while preserving manual trim overrides")
+  func clipTrimViewModelSetPlaybackSpeedUpdatesAutomaticHighlightWindowAndPreservesManualOverrides()
+    async throws
+  {
+    let dir = try TestVideoFixtureFactory.makeTempDirectory(named: "ClipTrimSpeedHighlightWindow")
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let suiteName = "com.sareshwala.faraaz.montage.tests.trim-speed-window.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defaults.removePersistentDomain(forName: suiteName)
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let settings = AppSettings(defaults: defaults)
+    settings.autoTrimEnabled = false
+    settings.highlightMode = .fiveSeconds
+
+    let mediumVideoURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "medium_9s.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 9.0,
+      fps: 10,
+      color: .blue
+    )
+
+    let longClip = ClipItem(
+      fileURL: URL(fileURLWithPath: "/tmp/MontageInput/session/long_20s.mov"),
+      duration: 20.0,
+      naturalSize: CGSize(width: 1080, height: 1920)
+    )
+    let mediumClip = ClipItem(
+      fileURL: mediumVideoURL,
+      duration: 9.0,
+      naturalSize: CGSize(width: 160, height: 90)
+    )
+
+    // Score peaks centered around 4.0...9.0s on the 20s clip (40 x 0.5s bins -> 8..<18) and
+    // 2.0...7.0s on the 9s clip (18 x 0.5s bins -> 4..<14).
+    var longScores = Array(repeating: 0.10, count: 40)
+    for index in 8..<18 {
+      longScores[index] = 0.95
+    }
+
+    var mediumScores = Array(repeating: 0.10, count: 18)
+    for index in 4..<14 {
+      mediumScores[index] = 0.95
+    }
+
+    let stubAnalyzer = StubHighlightAnalyzer(
+      profilesByClipID: [
+        longClip.id: ClipHighlightProfile(untrimmedDuration: 20.0, binScores: longScores),
+        mediumClip.id: ClipHighlightProfile(untrimmedDuration: 9.0, binScores: mediumScores),
+      ]
+    )
+    let vm = ShareExtensionViewModel(
+      extensionItems: [NSExtensionItem()],
+      settings: settings,
+      engine: MockVideoMergeEngine(initialClips: [longClip, mediumClip]),
+      highlightAnalyzer: stubAnalyzer,
+      completionDismissDelayMilliseconds: 0,
+      onCancel: {},
+      onComplete: {}
+    )
+    await vm.loadSharedClips()
+    for _ in 0..<40 {
+      if !vm.isAnalyzingHighlights {
+        break
+      }
+
+      try? await Task.sleep(for: .milliseconds(10))
+    }
+
+    // 1. 20s clip under 5s Highlight Mode: switching 1x <-> 1.5x <-> 2x updates startSeconds,
+    //    endSeconds, and playheadSeconds to the speed-scaled source window while keeping output
+    //    duration at 5.0s and preserving automatic Highlight Mode (`resolvedManualTrimRange == nil`).
+    let loadedLong = vm.clipState.clips[0]
+    let longTrimVM = ClipTrimViewModel(
+      clip: loadedLong,
+      automaticTrimProvider: { speed in
+        return vm.automaticHighlightTrimRange(for: loadedLong, playbackSpeed: speed)
+      }
+    )
+    defer {
+      longTrimVM.stopAndReleasePlayer()
+    }
+
+    #expect(abs(longTrimVM.startSeconds - 4.0) <= 0.01)
+    #expect(abs(longTrimVM.endSeconds - 9.0) <= 0.01)
+    #expect(abs(longTrimVM.keptDuration - 5.0) <= 0.01)
+    #expect(abs(longTrimVM.keptOutputDuration - 5.0) <= 0.01)
+    #expect(abs(longTrimVM.playheadSeconds - longTrimVM.startSeconds) <= 0.01)
+    #expect(longTrimVM.hasActiveTrim == false)
+    #expect(longTrimVM.resolvedManualTrimRange == nil)
+
+    longTrimVM.setPlaybackSpeed(.onePointFive)
+    let expectedLong15x = try #require(
+      vm.automaticHighlightTrimRange(for: loadedLong, playbackSpeed: .onePointFive)
+    )
+    #expect(abs(longTrimVM.startSeconds - expectedLong15x.start) <= 0.01)
+    #expect(abs(longTrimVM.endSeconds - expectedLong15x.end) <= 0.01)
+    #expect(abs(longTrimVM.keptDuration - 7.5) <= 0.01)
+    #expect(abs(longTrimVM.keptOutputDuration - 5.0) <= 0.01)
+    #expect(abs(longTrimVM.playheadSeconds - expectedLong15x.start) <= 0.01)
+    #expect(longTrimVM.hasActiveTrim == false)
+    #expect(longTrimVM.resolvedManualTrimRange == nil)
+
+    longTrimVM.setPlaybackSpeed(.double)
+    let expectedLong2x = try #require(
+      vm.automaticHighlightTrimRange(for: loadedLong, playbackSpeed: .double)
+    )
+    #expect(abs(longTrimVM.startSeconds - expectedLong2x.start) <= 0.01)
+    #expect(abs(longTrimVM.endSeconds - expectedLong2x.end) <= 0.01)
+    #expect(abs(longTrimVM.keptDuration - 10.0) <= 0.01)
+    #expect(abs(longTrimVM.keptOutputDuration - 5.0) <= 0.01)
+    #expect(abs(longTrimVM.playheadSeconds - expectedLong2x.start) <= 0.01)
+    #expect(longTrimVM.hasActiveTrim == false)
+    #expect(longTrimVM.resolvedManualTrimRange == nil)
+
+    longTrimVM.setPlaybackSpeed(.normal)
+    #expect(abs(longTrimVM.startSeconds - 4.0) <= 0.01)
+    #expect(abs(longTrimVM.endSeconds - 9.0) <= 0.01)
+    #expect(abs(longTrimVM.keptDuration - 5.0) <= 0.01)
+    #expect(abs(longTrimVM.keptOutputDuration - 5.0) <= 0.01)
+
+    // 2. 9s clip under 5s Highlight Mode:
+    //    - 1x selects 2.0...7.0s (5.0s output).
+    //    - Switching 1x -> 2x expands to full 0.0...9.0s (4.5s output, since 10s source > 9s clip).
+    //    - Live player playback at 8.4s clamps/seeks back into 2.0...7.0s when switching 2x -> 1x.
+    //    - Switching 1x -> 2x and dragging ONLY End to 8.5s keeps untouched Start at 0.0s (not 2.0s!).
+    let loadedMedium = vm.clipState.clips[1]
+    let mediumTrimVM = ClipTrimViewModel(
+      clip: loadedMedium,
+      automaticTrimProvider: { speed in
+        return vm.automaticHighlightTrimRange(for: loadedMedium, playbackSpeed: speed)
+      }
+    )
+    defer {
+      mediumTrimVM.stopAndReleasePlayer()
+    }
+
+    mediumTrimVM.prepareMediaIfNeeded()
+    await pollUntilForTesting(description: "mediumTrimVM player installed") {
+      return mediumTrimVM.player != nil
+    }
+
+    #expect(abs(mediumTrimVM.startSeconds - 2.0) <= 0.01)
+    #expect(abs(mediumTrimVM.endSeconds - 7.0) <= 0.01)
+    #expect(abs(mediumTrimVM.keptOutputDuration - 5.0) <= 0.01)
+
+    mediumTrimVM.setPlaybackSpeed(.double)
+    #expect(abs(mediumTrimVM.startSeconds - 0.0) <= 0.01)
+    #expect(abs(mediumTrimVM.endSeconds - 9.0) <= 0.01)
+    #expect(abs(mediumTrimVM.keptDuration - 9.0) <= 0.01)
+    #expect(abs(mediumTrimVM.keptOutputDuration - 4.5) <= 0.01)
+    #expect(mediumTrimVM.resolvedManualTrimRange == nil)
+
+    // Simulate live playback reaching 8.4s inside the 0.0...9.0s 2x window, then switch 2x -> 1x:
+    // playheadSeconds and player seek must clamp/rewind into 2.0...7.0s!
+    mediumTrimVM.handlePlaybackTick(CMTime(seconds: 8.4, preferredTimescale: 600))
+    #expect(abs(mediumTrimVM.playheadSeconds - 8.4) <= 0.01)
+
+    mediumTrimVM.setPlaybackSpeed(.normal)
+    #expect(abs(mediumTrimVM.startSeconds - 2.0) <= 0.01)
+    #expect(abs(mediumTrimVM.endSeconds - 7.0) <= 0.01)
+    #expect(abs(mediumTrimVM.keptOutputDuration - 5.0) <= 0.01)
+    #expect(abs(mediumTrimVM.playheadSeconds - 2.0) <= 0.01)
+    let soughtTime = try #require(mediumTrimVM.lastSeekPlayerTime)
+    #expect(abs(soughtTime.seconds - 2.0) <= 0.01)
+
+    // Switch 1x -> 2x (0.0...9.0s) and drag ONLY the End handle to 8.5s: Start must remain 0.0s!
+    mediumTrimVM.setPlaybackSpeed(.double)
+    #expect(abs(mediumTrimVM.startSeconds - 0.0) <= 0.01)
+    #expect(abs(mediumTrimVM.endSeconds - 9.0) <= 0.01)
+    mediumTrimVM.beginScrubbing()
+    mediumTrimVM.updateEnd(8.5)
+    mediumTrimVM.endScrubbing()
+
+    #expect(abs(mediumTrimVM.startSeconds - 0.0) <= 0.01)
+    #expect(abs(mediumTrimVM.endSeconds - 8.5) <= 0.01)
+    #expect(mediumTrimVM.hasActiveTrim == true)
+    #expect(mediumTrimVM.resolvedManualTrimRange == ClipTrimRange(start: 0.0, end: 8.5))
+
+    // 3. When hasManualTrimOverride == true, setPlaybackSpeed leaves manual trim handles untouched;
+    //    after resetTrim(), speed switches resume updating automatic Highlight windows.
+    mediumTrimVM.setPlaybackSpeed(.normal)
+    #expect(abs(mediumTrimVM.startSeconds - 0.0) <= 0.01)
+    #expect(abs(mediumTrimVM.endSeconds - 8.5) <= 0.01)
+    #expect(abs(mediumTrimVM.keptOutputDuration - 8.5) <= 0.01)
+
+    mediumTrimVM.setPlaybackSpeed(.onePointFive)
+    #expect(abs(mediumTrimVM.startSeconds - 0.0) <= 0.01)
+    #expect(abs(mediumTrimVM.endSeconds - 8.5) <= 0.01)
+    #expect(abs(mediumTrimVM.keptOutputDuration - (8.5 / 1.5)) <= 0.01)
+    #expect(mediumTrimVM.resolvedManualTrimRange == ClipTrimRange(start: 0.0, end: 8.5))
+
+    mediumTrimVM.resetTrim()
+    let expectedMedium15x = try #require(
+      vm.automaticHighlightTrimRange(for: loadedMedium, playbackSpeed: .onePointFive)
+    )
+    #expect(abs(mediumTrimVM.startSeconds - expectedMedium15x.start) <= 0.01)
+    #expect(abs(mediumTrimVM.endSeconds - expectedMedium15x.end) <= 0.01)
+    #expect(mediumTrimVM.resolvedManualTrimRange == nil)
+
+    mediumTrimVM.setPlaybackSpeed(.double)
+    #expect(abs(mediumTrimVM.startSeconds - 0.0) <= 0.01)
+    #expect(abs(mediumTrimVM.endSeconds - 9.0) <= 0.01)
+    #expect(mediumTrimVM.resolvedManualTrimRange == nil)
+  }
 }
 
 private nonisolated final class GatedHighlightAnalyzer: HighlightWindowAnalyzing, @unchecked Sendable

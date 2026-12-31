@@ -357,6 +357,40 @@ final class ClipTrimViewModel: ObservableObject {
     }
 
     playbackSpeed = speed
+    if !hasManualTrimOverride,
+      automaticTrimProvider != nil || clip.highlightTrimRange != nil
+    {
+      let previousStart = startSeconds
+      let previousEnd = endSeconds
+      let previousPlayhead = playheadSeconds
+      let automaticRange = automaticTrimRange(for: speed)
+      let updatedStart = automaticRange?.start ?? 0
+      let updatedEnd = automaticRange?.end ?? untrimmedDuration
+      let didChangeWindow =
+        abs(updatedStart - previousStart) > 0.001
+        || abs(updatedEnd - previousEnd) > 0.001
+      startSeconds = updatedStart
+      endSeconds = updatedEnd
+
+      let targetPlayhead: TimeInterval
+      if didChangeWindow, abs(previousPlayhead - previousStart) <= 0.001 {
+        targetPlayhead = updatedStart
+      } else if previousPlayhead < updatedStart {
+        targetPlayhead = updatedStart
+      } else if isPlaying, previousPlayhead >= updatedEnd - 0.05 {
+        targetPlayhead = updatedStart
+      } else if previousPlayhead > updatedEnd {
+        targetPlayhead = updatedEnd
+      } else {
+        targetPlayhead = previousPlayhead
+      }
+
+      if abs(targetPlayhead - previousPlayhead) > 0.001 || pendingSeekSeconds != nil {
+        playheadSeconds = targetPlayhead
+        scheduleCoalescedSeek(to: targetPlayhead)
+      }
+    }
+
     if isPlaying, let player {
       playAtCurrentSpeed(player)
     }

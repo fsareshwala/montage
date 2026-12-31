@@ -53,7 +53,8 @@ Repo-root-relative specs, defaults, rationale, and file maps (`AGENTS.md §2–�
   submenu (`1×`, `1.5×`, `2×`; `ClipSpeed`, `SystemSymbolCompatibility.playbackSpeed`, `1×` hides
   badge, `1.5×`/`2×` show badge + scaled duration + `AVAudioTimePitchAlgorithm.timeDomain` preview /
   default `.spectral` export, `ClipTrimView` adds segmented **Playback Speed** picker keeping
-  `ClipTrimRange` in `1×` source coords and `resolvedManualTrimRange == nil` on speed-only edits so
+  `ClipTrimRange` in `1×` source coords, live-updating non-overridden Highlight windows across speed
+  switches, and keeping `resolvedManualTrimRange == nil` on speed-only edits so
   Highlight Mode stays intact), **Mute Clip**/**Unmute Clip** (VoiceOver `"Trim Clip"`, `"Reset
   Trim"`, `"Speed <value>"`, `"Mute"`/`"Unmute"`, `"Remove"`; `Muted` omits audio). Photos show
   `Photo`, omit Trim/Speed/Mute.
