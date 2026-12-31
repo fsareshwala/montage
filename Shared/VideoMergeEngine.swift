@@ -1323,6 +1323,7 @@ public actor VideoMergeEngine {
     let scaledSegments: [TimeScaledSegment]?
     let hasTrimRange: Bool
     let isStaticPhoto: Bool
+    let staticPhotoBackgroundCacheID: UUID?
     let kenBurnsAnchor: KenBurnsAnchor?
     let naturalSize: CGSize
     let preferredTransform: CGAffineTransform
@@ -1919,6 +1920,13 @@ public actor VideoMergeEngine {
         }
       }
 
+      let staticPhotoBackgroundCacheID: UUID?
+      if clip.isStaticPhoto {
+        staticPhotoBackgroundCacheID = UUID()
+      } else {
+        staticPhotoBackgroundCacheID = nil
+      }
+
       trackInfos.append(
         LoadedTrackInfo(
           asset: asset,
@@ -1928,6 +1936,7 @@ public actor VideoMergeEngine {
           scaledSegments: finalScaledSegments,
           hasTrimRange: clip.hasActiveTrimRange,
           isStaticPhoto: clip.isStaticPhoto,
+          staticPhotoBackgroundCacheID: staticPhotoBackgroundCacheID,
           kenBurnsAnchor: clip.kenBurnsAnchor,
           naturalSize: naturalSize,
           preferredTransform: preferredTransform,
@@ -2556,7 +2565,8 @@ public actor VideoMergeEngine {
         preferredTransform: trackInfos[index].preferredTransform,
         needsBackgroundFill: clipNeedsBackgroundFill[index],
         stamp: clipStamps[index],
-        kenBurns: kenBurnsSpec
+        kenBurns: kenBurnsSpec,
+        backgroundCacheID: trackInfos[index].staticPhotoBackgroundCacheID
       )
       blurredFillInstructions.append(
         BlurredFillVideoCompositionInstruction(
@@ -2762,7 +2772,8 @@ public actor VideoMergeEngine {
         preferredTransform: trackInfos[index].preferredTransform,
         needsBackgroundFill: clipNeedsBackgroundFill[index],
         stamp: clipStamps[index],
-        kenBurns: clipKenBurnsSpecs[index]
+        kenBurns: clipKenBurnsSpecs[index],
+        backgroundCacheID: trackInfos[index].staticPhotoBackgroundCacheID
       )
 
       if CMTimeCompare(passEnd, passStart) > 0 {
@@ -2822,7 +2833,8 @@ public actor VideoMergeEngine {
         preferredTransform: trackInfos[index + 1].preferredTransform,
         needsBackgroundFill: clipNeedsBackgroundFill[index + 1],
         stamp: clipStamps[index + 1],
-        kenBurns: clipKenBurnsSpecs[index + 1]
+        kenBurns: clipKenBurnsSpecs[index + 1],
+        backgroundCacheID: trackInfos[index + 1].staticPhotoBackgroundCacheID
       )
 
       videoInstructions.append(

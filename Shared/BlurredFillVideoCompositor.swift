@@ -339,6 +339,7 @@ nonisolated struct BlurredFillLayerSpec: Sendable, Equatable {
   let needsBackgroundFill: Bool
   let stamp: ClipStampContent?
   let kenBurns: KenBurnsMotionSpec?
+  let backgroundCacheID: UUID?
 
   init(
     trackID: CMPersistentTrackID,
@@ -346,7 +347,8 @@ nonisolated struct BlurredFillLayerSpec: Sendable, Equatable {
     preferredTransform: CGAffineTransform,
     needsBackgroundFill: Bool,
     stamp: ClipStampContent? = nil,
-    kenBurns: KenBurnsMotionSpec? = nil
+    kenBurns: KenBurnsMotionSpec? = nil,
+    backgroundCacheID: UUID? = nil
   ) {
     self.trackID = trackID
     self.naturalSize = naturalSize
@@ -354,6 +356,7 @@ nonisolated struct BlurredFillLayerSpec: Sendable, Equatable {
     self.needsBackgroundFill = needsBackgroundFill
     self.stamp = stamp
     self.kenBurns = kenBurns
+    self.backgroundCacheID = backgroundCacheID
   }
 }
 
@@ -455,8 +458,14 @@ nonisolated final class BlurredFillVideoCompositor: NSObject,
   private static let maxBlurWorkingDimension: CGFloat = 320.0
   private static let blurRadiusFraction: CGFloat = 0.045
   private static let backgroundDimFactor: CGFloat = 0.78
+  private static let maxBlurredBackgroundCacheEntries = 4
 
-  private static let sharedCIContext = CIContext(options: [
+  private static let hlgColorSpace: CGColorSpace =
+    CGColorSpace(name: CGColorSpace.itur_2100_HLG) ?? CGColorSpaceCreateDeviceRGB()
+  private static let rec709ColorSpace: CGColorSpace =
+    CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpaceCreateDeviceRGB()
+
+  static let sharedCIContext = CIContext(options: [
     .cacheIntermediates: false,
     .workingFormat: CIFormat.RGBAh,
   ])
@@ -466,12 +475,79 @@ nonisolated final class BlurredFillVideoCompositor: NSObject,
     kCVPixelFormatType_32BGRA,
   ]
 
+  private nonisolated struct BlurredBackgroundCacheKey: Hashable, Sendable {
+    let backgroundCacheID: UUID
+    let renderWidth: Int
+    let renderHeight: Int
+    let isHDR: Bool
+  }
+
+  private nonisolated struct BlurredBackgroundLRUState {
+    var imagesByKey: [BlurredBackgroundCacheKey: CIImage] = [:]
+    var accessOrder: [BlurredBackgroundCacheKey] = []
+
+    mutating func value(for key: BlurredBackgroundCacheKey) -> CIImage? {
+      guard let cached = imagesByKey[key] else {
+        return nil
+      }
+
+      if let existingIndex = accessOrder.firstIndex(of: key) {
+        accessOrder.remove(at: existingIndex)
+      }
+
+      accessOrder.append(key)
+      return cached
+    }
+
+    mutating func insert(
+      _ image: CIImage,
+      for key: BlurredBackgroundCacheKey,
+      maxEntries: Int
+    ) {
+      if let existingIndex = accessOrder.firstIndex(of: key) {
+        accessOrder.remove(at: existingIndex)
+      } else if accessOrder.count >= maxEntries, !accessOrder.isEmpty {
+        let evictedKey = accessOrder.removeFirst()
+        imagesByKey.removeValue(forKey: evictedKey)
+      }
+
+      imagesByKey[key] = image
+      accessOrder.append(key)
+    }
+
+    mutating func removeAll() {
+      imagesByKey.removeAll()
+      accessOrder.removeAll()
+    }
+  }
+
   private let renderQueue = DispatchQueue(
     label: "com.sareshwala.faraaz.montage.blurred-fill-compositor",
     qos: .userInitiated
   )
   private let cancellationGeneration = LockedValue<UInt64>(0)
   private let renderContextStorage = LockedValue<AVVideoCompositionRenderContext?>(nil)
+  private let blurredBackgroundCacheLock = NSLock()
+  private var blurredBackgroundCache = BlurredBackgroundLRUState()
+  private var blurredBackgroundRasterizeCounter = 0
+
+  var cachedBlurredBackgroundCount: Int {
+    return blurredBackgroundCacheLock.withLock {
+      return blurredBackgroundCache.imagesByKey.count
+    }
+  }
+
+  var blurredBackgroundRasterizeCount: Int {
+    return blurredBackgroundCacheLock.withLock {
+      return blurredBackgroundRasterizeCounter
+    }
+  }
+
+  func clearBlurredBackgroundCache() {
+    blurredBackgroundCacheLock.withLock {
+      blurredBackgroundCache.removeAll()
+    }
+  }
 
   var sourcePixelBufferAttributes: [String: any Sendable]? {
     return [
@@ -495,6 +571,7 @@ nonisolated final class BlurredFillVideoCompositor: NSObject,
 
   func renderContextChanged(_ newRenderContext: AVVideoCompositionRenderContext) {
     renderContextStorage.value = newRenderContext
+    clearBlurredBackgroundCache()
   }
 
   func startRequest(_ asyncVideoCompositionRequest: AVAsynchronousVideoCompositionRequest) {
@@ -587,6 +664,7 @@ nonisolated final class BlurredFillVideoCompositor: NSObject,
       finalImage = renderClipCard(
         for: layer,
         request: request,
+        colorSpace: instruction.colorSpace,
         outputSize: outputSize,
         renderRect: renderRect
       )
@@ -595,6 +673,7 @@ nonisolated final class BlurredFillVideoCompositor: NSObject,
       let card = renderClipCard(
         for: layer,
         request: request,
+        colorSpace: instruction.colorSpace,
         outputSize: outputSize,
         renderRect: renderRect
       )
@@ -605,12 +684,14 @@ nonisolated final class BlurredFillVideoCompositor: NSObject,
       let outgoing = renderClipCard(
         for: fromLayer,
         request: request,
+        colorSpace: instruction.colorSpace,
         outputSize: outputSize,
         renderRect: renderRect
       )
       let incoming = renderClipCard(
         for: toLayer,
         request: request,
+        colorSpace: instruction.colorSpace,
         outputSize: outputSize,
         renderRect: renderRect
       )
@@ -626,12 +707,14 @@ nonisolated final class BlurredFillVideoCompositor: NSObject,
       let outgoing = renderClipCard(
         for: fromLayer,
         request: request,
+        colorSpace: instruction.colorSpace,
         outputSize: outputSize,
         renderRect: renderRect
       )
       let incoming = renderClipCard(
         for: toLayer,
         request: request,
+        colorSpace: instruction.colorSpace,
         outputSize: outputSize,
         renderRect: renderRect
       )
@@ -666,20 +749,38 @@ nonisolated final class BlurredFillVideoCompositor: NSObject,
   private func renderClipCard(
     for layer: BlurredFillLayerSpec,
     request: AVAsynchronousVideoCompositionRequest,
+    colorSpace: VideoColorSpaceConfiguration,
     outputSize: CGSize,
     renderRect: CGRect
   ) -> CIImage {
-    let blackCanvas = CIImage(color: .black).cropped(to: renderRect)
     guard let sourceBuffer = request.sourceFrame(byTrackID: layer.trackID) else {
-      return blackCanvas
+      return CIImage(color: .black).cropped(to: renderRect)
     }
 
+    return renderClipCard(
+      for: layer,
+      sourceBuffer: sourceBuffer,
+      compositionTime: request.compositionTime,
+      colorSpace: colorSpace,
+      outputSize: outputSize,
+      renderRect: renderRect
+    )
+  }
+
+  func renderClipCard(
+    for layer: BlurredFillLayerSpec,
+    sourceBuffer: CVPixelBuffer,
+    compositionTime: CMTime,
+    colorSpace: VideoColorSpaceConfiguration,
+    outputSize: CGSize,
+    renderRect: CGRect
+  ) -> CIImage {
     let sourceSize = CGSize(
       width: CVPixelBufferGetWidth(sourceBuffer),
       height: CVPixelBufferGetHeight(sourceBuffer)
     )
     guard sourceSize.width > 0, sourceSize.height > 0 else {
-      return blackCanvas
+      return CIImage(color: .black).cropped(to: renderRect)
     }
 
     let sourceImage = CIImage(cvPixelBuffer: sourceBuffer)
@@ -711,7 +812,7 @@ nonisolated final class BlurredFillVideoCompositor: NSObject,
     if let kenBurns = layer.kenBurns {
       let kbTransform = kenBurns.transform(
         in: foregroundBounds,
-        at: request.compositionTime
+        at: compositionTime
       )
       foreground = fittedForeground
         .clampedToExtent()
@@ -724,7 +825,15 @@ nonisolated final class BlurredFillVideoCompositor: NSObject,
 
     let baseCard: CIImage
     if !layer.needsBackgroundFill {
-      baseCard = foreground.composited(over: blackCanvas).cropped(to: renderRect)
+      let sourcePixelFormat = CVPixelBufferGetPixelFormatType(sourceBuffer)
+      if Self.isOpaquePixelFormat(sourcePixelFormat),
+        foreground.extent.insetBy(dx: 0.5, dy: 0.5).contains(renderRect)
+      {
+        baseCard = foreground.cropped(to: renderRect)
+      } else {
+        let blackCanvas = CIImage(color: .black).cropped(to: renderRect)
+        baseCard = foreground.composited(over: blackCanvas).cropped(to: renderRect)
+      }
     } else {
       let maxDimension = max(outputSize.width, outputSize.height)
       let blurScale = min(1.0, max(0.05, Self.maxBlurWorkingDimension / max(1.0, maxDimension)))
@@ -733,30 +842,14 @@ nonisolated final class BlurredFillVideoCompositor: NSObject,
         height: max(2.0, (outputSize.height * blurScale).rounded())
       )
       let blurRect = CGRect(origin: .zero, size: blurSize)
-
-      let backgroundTopLeft = VideoMergeEngine.aspectFillTransform(
-        naturalSize: sourceSize,
-        preferredTransform: layer.preferredTransform,
-        renderSize: blurSize
-      )
-      let backgroundCI = Self.topLeftToCoreImageTransform(
-        backgroundTopLeft,
+      let dimmedBackground = dimmedBlurredBackgroundImage(
+        for: layer,
+        clampedSource: clampedSource,
         sourceSize: sourceSize,
-        destinationSize: blurSize
-      )
-      let downscaledBackground = clampedSource.transformed(by: backgroundCI).cropped(to: blurRect)
-      let blurRadius = max(2.0, max(blurSize.width, blurSize.height) * Self.blurRadiusFraction)
-      let blurredDownscaled = downscaledBackground
-        .clampedToExtent()
-        .applyingFilter(
-          "CIGaussianBlur",
-          parameters: [kCIInputRadiusKey: blurRadius]
-        )
-        .cropped(to: blurRect)
-      let dimmedBackground = Self.applyBrightnessScale(
-        to: blurredDownscaled,
-        factor: Self.backgroundDimFactor,
-        cropTo: blurRect
+        blurSize: blurSize,
+        blurRect: blurRect,
+        outputSize: outputSize,
+        colorSpace: colorSpace
       )
 
       let upscale = CGAffineTransform(
@@ -779,6 +872,114 @@ nonisolated final class BlurredFillVideoCompositor: NSObject,
     }
 
     return baseCard
+  }
+
+  private func dimmedBlurredBackgroundImage(
+    for layer: BlurredFillLayerSpec,
+    clampedSource: CIImage,
+    sourceSize: CGSize,
+    blurSize: CGSize,
+    blurRect: CGRect,
+    outputSize: CGSize,
+    colorSpace: VideoColorSpaceConfiguration
+  ) -> CIImage {
+    let isHDR: Bool
+    switch colorSpace {
+    case .hdrHLG:
+      isHDR = true
+
+    case .automatic, .sdrBT709:
+      isHDR = false
+    }
+
+    var cacheKey: BlurredBackgroundCacheKey?
+    if let backgroundCacheID = layer.backgroundCacheID {
+      let resolvedKey = BlurredBackgroundCacheKey(
+        backgroundCacheID: backgroundCacheID,
+        renderWidth: Int(outputSize.width.rounded()),
+        renderHeight: Int(outputSize.height.rounded()),
+        isHDR: isHDR
+      )
+      if let cached = blurredBackgroundCacheLock.withLock({
+        return blurredBackgroundCache.value(for: resolvedKey)
+      }) {
+        return cached
+      }
+
+      cacheKey = resolvedKey
+    }
+
+    let backgroundTopLeft = VideoMergeEngine.aspectFillTransform(
+      naturalSize: sourceSize,
+      preferredTransform: layer.preferredTransform,
+      renderSize: blurSize
+    )
+    let backgroundCI = Self.topLeftToCoreImageTransform(
+      backgroundTopLeft,
+      sourceSize: sourceSize,
+      destinationSize: blurSize
+    )
+    let downscaledBackground = clampedSource.transformed(by: backgroundCI).cropped(to: blurRect)
+    let blurRadius = max(2.0, max(blurSize.width, blurSize.height) * Self.blurRadiusFraction)
+    let blurredDownscaled = downscaledBackground
+      .clampedToExtent()
+      .applyingFilter(
+        "CIGaussianBlur",
+        parameters: [kCIInputRadiusKey: blurRadius]
+      )
+      .cropped(to: blurRect)
+    let dimmedBackground = Self.applyBrightnessScale(
+      to: blurredDownscaled,
+      factor: Self.backgroundDimFactor,
+      cropTo: blurRect
+    )
+
+    guard let cacheKey else {
+      return dimmedBackground
+    }
+
+    let bitmapFormat: CIFormat
+    if isHDR {
+      bitmapFormat = .RGBAh
+    } else {
+      bitmapFormat = .RGBA8
+    }
+
+    let targetColorSpace = Self.outputColorSpace(for: colorSpace)
+    guard
+      let rasterizedCGImage = Self.sharedCIContext.createCGImage(
+        dimmedBackground,
+        from: blurRect,
+        format: bitmapFormat,
+        colorSpace: targetColorSpace
+      )
+    else {
+      return dimmedBackground
+    }
+
+    let cachedImage = CIImage(cgImage: rasterizedCGImage)
+    blurredBackgroundCacheLock.withLock {
+      blurredBackgroundRasterizeCounter += 1
+      blurredBackgroundCache.insert(
+        cachedImage,
+        for: cacheKey,
+        maxEntries: Self.maxBlurredBackgroundCacheEntries
+      )
+    }
+    return cachedImage
+  }
+
+  static func isOpaquePixelFormat(_ pixelFormat: OSType) -> Bool {
+    switch pixelFormat {
+    case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+      kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+      kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+      kCVPixelFormatType_420YpCbCr10BiPlanarFullRange:
+      return true
+
+    default:
+      return false
+    }
   }
 
   private static func effectProgress(
@@ -833,15 +1034,15 @@ nonisolated final class BlurredFillVideoCompositor: NSObject,
     return faded.cropped(to: bounds)
   }
 
-  private static func outputColorSpace(
+  static func outputColorSpace(
     for configuration: VideoColorSpaceConfiguration
   ) -> CGColorSpace {
     switch configuration {
     case .hdrHLG:
-      return CGColorSpace(name: CGColorSpace.itur_2100_HLG) ?? CGColorSpaceCreateDeviceRGB()
+      return hlgColorSpace
 
     case .automatic, .sdrBT709:
-      return CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpaceCreateDeviceRGB()
+      return rec709ColorSpace
     }
   }
 }

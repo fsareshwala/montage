@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreAudioTypes
 import CoreGraphics
+import CoreImage
 import CoreLocation
 import CoreMedia
 import CoreVideo
@@ -7254,6 +7255,447 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     let exportedAsset = AVURLAsset(url: exportedURL)
     let exportedSeconds = try await exportedAsset.load(.duration).seconds
     #expect(abs(exportedSeconds - 13.0) < 0.35)
+  }
+
+  @Test("BlurredFillVideoCompositor caches per-photo blurred backgrounds without same-track collisions and skips black-canvas compositing on opaque full-frame YpCbCr frames")
+  func blurredFillCompositorStaticPhotoBackgroundCacheAndOpaqueFullFrameFastPath() async throws {
+    let compositor = BlurredFillVideoCompositor()
+    let outputSize = CGSize(width: 240, height: 320)
+    let renderRect = CGRect(origin: .zero, size: outputSize)
+    let sharedTrackID: CMPersistentTrackID = 1
+    let photoSize = CGSize(width: 320, height: 240)
+
+    let redPhotoBuffer = try Self.makeSolidBGRABuffer(
+      width: 320,
+      height: 240,
+      red: 235,
+      green: 25,
+      blue: 30
+    )
+    let bluePhotoBuffer = try Self.makeSolidBGRABuffer(
+      width: 320,
+      height: 240,
+      red: 25,
+      green: 45,
+      blue: 240
+    )
+
+    let clipRangeA = CMTimeRange(
+      start: .zero,
+      duration: CMTime(seconds: 4.0, preferredTimescale: 600)
+    )
+    let clipRangeB = CMTimeRange(
+      start: CMTime(seconds: 4.0, preferredTimescale: 600),
+      duration: CMTime(seconds: 4.0, preferredTimescale: 600)
+    )
+    let kenBurnsA = KenBurnsMotionSpec.make(
+      clipTimeRange: clipRangeA,
+      anchor: KenBurnsAnchor(x: 0.3, y: 0.4),
+      photoSequenceIndex: 0
+    )
+    let kenBurnsB = KenBurnsMotionSpec.make(
+      clipTimeRange: clipRangeB,
+      anchor: KenBurnsAnchor(x: 0.7, y: 0.6),
+      photoSequenceIndex: 1
+    )
+
+    let photoACacheID = UUID()
+    let photoBCacheID = UUID()
+    let cachedLayerA = BlurredFillLayerSpec(
+      trackID: sharedTrackID,
+      naturalSize: photoSize,
+      preferredTransform: .identity,
+      needsBackgroundFill: true,
+      kenBurns: kenBurnsA,
+      backgroundCacheID: photoACacheID
+    )
+    let uncachedLayerA = BlurredFillLayerSpec(
+      trackID: sharedTrackID,
+      naturalSize: photoSize,
+      preferredTransform: .identity,
+      needsBackgroundFill: true,
+      kenBurns: kenBurnsA,
+      backgroundCacheID: nil
+    )
+    let cachedLayerB = BlurredFillLayerSpec(
+      trackID: sharedTrackID,
+      naturalSize: photoSize,
+      preferredTransform: .identity,
+      needsBackgroundFill: true,
+      kenBurns: kenBurnsB,
+      backgroundCacheID: photoBCacheID
+    )
+    let uncachedLayerB = BlurredFillLayerSpec(
+      trackID: sharedTrackID,
+      naturalSize: photoSize,
+      preferredTransform: .identity,
+      needsBackgroundFill: true,
+      kenBurns: kenBurnsB,
+      backgroundCacheID: nil
+    )
+
+    // 1. Render 6 Ken Burns frames of Photo A followed by 6 frames of same-size Photo B on the
+    //    exact same CMPersistentTrackID: each photo rasterizes its blurred background once and
+    //    matches uncached rendering within 8-bit quantization tolerance without cross-photo bleed.
+    for frameStep in 0..<6 {
+      let timeA = CMTime(seconds: Double(frameStep) * 0.7, preferredTimescale: 600)
+      let cachedImageA = compositor.renderClipCard(
+        for: cachedLayerA,
+        sourceBuffer: redPhotoBuffer,
+        compositionTime: timeA,
+        colorSpace: .sdrBT709,
+        outputSize: outputSize,
+        renderRect: renderRect
+      )
+      let uncachedImageA = compositor.renderClipCard(
+        for: uncachedLayerA,
+        sourceBuffer: redPhotoBuffer,
+        compositionTime: timeA,
+        colorSpace: .sdrBT709,
+        outputSize: outputSize,
+        renderRect: renderRect
+      )
+      let cachedBarA = try Self.rasterizeAndSampleRGB(
+        cachedImageA,
+        bounds: renderRect,
+        x: 120,
+        y: 20
+      )
+      let uncachedBarA = try Self.rasterizeAndSampleRGB(
+        uncachedImageA,
+        bounds: renderRect,
+        x: 120,
+        y: 20
+      )
+      #expect(cachedBarA.r > 130 && cachedBarA.b < 50)
+      #expect(abs(Int(cachedBarA.r) - Int(uncachedBarA.r)) <= 3)
+      #expect(abs(Int(cachedBarA.g) - Int(uncachedBarA.g)) <= 3)
+      #expect(abs(Int(cachedBarA.b) - Int(uncachedBarA.b)) <= 3)
+    }
+
+    #expect(compositor.blurredBackgroundRasterizeCount == 1)
+
+    for frameStep in 0..<6 {
+      let timeB = CMTime(seconds: 4.0 + (Double(frameStep) * 0.7), preferredTimescale: 600)
+      let cachedImageB = compositor.renderClipCard(
+        for: cachedLayerB,
+        sourceBuffer: bluePhotoBuffer,
+        compositionTime: timeB,
+        colorSpace: .sdrBT709,
+        outputSize: outputSize,
+        renderRect: renderRect
+      )
+      let uncachedImageB = compositor.renderClipCard(
+        for: uncachedLayerB,
+        sourceBuffer: bluePhotoBuffer,
+        compositionTime: timeB,
+        colorSpace: .sdrBT709,
+        outputSize: outputSize,
+        renderRect: renderRect
+      )
+      let cachedBarB = try Self.rasterizeAndSampleRGB(
+        cachedImageB,
+        bounds: renderRect,
+        x: 120,
+        y: 20
+      )
+      let uncachedBarB = try Self.rasterizeAndSampleRGB(
+        uncachedImageB,
+        bounds: renderRect,
+        x: 120,
+        y: 20
+      )
+      #expect(cachedBarB.b > 130 && cachedBarB.r < 50)
+      #expect(abs(Int(cachedBarB.r) - Int(uncachedBarB.r)) <= 3)
+      #expect(abs(Int(cachedBarB.g) - Int(uncachedBarB.g)) <= 3)
+      #expect(abs(Int(cachedBarB.b) - Int(uncachedBarB.b)) <= 3)
+    }
+
+    #expect(compositor.blurredBackgroundRasterizeCount == 2)
+    #expect(compositor.cachedBlurredBackgroundCount == 2)
+
+    // Bounded 4-entry LRU cache evicts oldest entries cleanly and clears on demand.
+    for _ in 0..<4 {
+      let extraLayer = BlurredFillLayerSpec(
+        trackID: sharedTrackID,
+        naturalSize: photoSize,
+        preferredTransform: .identity,
+        needsBackgroundFill: true,
+        backgroundCacheID: UUID()
+      )
+      _ = compositor.renderClipCard(
+        for: extraLayer,
+        sourceBuffer: redPhotoBuffer,
+        compositionTime: .zero,
+        colorSpace: .sdrBT709,
+        outputSize: outputSize,
+        renderRect: renderRect
+      )
+    }
+
+    #expect(compositor.cachedBlurredBackgroundCount == 4)
+    compositor.clearBlurredBackgroundCache()
+    #expect(compositor.cachedBlurredBackgroundCount == 0)
+
+    // 2. Opaque full-frame YpCbCr 4:2:0 pixel format skips black-canvas compositing while keeping
+    //    exact renderRect bounds and clean edge pixels.
+    #expect(
+      BlurredFillVideoCompositor.isOpaquePixelFormat(
+        kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+      ) == true
+    )
+    #expect(
+      BlurredFillVideoCompositor.isOpaquePixelFormat(
+        kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+      ) == true
+    )
+    #expect(
+      BlurredFillVideoCompositor.isOpaquePixelFormat(
+        kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+      ) == true
+    )
+    #expect(
+      BlurredFillVideoCompositor.isOpaquePixelFormat(
+        kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+      ) == true
+    )
+    #expect(BlurredFillVideoCompositor.isOpaquePixelFormat(kCVPixelFormatType_32BGRA) == false)
+
+    let opaqueYUVBuffer = try Self.makeSolidNV12FullRangeBuffer(
+      width: 240,
+      height: 320,
+      lumaY: 160,
+      cb: 60,
+      cr: 50
+    )
+    let fullFrameLayer = BlurredFillLayerSpec(
+      trackID: sharedTrackID,
+      naturalSize: outputSize,
+      preferredTransform: .identity,
+      needsBackgroundFill: false
+    )
+    let opaqueRendered = compositor.renderClipCard(
+      for: fullFrameLayer,
+      sourceBuffer: opaqueYUVBuffer,
+      compositionTime: .zero,
+      colorSpace: .sdrBT709,
+      outputSize: outputSize,
+      renderRect: renderRect
+    )
+    #expect(opaqueRendered.extent == renderRect)
+    let cornerSample = try Self.rasterizeAndSampleRGB(
+      opaqueRendered,
+      bounds: renderRect,
+      x: 0,
+      y: 0
+    )
+    let centerSample = try Self.rasterizeAndSampleRGB(
+      opaqueRendered,
+      bounds: renderRect,
+      x: 120,
+      y: 160
+    )
+    #expect(centerSample.g > 150)
+    #expect(abs(Int(cornerSample.g) - Int(centerSample.g)) <= 3)
+
+    // 3. End-to-end sequential merge (`TransitionStyle.none`) with 1 portrait video + 2 distinct
+    //    same-size landscape static photos sharing Track 1 preserves distinct blurred bars.
+    let dir = try makeTempDirectory()
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let portraitVideoURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "portrait_lead.mov",
+      size: CGSize(width: 240, height: 320),
+      duration: 1.0,
+      color: .green
+    )
+    let redPhotoCarrierURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "red_photo_carrier.mov",
+      size: CGSize(width: 320, height: 240),
+      duration: 4.0,
+      fps: 2,
+      color: .red,
+      includeAudio: false
+    )
+    let bluePhotoCarrierURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "blue_photo_carrier.mov",
+      size: CGSize(width: 320, height: 240),
+      duration: 4.0,
+      fps: 2,
+      color: .blue,
+      includeAudio: false
+    )
+
+    let leadClip = ClipItem(
+      fileURL: portraitVideoURL,
+      duration: 1.0,
+      naturalSize: CGSize(width: 240, height: 320)
+    )
+    let redPhotoClip = ClipItem(
+      fileURL: redPhotoCarrierURL,
+      duration: 4.0,
+      naturalSize: CGSize(width: 320, height: 240),
+      isStaticPhoto: true
+    )
+    let bluePhotoClip = ClipItem(
+      fileURL: bluePhotoCarrierURL,
+      duration: 4.0,
+      naturalSize: CGSize(width: 320, height: 240),
+      isStaticPhoto: true
+    )
+
+    let engine = VideoMergeEngine()
+    let mergedURL = dir.appendingPathComponent("two_same_size_photos_on_track1.mov")
+    let mergedDuration = try await engine.mergeToFile(
+      clips: [leadClip, redPhotoClip, bluePhotoClip],
+      configuration: MergeConfiguration(
+        transitionStyle: .none,
+        blurredBackgroundFillEnabled: true
+      ),
+      outputURL: mergedURL
+    )
+    #expect(abs(mergedDuration - 9.0) < 0.25)
+
+    let mergedAsset = AVURLAsset(url: mergedURL)
+    let redPhotoFrame = try #require(
+      await VideoThumbnailGenerator.shared.generateCGImage(
+        for: mergedAsset,
+        at: CMTime(seconds: 3.0, preferredTimescale: 600),
+        maximumSize: CGSize(width: 240, height: 320),
+        tolerance: 0.05
+      )
+    )
+    let bluePhotoFrame = try #require(
+      await VideoThumbnailGenerator.shared.generateCGImage(
+        for: mergedAsset,
+        at: CMTime(seconds: 7.0, preferredTimescale: 600),
+        maximumSize: CGSize(width: 240, height: 320),
+        tolerance: 0.05
+      )
+    )
+    let redLetterboxBar = try #require(Self.sampleRGB(of: redPhotoFrame, x: 120, y: 16))
+    let blueLetterboxBar = try #require(Self.sampleRGB(of: bluePhotoFrame, x: 120, y: 16))
+    #expect(Int(redLetterboxBar.r) > Int(redLetterboxBar.b) + 70)
+    #expect(Int(blueLetterboxBar.b) > Int(blueLetterboxBar.r) + 70)
+  }
+
+  private static func makeSolidBGRABuffer(
+    width: Int,
+    height: Int,
+    red: UInt8,
+    green: UInt8,
+    blue: UInt8
+  ) throws -> CVPixelBuffer {
+    var pixelBuffer: CVPixelBuffer?
+    let attrs: [String: Any] = [
+      kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
+    ]
+    let status = CVPixelBufferCreate(
+      kCFAllocatorDefault,
+      width,
+      height,
+      kCVPixelFormatType_32BGRA,
+      attrs as CFDictionary,
+      &pixelBuffer
+    )
+    let resolvedBuffer: CVPixelBuffer?
+    if status == kCVReturnSuccess {
+      resolvedBuffer = pixelBuffer
+    } else {
+      resolvedBuffer = nil
+    }
+
+    let buffer = try #require(resolvedBuffer)
+    CVPixelBufferLockBaseAddress(buffer, [])
+    defer {
+      CVPixelBufferUnlockBaseAddress(buffer, [])
+    }
+
+    let base = try #require(CVPixelBufferGetBaseAddress(buffer))
+    let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+    for y in 0..<height {
+      let row = base.advanced(by: y * bytesPerRow).assumingMemoryBound(to: UInt8.self)
+      for x in 0..<width {
+        row[x * 4] = blue
+        row[(x * 4) + 1] = green
+        row[(x * 4) + 2] = red
+        row[(x * 4) + 3] = 255
+      }
+    }
+
+    return buffer
+  }
+
+  private static func makeSolidNV12FullRangeBuffer(
+    width: Int,
+    height: Int,
+    lumaY: UInt8,
+    cb: UInt8,
+    cr: UInt8
+  ) throws -> CVPixelBuffer {
+    var pixelBuffer: CVPixelBuffer?
+    let attrs: [String: Any] = [
+      kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
+    ]
+    let status = CVPixelBufferCreate(
+      kCFAllocatorDefault,
+      width,
+      height,
+      kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+      attrs as CFDictionary,
+      &pixelBuffer
+    )
+    let resolvedBuffer: CVPixelBuffer?
+    if status == kCVReturnSuccess {
+      resolvedBuffer = pixelBuffer
+    } else {
+      resolvedBuffer = nil
+    }
+
+    let buffer = try #require(resolvedBuffer)
+    CVPixelBufferLockBaseAddress(buffer, [])
+    defer {
+      CVPixelBufferUnlockBaseAddress(buffer, [])
+    }
+
+    let yBase = try #require(CVPixelBufferGetBaseAddressOfPlane(buffer, 0))
+    let yStride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+    memset(yBase, Int32(lumaY), yStride * height)
+
+    let uvBase = try #require(CVPixelBufferGetBaseAddressOfPlane(buffer, 1))
+    let uvStride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1)
+    let uvHeight = CVPixelBufferGetHeightOfPlane(buffer, 1)
+    for y in 0..<uvHeight {
+      let row = uvBase.advanced(by: y * uvStride).assumingMemoryBound(to: UInt8.self)
+      for x in 0..<(width / 2) {
+        row[x * 2] = cb
+        row[(x * 2) + 1] = cr
+      }
+    }
+
+    return buffer
+  }
+
+  private static func rasterizeAndSampleRGB(
+    _ image: CIImage,
+    bounds: CGRect,
+    x: Int,
+    y: Int
+  ) throws -> (r: UInt8, g: UInt8, b: UInt8) {
+    let cgImage = try #require(
+      BlurredFillVideoCompositor.sharedCIContext.createCGImage(
+        image,
+        from: bounds,
+        format: .RGBA8,
+        colorSpace: BlurredFillVideoCompositor.outputColorSpace(for: .sdrBT709)
+      )
+    )
+    return try #require(sampleRGB(of: cgImage, x: x, y: y))
   }
 
   private static func maxLuminance(in image: CGImage, rect: CGRect) -> UInt8 {
