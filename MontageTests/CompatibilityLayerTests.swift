@@ -3,11 +3,13 @@ import AVKit
 import CoreGraphics
 import CoreMedia
 import Foundation
+import ImageIO
 import Photos
 import SwiftUI
 import Testing
 import UICompatibility
 import UIKit
+import UniformTypeIdentifiers
 
 @testable import Montage
 
@@ -4234,6 +4236,194 @@ extension MediaPipelineTests.CompatibilityLayerTests {
     #expect(menu.children.first?.title == "Remove Clip")
     #expect(rowView?.speedStack.isHidden == true)
   }
+
+  @Test("StaticPhotoVideoExtractor decodes large, small, grayscale, and EXIF-rotated photos once into upright thumbnails, focal anchors, and 4-frame carriers")
+  func staticPhotoVideoExtractorSinglePassDecodeAndOrientation() async throws {
+    let dir = try TestVideoFixtureFactory.makeTempDirectory(named: "StaticPhotoSinglePassTests")
+    defer {
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let recordedAnalysisSizes = LockedValue<[CGSize]>([])
+    let customAnchor = KenBurnsAnchor(x: 0.32, y: 0.41)
+    let recordingAnalyzer = RecordingPhotoSubjectAnalyzer(
+      anchorToReturn: customAnchor,
+      onAnalyze: { cgImage in
+        recordedAnalysisSizes.withLock { sizes in
+          sizes.append(CGSize(width: cgImage.width, height: cgImage.height))
+        }
+      }
+    )
+    let extractor = StaticPhotoVideoExtractor(subjectAnalyzer: recordingAnalyzer)
+
+    // 1. Large > 1920px image (2400x1800) downscales carrier to 1920x1440, Vision input to
+    //    512x384, and UI thumbnail to 240x180 while producing a 4-frame silent H.264 carrier.
+    let largeURL = dir.appendingPathComponent("LARGE_PHOTO.JPG")
+    try writeTestImageFile(
+      to: largeURL,
+      utType: UTType.jpeg.identifier as CFString,
+      width: 2400,
+      height: 1800,
+      orientation: nil
+    ) { context, width, height in
+      context.setFillColor(red: 0.15, green: 0.35, blue: 0.85, alpha: 1.0)
+      context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    }
+
+    let largeExtracted = try #require(
+      try await extractor.extractStaticPhoto(
+        fromImageFileURL: largeURL,
+        originalFilename: "LARGE_PHOTO.JPG",
+        index: 1,
+        destinationDirectory: dir
+      )
+    )
+    #expect(largeExtracted.carrierSize == CGSize(width: 1920, height: 1440))
+    let largeThumbCG = try #require(largeExtracted.thumbnail?.cgImage)
+    #expect(largeThumbCG.width == 240)
+    #expect(largeThumbCG.height == 180)
+    #expect(largeExtracted.kenBurnsAnchor == customAnchor)
+    #expect(recordedAnalysisSizes.value.last == CGSize(width: 512, height: 384))
+    let largeVideoStats = try await inspectCarrierVideo(at: largeExtracted.videoFileURL)
+    #expect(largeVideoStats.naturalSize == CGSize(width: 1920, height: 1440))
+    #expect(largeVideoStats.frameCount == 4)
+    #expect(abs(largeVideoStats.durationSeconds - ClipItem.defaultStaticPhotoDuration) < 0.05)
+
+    // 2. Small <= 240px image (200x150) returns the original CGImage without re-rendering
+    //    for both thumbnail and Vision analysis, and encodes a valid 4-frame carrier.
+    let smallURL = dir.appendingPathComponent("SMALL_PHOTO.PNG")
+    try writeTestImageFile(
+      to: smallURL,
+      utType: UTType.png.identifier as CFString,
+      width: 200,
+      height: 150,
+      orientation: nil
+    ) { context, width, height in
+      context.setFillColor(red: 0.2, green: 0.75, blue: 0.3, alpha: 1.0)
+      context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    }
+
+    let smallSource = try #require(CGImageSourceCreateWithURL(smallURL as CFURL, nil))
+    let smallCG = try #require(CGImageSourceCreateImageAtIndex(smallSource, 0, nil))
+    let unrenderedDownscale = try #require(
+      StaticPhotoVideoExtractor.downscaleUprightImage(smallCG, maxPixelSize: 240)
+    )
+    #expect(unrenderedDownscale === smallCG)
+
+    let smallExtracted = try #require(
+      try await extractor.extractStaticPhoto(
+        fromImageFileURL: smallURL,
+        originalFilename: "SMALL_PHOTO.PNG",
+        index: 2,
+        destinationDirectory: dir
+      )
+    )
+    #expect(smallExtracted.carrierSize == CGSize(width: 200, height: 150))
+    let smallThumbCG = try #require(smallExtracted.thumbnail?.cgImage)
+    #expect(smallThumbCG.width == 200)
+    #expect(smallThumbCG.height == 150)
+    #expect(recordedAnalysisSizes.value.last == CGSize(width: 200, height: 150))
+    let smallVideoStats = try await inspectCarrierVideo(at: smallExtracted.videoFileURL)
+    #expect(smallVideoStats.naturalSize == CGSize(width: 200, height: 150))
+    #expect(smallVideoStats.frameCount == 4)
+
+    // 3. Portrait EXIF-oriented image (raw 600x300 landscape buffer with orientation 6 -> upright
+    //    300x600 portrait) produces upright portrait thumbnail, Vision input, and carrier video,
+    //    and works end-to-end with real VisionPhotoSubjectAnalyzer.
+    let portraitURL = dir.appendingPathComponent("PORTRAIT_EXIF.JPG")
+    try writeTestImageFile(
+      to: portraitURL,
+      utType: UTType.jpeg.identifier as CFString,
+      width: 600,
+      height: 300,
+      orientation: Int(CGImagePropertyOrientation.right.rawValue)
+    ) { context, width, height in
+      // Raw left half red, raw right half blue -> after 90° CW upright rotation, top and bottom
+      // halves become distinct red vs. blue bands across a 300x600 portrait frame.
+      context.setFillColor(red: 0.9, green: 0.1, blue: 0.1, alpha: 1.0)
+      context.fill(CGRect(x: 0, y: 0, width: width / 2, height: height))
+      context.setFillColor(red: 0.1, green: 0.2, blue: 0.9, alpha: 1.0)
+      context.fill(CGRect(x: width / 2, y: 0, width: width / 2, height: height))
+    }
+
+    let realVisionExtractor = StaticPhotoVideoExtractor()
+    let portraitExtracted = try #require(
+      try await realVisionExtractor.extractStaticPhoto(
+        fromImageFileURL: portraitURL,
+        originalFilename: "PORTRAIT_EXIF.JPG",
+        index: 3,
+        destinationDirectory: dir
+      )
+    )
+    #expect(portraitExtracted.carrierSize == CGSize(width: 300, height: 600))
+    let portraitThumb = try #require(portraitExtracted.thumbnail)
+    let portraitThumbCG = try #require(portraitThumb.cgImage)
+    #expect(portraitThumbCG.width == 120)
+    #expect(portraitThumbCG.height == 240)
+    #expect(portraitExtracted.kenBurnsAnchor.x >= 0.0 && portraitExtracted.kenBurnsAnchor.x <= 1.0)
+    #expect(portraitExtracted.kenBurnsAnchor.y >= 0.0 && portraitExtracted.kenBurnsAnchor.y <= 1.0)
+
+    let portraitVideoStats = try await inspectCarrierVideo(at: portraitExtracted.videoFileURL)
+    #expect(portraitVideoStats.naturalSize == CGSize(width: 300, height: 600))
+    #expect(portraitVideoStats.preferredTransform == .identity)
+    #expect(portraitVideoStats.frameCount == 4)
+
+    let topThumbColor = sampleNormalizedRGB(
+      in: portraitThumbCG,
+      normalizedX: 0.5,
+      normalizedY: 0.2
+    )
+    let bottomThumbColor = sampleNormalizedRGB(
+      in: portraitThumbCG,
+      normalizedX: 0.5,
+      normalizedY: 0.8
+    )
+    let carrierFrameCG = try #require(
+      await VideoThumbnailGenerator.shared.generateCGImage(
+        for: AVURLAsset(url: portraitExtracted.videoFileURL),
+        at: .zero,
+        maximumSize: CGSize(width: 300, height: 600)
+      )
+    )
+    let topCarrierColor = sampleNormalizedRGB(
+      in: carrierFrameCG,
+      normalizedX: 0.5,
+      normalizedY: 0.2
+    )
+    let bottomCarrierColor = sampleNormalizedRGB(
+      in: carrierFrameCG,
+      normalizedX: 0.5,
+      normalizedY: 0.8
+    )
+    #expect(abs(topThumbColor.red - bottomThumbColor.red) > 0.4)
+    #expect(abs(topThumbColor.red - topCarrierColor.red) < 0.15)
+    #expect(abs(bottomThumbColor.blue - bottomCarrierColor.blue) < 0.15)
+
+    // 4. 16-bit grayscale CGImage downscales cleanly via the 8-bit sRGB CGContext without failing
+    //    on unsupported source bitmapInfo / colorSpace combinations.
+    let grayColorSpace = CGColorSpaceCreateDeviceGray()
+    let grayBitmapInfo =
+      CGImageAlphaInfo.none.rawValue | CGBitmapInfo.byteOrder16Little.rawValue
+    let grayContext = try #require(
+      CGContext(
+        data: nil,
+        width: 1000,
+        height: 500,
+        bitsPerComponent: 16,
+        bytesPerRow: 2000,
+        space: grayColorSpace,
+        bitmapInfo: grayBitmapInfo
+      )
+    )
+    grayContext.setFillColor(gray: 0.7, alpha: 1.0)
+    grayContext.fill(CGRect(x: 0, y: 0, width: 1000, height: 500))
+    let gray16Image = try #require(grayContext.makeImage())
+    let downscaledGray = try #require(
+      StaticPhotoVideoExtractor.downscaleUprightImage(gray16Image, maxPixelSize: 240)
+    )
+    #expect(downscaledGray.width == 240)
+    #expect(downscaledGray.height == 120)
+  }
 }
 
 private actor PreviewRebuildTestEngine: VideoMerging {
@@ -4616,4 +4806,140 @@ private func dominantRGBForOffsetTest(
   }
 
   return (red: redSum / count, green: greenSum / count, blue: blueSum / count)
+}
+
+private nonisolated final class RecordingPhotoSubjectAnalyzer: PhotoSubjectAnalyzing {
+  private let anchorToReturn: KenBurnsAnchor
+  private let onAnalyze: @Sendable (CGImage) -> Void
+
+  init(
+    anchorToReturn: KenBurnsAnchor,
+    onAnalyze: @escaping @Sendable (CGImage) -> Void
+  ) {
+    self.anchorToReturn = anchorToReturn
+    self.onAnalyze = onAnalyze
+  }
+
+  func detectFocalAnchor(in image: CGImage) -> KenBurnsAnchor? {
+    onAnalyze(image)
+    return anchorToReturn
+  }
+}
+
+private nonisolated struct CarrierVideoInspectionResult {
+  let naturalSize: CGSize
+  let preferredTransform: CGAffineTransform
+  let durationSeconds: TimeInterval
+  let frameCount: Int
+}
+
+private func writeTestImageFile(
+  to fileURL: URL,
+  utType: CFString,
+  width: Int,
+  height: Int,
+  orientation: Int?,
+  draw: (CGContext, CGFloat, CGFloat) -> Void
+) throws {
+  let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+  let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+  let context = try #require(
+    CGContext(
+      data: nil,
+      width: width,
+      height: height,
+      bitsPerComponent: 8,
+      bytesPerRow: 0,
+      space: colorSpace,
+      bitmapInfo: bitmapInfo
+    )
+  )
+  draw(context, CGFloat(width), CGFloat(height))
+  let cgImage = try #require(context.makeImage())
+  let destination = try #require(
+    CGImageDestinationCreateWithURL(fileURL as CFURL, utType, 1, nil)
+  )
+  var properties: [CFString: Any] = [:]
+  if let orientation {
+    properties[kCGImagePropertyOrientation] = orientation
+  }
+
+  CGImageDestinationAddImage(destination, cgImage, properties as CFDictionary)
+  #expect(CGImageDestinationFinalize(destination) == true)
+}
+
+private func inspectCarrierVideo(at videoURL: URL) async throws -> CarrierVideoInspectionResult {
+  let asset = AVURLAsset(url: videoURL)
+  let videoTracks = try await asset.loadTracks(withMediaType: .video)
+  let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+  #expect(videoTracks.count == 1)
+  #expect(audioTracks.isEmpty == true)
+  let videoTrack = try #require(videoTracks.first)
+  let naturalSize = try await videoTrack.load(.naturalSize)
+  let preferredTransform = try await videoTrack.load(.preferredTransform)
+  let duration = try await asset.load(.duration)
+
+  let reader = try AVAssetReader(asset: asset)
+  let output = AVAssetReaderTrackOutput(
+    track: videoTrack,
+    outputSettings: [
+      kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA),
+    ]
+  )
+  output.alwaysCopiesSampleData = false
+  reader.add(output)
+  #expect(reader.startReading() == true)
+  var frameCount = 0
+  while let sampleBuffer = output.copyNextSampleBuffer() {
+    _ = sampleBuffer
+    frameCount += 1
+  }
+
+  #expect(reader.status == .completed)
+  return CarrierVideoInspectionResult(
+    naturalSize: naturalSize,
+    preferredTransform: preferredTransform,
+    durationSeconds: duration.seconds,
+    frameCount: frameCount
+  )
+}
+
+private func sampleNormalizedRGB(
+  in cgImage: CGImage,
+  normalizedX: CGFloat,
+  normalizedY: CGFloat
+) -> (red: Double, green: Double, blue: Double) {
+  let width = cgImage.width
+  let height = cgImage.height
+  guard width > 0, height > 0 else {
+    return (red: 0, green: 0, blue: 0)
+  }
+
+  var pixel = [UInt8](repeating: 0, count: 4)
+  let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+  let bitmapInfo =
+    CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+  guard
+    let context = CGContext(
+      data: &pixel,
+      width: 1,
+      height: 1,
+      bitsPerComponent: 8,
+      bytesPerRow: 4,
+      space: colorSpace,
+      bitmapInfo: bitmapInfo
+    )
+  else {
+    return (red: 0, green: 0, blue: 0)
+  }
+
+  let sampleX = min(CGFloat(width - 1), max(0, (CGFloat(width) * normalizedX).rounded(.down)))
+  let sampleY = min(CGFloat(height - 1), max(0, (CGFloat(height) * normalizedY).rounded(.down)))
+  context.translateBy(x: -sampleX, y: -(CGFloat(height - 1) - sampleY))
+  context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+  return (
+    red: Double(pixel[0]) / 255.0,
+    green: Double(pixel[1]) / 255.0,
+    blue: Double(pixel[2]) / 255.0
+  )
 }

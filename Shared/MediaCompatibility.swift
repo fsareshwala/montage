@@ -2647,6 +2647,15 @@ public nonisolated final class StaticPhotoVideoExtractor: StaticPhotoVideoExtrac
     )
   }
 
+  private nonisolated struct PreparedStaticPhotoCarrier {
+    let carrierSize: CGSize
+    let pixelBuffer: CVPixelBuffer
+    let creationDate: Date?
+    let location: CLLocation?
+    let kenBurnsAnchor: KenBurnsAnchor
+    let thumbnail: UIImage?
+  }
+
   func encodeCarrierVideo(
     fromImageFileURL imageFileURL: URL,
     originalFilename: String,
@@ -2655,64 +2664,15 @@ public nonisolated final class StaticPhotoVideoExtractor: StaticPhotoVideoExtrac
   ) async throws -> StaticPhotoExtractedSource? {
     try Task.checkCancellation()
 
-    let sourceOptions: [CFString: Any] = [
-      kCGImageSourceShouldCache: false,
-    ]
     guard
-      let imageSource = CGImageSourceCreateWithURL(
-        imageFileURL as CFURL,
-        sourceOptions as CFDictionary
-      ),
-      CGImageSourceGetCount(imageSource) >= 1
-    else {
-      return nil
-    }
-
-    let properties =
-      (CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any]) ?? [:]
-    let creationDate = Self.parseEXIFCreationDate(from: properties)
-    let location = Self.parseEXIFLocation(from: properties)
-
-    var decodedCarrierImage: CGImage?
-    var uiThumbnail: UIImage?
-    var focalAnchor: KenBurnsAnchor = .center
-
-    autoreleasepool {
-      decodedCarrierImage = Self.makeUprightThumbnail(
-        from: imageSource,
-        maxPixelSize: Int(Self.maxCarrierLongEdge)
+      let preparedCarrier = try prepareStaticPhotoCarrier(
+        fromImageFileURL: imageFileURL
       )
-      guard decodedCarrierImage != nil else {
-        return
-      }
-
-      if let thumbCG = Self.makeUprightThumbnail(
-        from: imageSource,
-        maxPixelSize: Self.maxThumbnailLongEdge
-      ) {
-        uiThumbnail = UIImage(cgImage: thumbCG)
-      }
-
-      if let analysisCG = Self.makeUprightThumbnail(
-        from: imageSource,
-        maxPixelSize: Self.maxAnalysisLongEdge
-      ) {
-        focalAnchor = subjectAnalyzer.detectFocalAnchor(in: analysisCG) ?? .center
-      }
-    }
-
-    guard let carrierImage = decodedCarrierImage, carrierImage.width >= 1, carrierImage.height >= 1
     else {
       return nil
     }
 
     try Task.checkCancellation()
-
-    let carrierSize = Self.evenCarrierSize(
-      forWidth: carrierImage.width,
-      height: carrierImage.height
-    )
-    let pixelBuffer = try Self.makePixelBuffer(from: carrierImage, targetSize: carrierSize)
 
     let sanitizedName = PhotoAssetResourceCompatibility.sanitizedFilename(originalFilename)
     let stemForStaging = Self.strippingKnownImageExtension(from: sanitizedName)
@@ -2735,8 +2695,8 @@ public nonisolated final class StaticPhotoVideoExtractor: StaticPhotoVideoExtrac
 
     do {
       try await Self.writeSilentCarrierVideo(
-        pixelBuffer: pixelBuffer,
-        size: carrierSize,
+        pixelBuffer: preparedCarrier.pixelBuffer,
+        size: preparedCarrier.carrierSize,
         durationSeconds: slideDurationSeconds,
         to: stagingURL
       )
@@ -2756,12 +2716,99 @@ public nonisolated final class StaticPhotoVideoExtractor: StaticPhotoVideoExtrac
     return StaticPhotoExtractedSource(
       videoFileURL: destinationURL,
       originalFilename: originalFilename,
-      carrierSize: carrierSize,
-      creationDate: creationDate,
-      location: location,
-      kenBurnsAnchor: focalAnchor,
-      thumbnail: uiThumbnail
+      carrierSize: preparedCarrier.carrierSize,
+      creationDate: preparedCarrier.creationDate,
+      location: preparedCarrier.location,
+      kenBurnsAnchor: preparedCarrier.kenBurnsAnchor,
+      thumbnail: preparedCarrier.thumbnail
     )
+  }
+
+  private func prepareStaticPhotoCarrier(
+    fromImageFileURL imageFileURL: URL
+  ) throws -> PreparedStaticPhotoCarrier? {
+    let sourceOptions: [CFString: Any] = [
+      kCGImageSourceShouldCache: false,
+    ]
+    guard
+      let imageSource = CGImageSourceCreateWithURL(
+        imageFileURL as CFURL,
+        sourceOptions as CFDictionary
+      ),
+      CGImageSourceGetCount(imageSource) >= 1
+    else {
+      return nil
+    }
+
+    let properties =
+      (CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any]) ?? [:]
+    let creationDate = Self.parseEXIFCreationDate(from: properties)
+    let location = Self.parseEXIFLocation(from: properties)
+
+    var preparedCarrier: PreparedStaticPhotoCarrier?
+    var preparationError: (any Error)?
+
+    autoreleasepool {
+      guard
+        let carrierImage = Self.makeUprightThumbnail(
+          from: imageSource,
+          maxPixelSize: Int(Self.maxCarrierLongEdge)
+        ),
+        carrierImage.width >= 1,
+        carrierImage.height >= 1
+      else {
+        return
+      }
+
+      var uiThumbnail: UIImage?
+      if let thumbCG = Self.downscaleUprightImage(
+        carrierImage,
+        maxPixelSize: Self.maxThumbnailLongEdge,
+        fallbackImageSource: imageSource
+      ) {
+        uiThumbnail = UIImage(cgImage: thumbCG)
+      }
+
+      var focalAnchor: KenBurnsAnchor = .center
+      autoreleasepool {
+        if let analysisCG = Self.downscaleUprightImage(
+          carrierImage,
+          maxPixelSize: Self.maxAnalysisLongEdge,
+          fallbackImageSource: imageSource
+        ) {
+          focalAnchor = subjectAnalyzer.detectFocalAnchor(in: analysisCG) ?? .center
+        }
+      }
+
+      if Task.isCancelled {
+        preparationError = CancellationError()
+        return
+      }
+
+      let carrierSize = Self.evenCarrierSize(
+        forWidth: carrierImage.width,
+        height: carrierImage.height
+      )
+      do {
+        let pixelBuffer = try Self.makePixelBuffer(from: carrierImage, targetSize: carrierSize)
+        preparedCarrier = PreparedStaticPhotoCarrier(
+          carrierSize: carrierSize,
+          pixelBuffer: pixelBuffer,
+          creationDate: creationDate,
+          location: location,
+          kenBurnsAnchor: focalAnchor,
+          thumbnail: uiThumbnail
+        )
+      } catch {
+        preparationError = error
+      }
+    }
+
+    if let preparationError {
+      throw preparationError
+    }
+
+    return preparedCarrier
   }
 
   static func evenCarrierSize(forWidth width: Int, height: Int) -> CGSize {
@@ -2943,6 +2990,70 @@ public nonisolated final class StaticPhotoVideoExtractor: StaticPhotoVideoExtrac
     }
 
     return sanitizedFilename
+  }
+
+  static func downscaleUprightImage(
+    _ sourceImage: CGImage,
+    maxPixelSize: Int,
+    fallbackImageSource: CGImageSource? = nil
+  ) -> CGImage? {
+    let sourceWidth = sourceImage.width
+    let sourceHeight = sourceImage.height
+    guard sourceWidth >= 1, sourceHeight >= 1 else {
+      return nil
+    }
+
+    let effectiveMaxPixelSize = max(16, maxPixelSize)
+    if sourceWidth <= effectiveMaxPixelSize, sourceHeight <= effectiveMaxPixelSize {
+      return sourceImage
+    }
+
+    let longEdge = CGFloat(max(sourceWidth, sourceHeight))
+    let scale = CGFloat(effectiveMaxPixelSize) / longEdge
+    let targetWidth = min(
+      effectiveMaxPixelSize,
+      max(1, Int((CGFloat(sourceWidth) * scale).rounded()))
+    )
+    let targetHeight = min(
+      effectiveMaxPixelSize,
+      max(1, Int((CGFloat(sourceHeight) * scale).rounded()))
+    )
+
+    let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    let bitmapInfo =
+      CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+    guard
+      let context = CGContext(
+        data: nil,
+        width: targetWidth,
+        height: targetHeight,
+        bitsPerComponent: 8,
+        bytesPerRow: 0,
+        space: colorSpace,
+        bitmapInfo: bitmapInfo
+      )
+    else {
+      if let fallbackImageSource {
+        return makeUprightThumbnail(from: fallbackImageSource, maxPixelSize: effectiveMaxPixelSize)
+      }
+
+      return nil
+    }
+
+    context.interpolationQuality = .high
+    context.draw(
+      sourceImage,
+      in: CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight)
+    )
+    if let downscaledImage = context.makeImage() {
+      return downscaledImage
+    }
+
+    if let fallbackImageSource {
+      return makeUprightThumbnail(from: fallbackImageSource, maxPixelSize: effectiveMaxPixelSize)
+    }
+
+    return nil
   }
 
   private static func makeUprightThumbnail(
