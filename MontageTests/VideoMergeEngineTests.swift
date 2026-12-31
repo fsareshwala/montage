@@ -7757,6 +7757,221 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     #expect(BackgroundMusicVocalDetector.cacheStats(for: dir).entryCount == 0)
   }
 
+  @Test("BlurredFillVideoCompositor receives bi-planar YpCbCr 4:2:0 source buffers directly on real SDR and 10-bit HDR HLG tracks and renders accurate output frames")
+  func blurredFillCompositorAcceptsBiPlanarYpCbCrSourceBuffersAcrossSDRAndHDRPipelines()
+    async throws
+  {
+    let compositorInstance = BlurredFillVideoCompositor()
+    let sourceFormats = try #require(
+      compositorInstance.sourcePixelBufferAttributes?[
+        kCVPixelBufferPixelFormatTypeKey as String
+      ] as? [OSType]
+    )
+    let renderFormats = try #require(
+      compositorInstance.requiredPixelBufferAttributesForRenderContext[
+        kCVPixelBufferPixelFormatTypeKey as String
+      ] as? [OSType]
+    )
+    #expect(
+      sourceFormats == [
+        kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+        kCVPixelFormatType_420YpCbCr10BiPlanarFullRange,
+        kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+        kCVPixelFormatType_64RGBAHalf,
+        kCVPixelFormatType_32BGRA,
+      ]
+    )
+    #expect(
+      renderFormats == [
+        kCVPixelFormatType_64RGBAHalf,
+        kCVPixelFormatType_32BGRA,
+      ]
+    )
+
+    let dir = try makeTempDirectory()
+    defer {
+      VideoMergeEngine.evictCachedMediaAnalysis(for: dir)
+      try? FileManager.default.removeItem(at: dir)
+    }
+
+    let engine = VideoMergeEngine()
+
+    // 1. SDR H.264 pipeline: full-frame portrait green clip (opaque fast path) + letterboxed
+    //    landscape red clip (blurred background fill) rendered through AVAssetImageGenerator and
+    //    mergeToFile.
+    let sdrPortraitURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "yuv_sdr_portrait_green.mov",
+      size: CGSize(width: 90, height: 160),
+      duration: 1.2,
+      fps: 15,
+      color: .green
+    )
+    let sdrLandscapeURL = try await TestVideoFixtureFactory.makeVideo(
+      in: dir,
+      filename: "yuv_sdr_landscape_red.mov",
+      size: CGSize(width: 160, height: 90),
+      duration: 1.2,
+      fps: 15,
+      color: .red
+    )
+    let sdrClips = [
+      makeClipItem(from: sdrPortraitURL, duration: 1.2, size: CGSize(width: 90, height: 160)),
+      makeClipItem(from: sdrLandscapeURL, duration: 1.2, size: CGSize(width: 160, height: 90)),
+    ]
+    let blurredConfig = MergeConfiguration(
+      transitionStyle: .none,
+      blurredBackgroundFillEnabled: true
+    )
+
+    let sdrPreview = try await engine.makePreviewComposition(
+      clips: sdrClips,
+      configuration: blurredConfig
+    )
+    let sdrGenerator = AVAssetImageGenerator(asset: sdrPreview.composition)
+    sdrGenerator.videoComposition = sdrPreview.videoComposition
+    sdrGenerator.requestedTimeToleranceBefore = .zero
+    sdrGenerator.requestedTimeToleranceAfter = .zero
+
+    let sdrFullFrameImage = try await sdrGenerator.image(
+      at: CMTime(seconds: 0.4, preferredTimescale: 600)
+    ).image
+    let sdrLetterboxImage = try await sdrGenerator.image(
+      at: CMTime(seconds: 1.8, preferredTimescale: 600)
+    ).image
+
+    let sdrLiveCompositor = try #require(
+      sdrGenerator.customVideoCompositor as? BlurredFillVideoCompositor
+    )
+    let sdrObservedFormats = sdrLiveCompositor.observedSourcePixelFormats
+    #expect(sdrObservedFormats.isEmpty == false)
+    #expect(
+      sdrObservedFormats.allSatisfy { format in
+        return BlurredFillVideoCompositor.isOpaquePixelFormat(format)
+      } == true
+    )
+
+    let sdrReferenceFrame = try await Self.extractFrame(at: 0.4, from: sdrPortraitURL)
+    let sdrReferenceCenter = try #require(Self.centerRGB(of: sdrReferenceFrame))
+    let sdrFullCenter = try #require(Self.centerRGB(of: sdrFullFrameImage))
+    let sdrFullCorner = try #require(Self.sampleRGB(of: sdrFullFrameImage, x: 2, y: 2))
+    #expect(Int(sdrFullCenter.g) > Int(sdrFullCenter.r) + 60)
+    #expect(Int(sdrFullCenter.g) > Int(sdrFullCenter.b) + 40)
+    #expect(abs(Int(sdrFullCenter.r) - Int(sdrReferenceCenter.r)) <= 12)
+    #expect(abs(Int(sdrFullCenter.g) - Int(sdrReferenceCenter.g)) <= 12)
+    #expect(abs(Int(sdrFullCenter.b) - Int(sdrReferenceCenter.b)) <= 12)
+    #expect(abs(Int(sdrFullCorner.g) - Int(sdrFullCenter.g)) <= 10)
+
+    let sdrLetterboxCenter = try #require(Self.centerRGB(of: sdrLetterboxImage))
+    let sdrLetterboxTopBar = try #require(
+      Self.sampleRGB(of: sdrLetterboxImage, x: sdrLetterboxImage.width / 2, y: 10)
+    )
+    #expect(sdrLetterboxCenter.r > 180 && sdrLetterboxCenter.g < 90)
+    #expect(sdrLetterboxTopBar.r > 80 && Int(sdrLetterboxTopBar.r) < Int(sdrLetterboxCenter.r))
+
+    let sdrExportURL = dir.appendingPathComponent("yuv_sdr_export.mov")
+    _ = try await engine.mergeToFile(
+      clips: sdrClips,
+      configuration: blurredConfig,
+      outputURL: sdrExportURL
+    )
+    let sdrExportFrame = try await Self.extractFrame(at: 1.8, from: sdrExportURL)
+    let sdrExportCenter = try #require(Self.centerRGB(of: sdrExportFrame))
+    let sdrExportTopBar = try #require(
+      Self.sampleRGB(of: sdrExportFrame, x: sdrExportFrame.width / 2, y: 10)
+    )
+    #expect(sdrExportCenter.r > 180)
+    #expect(sdrExportTopBar.r > 80 && Int(sdrExportTopBar.r) < Int(sdrExportCenter.r))
+
+    // 2. 10-bit HDR HLG HEVC pipeline: write real 10-bit bi-planar (`x420`) Rec. 2020 HLG clips,
+    //    verify AVFoundation delivers bi-planar YpCbCr source buffers directly to the compositor,
+    //    and confirm both live composition frames and exported `.mov` preserve HDR HLG color.
+    let hdrPortraitURL = try await Self.makeTenBitHDRHLGVideo(
+      in: dir,
+      filename: "yuv_hdr10_portrait_green.mov",
+      size: CGSize(width: 96, height: 160),
+      duration: 1.2,
+      luma10Bit: 560,
+      cb10Bit: 300,
+      cr10Bit: 260
+    )
+    let hdrLandscapeURL = try await Self.makeTenBitHDRHLGVideo(
+      in: dir,
+      filename: "yuv_hdr10_landscape_blue.mov",
+      size: CGSize(width: 160, height: 96),
+      duration: 1.2,
+      luma10Bit: 360,
+      cb10Bit: 780,
+      cr10Bit: 420
+    )
+    let hdrClips = [
+      makeClipItem(from: hdrPortraitURL, duration: 1.2, size: CGSize(width: 96, height: 160)),
+      makeClipItem(from: hdrLandscapeURL, duration: 1.2, size: CGSize(width: 160, height: 96)),
+    ]
+    let hdrConfig = MergeConfiguration(
+      transitionStyle: .crossDissolve,
+      blurredBackgroundFillEnabled: true
+    )
+
+    let hdrPreview = try await engine.makePreviewComposition(
+      clips: hdrClips,
+      configuration: hdrConfig
+    )
+    let hdrGenerator = AVAssetImageGenerator(asset: hdrPreview.composition)
+    hdrGenerator.videoComposition = hdrPreview.videoComposition
+    hdrGenerator.requestedTimeToleranceBefore = .zero
+    hdrGenerator.requestedTimeToleranceAfter = .zero
+
+    let hdrFullFrameImage = try await hdrGenerator.image(
+      at: CMTime(seconds: 0.25, preferredTimescale: 600)
+    ).image
+    let hdrLetterboxImage = try await hdrGenerator.image(
+      at: CMTime(seconds: 1.6, preferredTimescale: 600)
+    ).image
+
+    let hdrLiveCompositor = try #require(
+      hdrGenerator.customVideoCompositor as? BlurredFillVideoCompositor
+    )
+    let hdrObservedFormats = hdrLiveCompositor.observedSourcePixelFormats
+    #expect(hdrObservedFormats.isEmpty == false)
+    #expect(
+      hdrObservedFormats.allSatisfy { format in
+        return BlurredFillVideoCompositor.isOpaquePixelFormat(format)
+      } == true
+    )
+    let hasTenBitBiPlanar =
+      hdrObservedFormats.contains(kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
+      || hdrObservedFormats.contains(kCVPixelFormatType_420YpCbCr10BiPlanarFullRange)
+    #expect(hasTenBitBiPlanar == true)
+
+    let hdrFullCenter = try #require(Self.centerRGB(of: hdrFullFrameImage))
+    #expect(Int(hdrFullCenter.g) > Int(hdrFullCenter.r) + 40)
+    #expect(Int(hdrFullCenter.g) > Int(hdrFullCenter.b) + 40)
+
+    let hdrBlueCenter = try #require(Self.centerRGB(of: hdrLetterboxImage))
+    let hdrBlueTopBar = try #require(
+      Self.sampleRGB(of: hdrLetterboxImage, x: hdrLetterboxImage.width / 2, y: 10)
+    )
+    #expect(Int(hdrBlueCenter.b) > Int(hdrBlueCenter.r) + 40)
+    #expect(hdrBlueTopBar.b > 40 && Int(hdrBlueTopBar.b) < Int(hdrBlueCenter.b))
+
+    let hdrExportURL = dir.appendingPathComponent("yuv_hdr10_export.mov")
+    let hdrExportDuration = try await engine.mergeToFile(
+      clips: hdrClips,
+      configuration: hdrConfig,
+      outputURL: hdrExportURL
+    )
+    #expect(abs(hdrExportDuration - 1.9) < 0.25)
+
+    let hdrExportAsset = AVURLAsset(url: hdrExportURL)
+    let hdrExportTrack = try #require(
+      try await hdrExportAsset.loadTracks(withMediaType: .video).first
+    )
+    let hdrExportFormats = try await hdrExportTrack.load(.formatDescriptions)
+    #expect(VideoColorProfile.detect(from: hdrExportFormats) == .hdrHLG)
+  }
+
   private static func makeSolidBGRABuffer(
     width: Int,
     height: Int,
@@ -7852,6 +8067,144 @@ extension MediaPipelineTests.VideoMergeEngineTests {
     }
 
     return buffer
+  }
+
+  private static func makeTenBitHDRHLGVideo(
+    in directory: URL,
+    filename: String,
+    size: CGSize,
+    duration: TimeInterval,
+    luma10Bit: UInt16,
+    cb10Bit: UInt16,
+    cr10Bit: UInt16
+  ) async throws -> URL {
+    let outputURL = directory.appendingPathComponent(filename)
+    try? FileManager.default.removeItem(at: outputURL)
+
+    let width = Int(size.width)
+    let height = Int(size.height)
+    let fps: Int32 = 15
+    let totalFrames = max(2, Int((duration * Double(fps)).rounded()))
+
+    let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
+    let videoSettings: [String: Any] = [
+      AVVideoCodecKey: AVVideoCodecType.hevc,
+      AVVideoWidthKey: width,
+      AVVideoHeightKey: height,
+      AVVideoColorPropertiesKey: [
+        AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_2020,
+        AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_2100_HLG,
+        AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_2020,
+      ],
+      AVVideoCompressionPropertiesKey: [
+        AVVideoProfileLevelKey: "HEVC_Main10_AutoLevel",
+        AVVideoAllowFrameReorderingKey: false,
+      ],
+    ]
+    let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+    videoInput.expectsMediaDataInRealTime = false
+    let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+      assetWriterInput: videoInput,
+      sourcePixelBufferAttributes: [
+        kCVPixelBufferPixelFormatTypeKey as String: Int(
+          kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+        ),
+        kCVPixelBufferWidthKey as String: width,
+        kCVPixelBufferHeightKey as String: height,
+        kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
+      ]
+    )
+    writer.add(videoInput)
+
+    #expect(writer.startWriting() == true)
+    writer.startSession(atSourceTime: .zero)
+
+    var rawBuffer: CVPixelBuffer?
+    let createStatus = CVPixelBufferCreate(
+      kCFAllocatorDefault,
+      width,
+      height,
+      kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+      [
+        kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
+      ] as CFDictionary,
+      &rawBuffer
+    )
+    let resolvedBuffer: CVPixelBuffer?
+    if createStatus == kCVReturnSuccess {
+      resolvedBuffer = rawBuffer
+    } else {
+      resolvedBuffer = nil
+    }
+
+    let pixelBuffer = try #require(resolvedBuffer)
+    CVBufferSetAttachment(
+      pixelBuffer,
+      kCVImageBufferColorPrimariesKey,
+      kCVImageBufferColorPrimaries_ITU_R_2020,
+      .shouldPropagate
+    )
+    CVBufferSetAttachment(
+      pixelBuffer,
+      kCVImageBufferTransferFunctionKey,
+      kCVImageBufferTransferFunction_ITU_R_2100_HLG,
+      .shouldPropagate
+    )
+    CVBufferSetAttachment(
+      pixelBuffer,
+      kCVImageBufferYCbCrMatrixKey,
+      kCVImageBufferYCbCrMatrix_ITU_R_2020,
+      .shouldPropagate
+    )
+
+    CVPixelBufferLockBaseAddress(pixelBuffer, [])
+    let yBase = try #require(CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0))
+    let yBytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0)
+    // `x420` stores 10-bit values in the most-significant 10 bits of each little-endian UInt16.
+    let shiftedY = (luma10Bit & 0x03FF) << 6
+    let shiftedCb = (cb10Bit & 0x03FF) << 6
+    let shiftedCr = (cr10Bit & 0x03FF) << 6
+    for y in 0..<height {
+      let row = yBase.advanced(by: y * yBytesPerRow).assumingMemoryBound(to: UInt16.self)
+      for x in 0..<width {
+        row[x] = shiftedY
+      }
+    }
+
+    let uvBase = try #require(CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 1))
+    let uvBytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 1)
+    let uvHeight = CVPixelBufferGetHeightOfPlane(pixelBuffer, 1)
+    for y in 0..<uvHeight {
+      let row = uvBase.advanced(by: y * uvBytesPerRow).assumingMemoryBound(to: UInt16.self)
+      for x in 0..<(width / 2) {
+        row[x * 2] = shiftedCb
+        row[(x * 2) + 1] = shiftedCr
+      }
+    }
+
+    CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
+
+    for frameIndex in 0..<totalFrames {
+      while !videoInput.isReadyForMoreMediaData {
+        try await Task.sleep(for: .milliseconds(5))
+      }
+
+      let pts = CMTime(value: Int64(frameIndex), timescale: fps)
+      _ = adaptor.append(pixelBuffer, withPresentationTime: pts)
+    }
+
+    videoInput.markAsFinished()
+    await withCheckedContinuation { continuation in
+      writer.finishWriting {
+        continuation.resume()
+      }
+    }
+
+    if writer.status != .completed {
+      throw writer.error ?? VideoMergeError.exportFailed("10-bit HDR HLG fixture failed")
+    }
+
+    return outputURL
   }
 
   private static func rasterizeAndSampleRGB(

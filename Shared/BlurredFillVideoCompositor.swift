@@ -470,7 +470,16 @@ nonisolated final class BlurredFillVideoCompositor: NSObject,
     .workingFormat: CIFormat.RGBAh,
   ])
 
-  private static let pixelFormatList: [OSType] = [
+  static let sourcePixelFormatList: [OSType] = [
+    kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+    kCVPixelFormatType_420YpCbCr10BiPlanarFullRange,
+    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+    kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+    kCVPixelFormatType_64RGBAHalf,
+    kCVPixelFormatType_32BGRA,
+  ]
+
+  static let renderContextPixelFormatList: [OSType] = [
     kCVPixelFormatType_64RGBAHalf,
     kCVPixelFormatType_32BGRA,
   ]
@@ -527,6 +536,7 @@ nonisolated final class BlurredFillVideoCompositor: NSObject,
   )
   private let cancellationGeneration = LockedValue<UInt64>(0)
   private let renderContextStorage = LockedValue<AVVideoCompositionRenderContext?>(nil)
+  private let observedSourcePixelFormatsStorage = LockedValue<Set<OSType>>([])
   private let blurredBackgroundCacheLock = NSLock()
   private var blurredBackgroundCache = BlurredBackgroundLRUState()
   private var blurredBackgroundRasterizeCounter = 0
@@ -543,6 +553,10 @@ nonisolated final class BlurredFillVideoCompositor: NSObject,
     }
   }
 
+  var observedSourcePixelFormats: Set<OSType> {
+    return observedSourcePixelFormatsStorage.value
+  }
+
   func clearBlurredBackgroundCache() {
     blurredBackgroundCacheLock.withLock {
       blurredBackgroundCache.removeAll()
@@ -551,13 +565,13 @@ nonisolated final class BlurredFillVideoCompositor: NSObject,
 
   var sourcePixelBufferAttributes: [String: any Sendable]? {
     return [
-      kCVPixelBufferPixelFormatTypeKey as String: Self.pixelFormatList,
+      kCVPixelBufferPixelFormatTypeKey as String: Self.sourcePixelFormatList,
     ]
   }
 
   var requiredPixelBufferAttributesForRenderContext: [String: any Sendable] {
     return [
-      kCVPixelBufferPixelFormatTypeKey as String: Self.pixelFormatList,
+      kCVPixelBufferPixelFormatTypeKey as String: Self.renderContextPixelFormatList,
     ]
   }
 
@@ -755,6 +769,11 @@ nonisolated final class BlurredFillVideoCompositor: NSObject,
   ) -> CIImage {
     guard let sourceBuffer = request.sourceFrame(byTrackID: layer.trackID) else {
       return CIImage(color: .black).cropped(to: renderRect)
+    }
+
+    let sourcePixelFormat = CVPixelBufferGetPixelFormatType(sourceBuffer)
+    observedSourcePixelFormatsStorage.withLock { formats in
+      _ = formats.insert(sourcePixelFormat)
     }
 
     return renderClipCard(
