@@ -143,7 +143,12 @@ struct HostAppPresentationTests {
   func privacyPolicyContentIsComplete() {
     let text = PrivacyPolicyView.policyText
     #expect(!text.isEmpty)
+    #expect(text.contains("January 1, 2027"))
     #expect(text.contains("Local Processing and On-Device Storage"))
+    #expect(text.contains("1.5× and 2×"))
+    #expect(text.contains("MapKit"))
+    #expect(text.contains("CoreLocation"))
+    #expect(text.contains("0.01-degree"))
     #expect(text.contains("Photo Library Access"))
     #expect(text.contains("PHPickerViewController"))
     #expect(text.contains("No Data Collection or Third-Party Tracking"))

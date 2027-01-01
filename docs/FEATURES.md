@@ -223,17 +223,18 @@ Repo-root-relative specs, defaults, rationale, and file maps (`AGENTS.md §2–�
   (never Shortcuts `§10`; host dismissal refreshes immediately); at `completedMergeCount >= 3` and
   `!isRatingPromptDismissed`, `ContentView` shows card (**Rate on App Store** ->
   `HostAppContent.writeReviewURL` via `DeveloperAppsCatalog.app() ?? .montage` /
-  `DeveloperAppInfo.writeReviewURL` (`?action=write-review`), dismisses, logs
-  `.ratingPromptAction(action: .rateTapped, ...)`; **Not Now**/`xmark` dismisses, logs
-  `.ratingPromptAction(action: .dismissed, ...)`).
+  `DeveloperAppInfo.writeReviewURL` (`?action=write-review`), and dismisses; **Not Now**/`xmark`
+  dismisses).
 - `About`: `Privacy Policy`, `Rate on the App Store` (-> `HostAppContent.writeReviewURL`, dismisses
-  `RatingPromptStore`, logs `.aboutActionTapped(.rateApp)`), `Share Montage` (->
-  `HostAppContent.appStoreURL` from `DeveloperAppInfo.montage`), `Bugs or Feature Requests`,
-  `Source Code` (`Color.primary` titles + accent icons); `Other Apps from the Developer`:
-  `Forecash`, `Clean Dial`. `PrivacyPolicyView.policyText` (verbatim-synced with `PRIVACY.md` in
-  `HostAppPresentationTests`) covers on-device processing, App Group storage (`§1`, `§7`, `§10`),
-  `PHPicker`/PhotoKit matching/`§5` protections, MIT source, zero data collection or third-party
-  analytics, and external links.
+  `RatingPromptStore`), `Share Montage` (-> `HostAppContent.appStoreURL` from
+  `DeveloperAppInfo.montage`), `Bugs or Feature Requests`, `Source Code` (`Color.primary` titles +
+  accent icons); `Other Apps from the Developer`: `Forecash`, `Clean Dial`.
+  `PrivacyPolicyView.policyText` (verbatim-synced with `PRIVACY.md` in `HostAppPresentationTests`)
+  covers on-device processing (including static photos, manual trim, and `1.5×`/`2×` speed),
+  optional `MapKit`/`CoreLocation` reverse geocoding for Date and Location Stamps (session-only
+  `0.01°` RAM cache), App Group storage + `MontageMusicCache` + session-only RAM caches (`§1`,
+  `§7`, `§10`), Share Sheet/`PHPicker` + PhotoKit matching/`§5` protections, MIT source, zero data
+  collection/tracking, and external links.
 - **Rationale:** Satisfies Guideline 5.1.1(iv) without pressuring Limited Access users, stops `.primary`
   from inheriting `Button`/`ShareLink` tint vs `NavigationLink` in `Form`, avoids Share Extension
   `requestReview`/URL sandbox blocks while keeping `1.1s` dismiss.
